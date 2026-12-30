@@ -107,8 +107,8 @@ func secretLabel(s string) bool { return newLabelBudget().secretLabel(s) }
 
 // secretLabel is the package's secretLabel, taking the cost of judging from the budget, a name past the budget is hidden whole
 func (b *labelBudget) secretLabel(s string) bool {
-	// checking if its short and assigns nothing, if so its never a credential, as secretWhole tells
-	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
+	// checking if its short, assigns nothing and holds no escape, if so its never a credential, as secretWhole tells, an escape is undone and judged (keySpans)
+	if len(s) < minLabelJudged && !strings.ContainsAny(s, `=:@\%&`) {
 		return false
 	}
 	// checking if its too long to judge, or past the budget, if so its hidden whole, and never kept in plainLabels
@@ -148,12 +148,26 @@ func secretWhole(s string) bool {
 		return false
 	}
 	judgedBytes.Add(int64(len(s)))
-	// a slash written \/, as JSON may escape it, is judged as the slash it is, so a key with slashes reads the same escaped or not
-	if strings.Contains(s, `\/`) {
-		s = strings.ReplaceAll(s, `\/`, "/")
+	// a slash, a plus or an equals sign escaped at any depth, \/, \\/, \u002f, \u002b or \u003d, as JSON may write it once or twice, is judged as the mark it is, so a key with base64's marks reads the same escaped or not
+	if strings.Contains(s, `\`) {
+		s = escapedMark.ReplaceAllStringFunc(s, unescapeMark)
 	}
 	// invoking idShape to check if its a part shaped like a key or an ID, a long run of letters with digits, hex or a UUID, and lettersToken for a random one with no digit, theyre defined below
 	return s != Placeholder && (idShape(s) || lettersToken(s) || judge(s) != "")
+}
+
+// escapedMark matches a slash, a plus or an equals sign escaped at any depth, one or more backslashes then /, u002f, u002b or u003d
+var escapedMark = regexp.MustCompile(`\\+(?:/|u00(?:2[bBfF]|3[dD]))`)
+
+// unescapeMark gives back the mark escapedMark matched
+func unescapeMark(m string) string {
+	switch strings.ToLower(m[len(m)-2:]) {
+	case "2b":
+		return "+"
+	case "3d":
+		return "="
+	}
+	return "/"
 }
 
 // minLettersToken is the shortest run lettersToken judges, and minLettersEntropy the entropy per character it needs, random letters of 24 give about 4.3, a name of words about 3.8
@@ -277,8 +291,8 @@ func (l *Labeler) hide(s string) string {
 // no run of parts left showing looks like a secret, as any that did would hold one of the runs given back
 // its cost is taken from the budget, a path past it, or too long to judge, is hidden whole
 func (b *labelBudget) secretSpans(path string) [][2]int {
-	// checking if its short and assigns nothing, if so no run of it is a credential, as secretWhole tells
-	if len(path) < minLabelJudged && !strings.ContainsAny(path, "=:@") {
+	// checking if its short, assigns nothing and holds no escape, if so no run of it is a credential, as secretWhole tells
+	if len(path) < minLabelJudged && !strings.ContainsAny(path, `=:@\%&`) {
 		return nil
 	}
 	// checking if its too long to judge, or past the budget, if so its hidden whole
@@ -293,21 +307,71 @@ func (b *labelBudget) secretSpans(path string) [][2]int {
 // thats each run of its parts with no shorter run in it that does (secretRuns), and the name whole, or, for a key with a domain, like acme.com/<name>, the domain and the name each whole, when no run in it does
 // a key isnt judged a slash at a time, as a secret can hold slashes, like an AWS secret access key or base64
 func keySpans(s string) [][2]int {
+	// invoking plainKeySpans to judge it as written, its defined below
+	if spans := plainKeySpans(s); len(spans) > 0 || !strings.ContainsAny(s, `\%&`) {
+		return spans
+	}
+	// going through each layer of its escapes undone, as Scrub reads a word (everyEncoding in unescape.go), a key that holds a secret once decoded is hidden whole
+	d := s
+	for range maxEscapeLayers {
+		next := unescaped(d)
+		if next == d {
+			return nil
+		}
+		d = next
+		if len(plainKeySpans(d)) > 0 {
+			return [][2]int{{0, len(s)}}
+		}
+	}
+	// checking if a layer is left, if so what it holds cant be judged and its hidden whole, failing closed
+	if unescaped(d) != d {
+		return [][2]int{{0, len(s)}}
+	}
+	return nil
+}
+
+// plainKeySpans is keySpans of a key as it is written, its escapes left as they are
+func plainKeySpans(s string) [][2]int {
 	// checking if its lower-case words run together in camel case, like previousSnapshotSha256, a snapshot's own field, if so its a name
 	if wordsKey.MatchString(s) {
 		return nil
 	}
 	runs := secretRuns(s)
 	out := runs
+	// invoking identifierSpans for the ids, which a half is judged around, its defined in identifier.go
+	ids := identifierSpans(s)
 	// invoking keyHalves for the name whole or its domain and name, its defined below
 	for _, h := range keyHalves(s) {
 		// checking if a run in it looks like a secret already, if so its that run thats hidden, as a path shows the rest
 		if slices.ContainsFunc(runs, func(r [2]int) bool { return r[0] >= h[0] && r[1] <= h[1] }) {
 			continue
 		}
-		if secretWhole(s[h[0]:h[1]]) {
-			out = append(out, h)
+		// invoking aroundIDs for the pieces of the half between its ids, each judged whole, its defined below
+		for _, p := range aroundIDs(h, ids) {
+			if secretWhole(s[p[0]:p[1]]) {
+				out = append(out, p)
+			}
 		}
+	}
+	return out
+}
+
+// aroundIDs takes a range and the ids in a name, and gives back the pieces of the range between them, the range whole when it holds none
+// so a half that holds a UUID, like subscriptions/<uuid>/vaults/shop, is judged by its words, never as the UUID it holds
+func aroundIDs(h [2]int, ids [][2]int) [][2]int {
+	var out [][2]int
+	at := h[0]
+	for _, d := range ids {
+		if d[1] <= at || d[0] >= h[1] {
+			continue
+		}
+		if d[0] > at {
+			out = append(out, [2]int{at, d[0]})
+		}
+		at = max(at, d[1])
+	}
+	if at < h[1] {
+		out = append(out, [2]int{at, h[1]})
 	}
 	return out
 }
@@ -368,24 +432,23 @@ func secretRuns(path string) [][2]int {
 	return out
 }
 
-// volumeID matches an id a cluster or a cloud makes for a volume, a claim or a snapshot, which names an object rather than holding a secret:
-// a claim's volume pvc-<uuid>, which every CSI driver names its disks after, a snapshot's content snapcontent-<uuid>,
-// and an AWS volume, snapshot, EFS file system or access point, vol-, snap-, fs- or fsap- then 8 or 17 hex digits
-var volumeID = regexp.MustCompile(`^(?:(?:pvc|snapcontent)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:vol|snap|fs|fsap)-(?:[0-9a-f]{8}|[0-9a-f]{17}))$`)
-
-// idWord matches a word a volume's id could be, a run of letters, digits, - and _, so an id glued to more of a word, like xvol-<id> or vol-<id>x, is no id
-var idWord = regexp.MustCompile(`[A-Za-z0-9_-]+`)
-
 // digestOf matches a hex digest behind its algorithm, sha256: or the @sha256: of an image's reference, or after a field that names a digest, like digest= or checksum:
-// its groups are the algorithm, the field and the hex, digestLength tells the length each must have
-var digestOf = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:sha(1|224|256|384|512):|(digest|checksum|sha1sum|sha256sum|sha512sum)[=:])([0-9a-f]+)(?:$|[^A-Za-z0-9])`)
+// its groups are the character before, the algorithm, the field and the hex, digestSizes tells the lengths each can have
+var digestOf = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(?:(sha1|sha224|sha256|sha384|sha512|md5):|(digest|checksum|md5sum|md5|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum)[=:])([0-9a-f]+)(?:$|[^A-Za-z0-9])`)
 
-// digestLength is the length in hex of each algorithm's digest
+// digestLength is the length in hex of each algorithm's digest, by the number in its name
 var digestLength = map[string]int{"1": 40, "224": 56, "256": 64, "384": 96, "512": 128}
 
-// digestSpans gives back the ranges of a name that are provably a digest, the hex digestOf finds, of its algorithm's length, or of a digest's length after a digest's field
+// digestSizes are the lengths in hex a digest can have behind each algorithm or field, only md5 and checksum take md5's 32, a digest field takes a SHA's
+var digestSizes = map[string][]int{
+	"sha1": {40}, "sha224": {56}, "sha256": {64}, "sha384": {96}, "sha512": {128}, "md5": {32},
+	"md5sum": {32}, "sha1sum": {40}, "sha224sum": {56}, "sha256sum": {64}, "sha384sum": {96}, "sha512sum": {128},
+	"digest": {40, 56, 64, 96, 128}, "checksum": {32, 40, 56, 64, 96, 128},
+}
+
+// digestSpans gives back the ranges of a name that are provably a digest, the hex digestOf finds, at an exact length for its algorithm or field (digestSizes)
 // the digest rule: a hex digest is public, an image's digest or a chart's checksum that restore needs, so its kept only when its shown to be one this way
-// bare hex, or hex behind any other word, isnt provably a digest, and every judge hides it, a key that looks like a token or an ID (idShape below)
+// a field glued to a word by _ or -, like api_digest=, names no digest, and bare hex, or hex behind any other word, isnt provably one, every judge hides it, a key that looks like a token or an ID (idShape below)
 func digestSpans(s string) [][2]int {
 	// checking if it could hold one, every one has a colon or an equals sign, which keeps the common name fast
 	if !strings.ContainsAny(s, ":=") {
@@ -393,17 +456,23 @@ func digestSpans(s string) [][2]int {
 	}
 	var out [][2]int
 	for _, m := range digestOf.FindAllStringSubmatchIndex(s, -1) {
-		hex := m[7] - m[6]
-		if m[2] >= 0 && hex == digestLength[s[m[2]:m[3]]] || m[4] >= 0 && slices.Contains([]int{32, 40, 56, 64, 96, 128}, hex) {
-			out = append(out, [2]int{m[6], m[7]})
+		name := ""
+		switch {
+		case m[4] >= 0:
+			name = s[m[4]:m[5]]
+		case m[6] >= 0 && !strings.ContainsAny(s[m[2]:m[3]], "_-"):
+			name = s[m[6]:m[7]]
+		}
+		if slices.Contains(digestSizes[strings.ToLower(name)], m[9]-m[8]) {
+			out = append(out, [2]int{m[8], m[9]})
 		}
 	}
 	return out
 }
 
 // partGroups takes a name and its parts, as pathPart finds them, and gives back the group of each part, only parts of one group are judged as a run
-// a part inside a word thats a volume's id, or a part thats a digest (digestSpans above), is -1, in no group, the parts of a key's domain are 0 and of its name 1, any other name is one group
-// its the one place a name, a key or a path is told apart from an id, so KeyHider, Labeler, Scan and Scrub keep the same ids, like kubernetes.io/pvc-<uuid> or ebs.csi.aws.com/vol-<id>
+// a part inside an identifier (identifierSpans in identifier.go) is -1, in no group, the parts of a key's domain are 0 and of its name 1, any other name is one group
+// its the one place a name, a key or a path is told apart from an id, so every judge keeps the same ids, like kubernetes.io/pvc-<uuid>, ebs.csi.aws.com/vol-<id> or an ARM ID's subscription
 func partGroups(s string, locs [][]int) []int {
 	group := make([]int, len(locs))
 	// invoking domainCut for the slash after a domain, its defined above
@@ -414,29 +483,12 @@ func partGroups(s string, locs [][]int) []int {
 			}
 		}
 	}
-	// marking the parts that are a digest
-	for _, d := range digestSpans(s) {
+	// marking the parts inside each identifier
+	for _, d := range identifierSpans(s) {
 		for j := range locs {
-			if locs[j][0] == d[0] && locs[j][1] == d[1] {
+			if locs[j][0] >= d[0] && locs[j][1] <= d[1] {
 				group[j] = -1
 			}
-		}
-	}
-	// checking if it could hold an id at all, which keeps the common name fast
-	if !strings.ContainsRune(s, '-') {
-		return group
-	}
-	j := 0
-	// going through the words, marking the parts inside each that is an id
-	for _, w := range idWord.FindAllStringIndex(s, -1) {
-		if !volumeID.MatchString(s[w[0]:w[1]]) {
-			continue
-		}
-		for j < len(locs) && locs[j][0] < w[0] {
-			j++
-		}
-		for ; j < len(locs) && locs[j][1] <= w[1]; j++ {
-			group[j] = -1
 		}
 	}
 	return group

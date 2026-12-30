@@ -36,7 +36,11 @@ func fullScrub(s string) string {
 			return s
 		}
 	}
-	return fullScrubIn(currentSet, s)
+	// the config-file pass last, as scrub makes it, payloadSecrets is defined in payload.go
+	if s = fullScrubIn(currentSet, s); s != Placeholder {
+		s, _ = payloadSecrets(s)
+	}
+	return s
 }
 
 // randomToken makes a token of n letters and digits, random but the same each run, never written in the source, so secret scanners dont flag this file

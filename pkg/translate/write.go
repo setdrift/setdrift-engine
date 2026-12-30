@@ -410,8 +410,8 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err := writeText(r.Hide, filepath.Join(dir, "README.md"), []byte(readme(r))); err != nil {
 		return err
 	}
-	// invoking restore to write the cross-cloud RESTORE.md, its defined in restore.go
-	if err := writeText(r.Hide, filepath.Join(dir, "RESTORE.md"), []byte(restore(r, ri))); err != nil {
+	// invoking restore to write the cross-cloud RESTORE.md, its defined in restore.go, HideMarkdown keeps its commands and paths as they are on disk, its defined in pkg/redact/keyhider.go
+	if err := writeFile(filepath.Join(dir, "RESTORE.md"), []byte(r.Hide.HideMarkdown(restore(r, ri)))); err != nil {
 		return err
 	}
 	return WriteDecisions(dir, r.Decisions, r.Hide)

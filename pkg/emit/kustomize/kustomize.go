@@ -914,6 +914,13 @@ func (out *outDir) write(path string, data []byte) error {
 	return out.writeObject(path, out.hide.HideBytes(data))
 }
 
+// writePlaybook writes a Markdown playbook, like RESTORE.md, path relative to the directory, with every key that looks like a secret in its prose as its stand-in
+// its commands and paths, its fenced blocks and code spans, are written as they are, so each names the file, the object and the key on disk
+func (out *outDir) writePlaybook(path string, data []byte) error {
+	// invoking HideMarkdown to hide the keys in the prose, its defined in pkg/redact/keyhider.go
+	return out.writeObject(path, []byte(out.hide.HideMarkdown(string(data))))
+}
+
 // writeObject writes a manifest or a kustomization, path relative to the directory, as it is, its keys are the cluster's
 func (out *outDir) writeObject(path string, data []byte) error {
 	path = filepath.Clean(path)

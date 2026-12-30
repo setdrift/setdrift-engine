@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,8 +30,8 @@ type KeyHider struct {
 	keys map[string]bool
 	// stands gives each secret-looking key its stand-in, worked out again when a key is added
 	stands map[string]string
-	// rep replaces every way a secret-looking key is written with its stand-in, nil when none is
-	rep   *strings.Replacer
+	// rep replaces every way a secret-looking key is written with its stand-in, whole tokens only, nil when none is
+	rep   *formReplacer
 	dirty bool
 }
 
@@ -180,19 +181,75 @@ func (h *KeyHider) build() {
 	if len(forms) == 0 {
 		return
 	}
-	// the longest first, so a key that holds another, or starts with it, is replaced whole
-	var pairs []string
-	for _, f := range slices.SortedFunc(maps.Keys(forms), func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }) {
-		pairs = append(pairs, f, forms[f])
+	// invoking newFormReplacer to replace each form as a whole token, its defined below
+	h.rep = newFormReplacer(forms)
+}
+
+// formReplacer replaces each form of a key with its stand-in where the form is a whole token, never inside a longer name
+// so a key <uuid> or abc never rewrites the claim data-<uuid> or the file abc-x.yaml, a name restore reads from disk as written (keyBound below)
+type formReplacer struct {
+	// byFirst holds the forms by their first byte, each list longest first, so a key that holds another, or starts with it, is replaced whole
+	byFirst map[byte][]formPair
+}
+
+// formPair is a form and its stand-in
+type formPair struct{ form, stand string }
+
+// newFormReplacer takes each form and its stand-in and gives back the replacer, nil when there are none
+func newFormReplacer(forms map[string]string) *formReplacer {
+	if len(forms) == 0 {
+		return nil
 	}
-	h.rep = strings.NewReplacer(pairs...)
+	r := &formReplacer{byFirst: map[byte][]formPair{}}
+	for _, f := range slices.SortedFunc(maps.Keys(forms), func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }) {
+		if f != "" {
+			r.byFirst[f[0]] = append(r.byFirst[f[0]], formPair{f, forms[f]})
+		}
+	}
+	return r
+}
+
+// tokenByte tells if a byte joins a token to the next, a letter, a digit, - _ or +, so a form with one of them either side is inside a longer name
+// a dot, a slash, a quote, = or a space ends a token, so a key in a path, a sentence or key=value is still found
+func tokenByte(c byte) bool { return alnum(c) || c == '-' || c == '_' || c == '+' }
+
+// keyBound tells if the range from i to j of s, a form f, is a whole token, no byte that joins a token on either side of it
+func keyBound(s string, i, j int) bool {
+	return (i == 0 || !tokenByte(s[i-1]) || !tokenByte(s[i])) && (j == len(s) || !tokenByte(s[j]) || !tokenByte(s[j-1]))
+}
+
+// replace gives back s with each form that is a whole token as its stand-in, the longest form that fits first
+func (r *formReplacer) replace(s string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(s); {
+		found := false
+		// going through the forms that start with this byte, longest first
+		for _, p := range r.byFirst[s[i]] {
+			if strings.HasPrefix(s[i:], p.form) && keyBound(s, i, i+len(p.form)) {
+				b.WriteString(s[last:i])
+				b.WriteString(p.stand)
+				i += len(p.form)
+				last, found = i, true
+				break
+			}
+		}
+		if !found {
+			i++
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // KeyForms are the ways other packages write a key in text, each registered by its package, like shellmd.TextCell for a Markdown table cell
 // theyre registered rather than called, as shellmd builds on a package that uses redact
 var KeyForms []func(string) string
 
-// keyForms gives back each way a key is written in text, as it is, as a JSON pointer writes it, inside a JSON string and in a Markdown table cell
+// keyForms gives back each way a key is written in text, as it is, as a JSON pointer writes it, inside a JSON string, escaped for a URL and in a Markdown table cell
 // and for a key whose domain or name alone looks like a secret, that part too, like the name of acme.com/<key>, so a text that shows the part shows its stand-in
 func keyForms(k string) []string {
 	forms := []string{k, strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")}
@@ -203,6 +260,8 @@ func keyForms(k string) []string {
 	if b, err := json.Marshal(k); err == nil {
 		forms = append(forms, string(b[1:len(b)-1]))
 	}
+	// a key escaped for a URL's query or path, as a form matches only a whole token, a key's piece inside acme.com%2F<key> isnt found alone
+	forms = append(forms, url.QueryEscape(k), url.PathEscape(k))
 	// invoking keyPieces for the pieces of the key a text can show apart, its defined below
 	forms = append(forms, keyPieces(k)...)
 	slices.Sort(forms)
@@ -255,7 +314,87 @@ func (h *KeyHider) Hide(s string) string {
 	if rep == nil {
 		return s
 	}
-	return rep.Replace(s)
+	return rep.replace(s)
+}
+
+// HideMarkdown is Hide for a Markdown playbook, like RESTORE.md, that keeps its commands and paths as written
+// a fenced block and an inline code span are what a reader runs or opens, so theyre kept, they name the files, objects and keys on disk, the prose around them is hidden
+func (h *KeyHider) HideMarkdown(s string) string {
+	if h == nil {
+		return s
+	}
+	var b strings.Builder
+	var prose, block strings.Builder
+	fence := ""
+	// going through the lines, a fenced block's kept, the prose between blocks is hidden whole, so an inline code span can run across lines
+	for _, line := range strings.SplitAfter(s, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		switch {
+		case fence != "":
+			block.WriteString(line)
+			// checking if it closes the block, a run of the fence's character as long or longer and nothing else, if so the block is kept as written
+			if t := strings.TrimRight(trimmed, " \r\n"); strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == "" {
+				b.WriteString(block.String())
+				block.Reset()
+				fence = ""
+			}
+		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
+			// invoking hideProse for the prose before the block, its defined below
+			b.WriteString(h.hideProse(prose.String()))
+			prose.Reset()
+			c := trimmed[:1]
+			fence = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, c))]
+			block.WriteString(line)
+		default:
+			prose.WriteString(line)
+		}
+	}
+	// a block never closed is no command, its hidden as prose, so a stray fence cant keep the rest of the text as it is
+	b.WriteString(h.Hide(block.String()))
+	b.WriteString(h.hideProse(prose.String()))
+	return b.String()
+}
+
+// hideProse hides the keys in Markdown prose, keeping each inline code span, a run of backticks to the next run as long, as it is
+func (h *KeyHider) hideProse(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.IndexByte(s, '`')
+		if i < 0 {
+			break
+		}
+		n := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
+		// invoking closingTicks for the run that closes it, its defined below
+		end := closingTicks(s[i+n:], n)
+		if end < 0 {
+			// an opening run with no close is text, hidden with what follows
+			b.WriteString(h.Hide(s[:i+n]))
+			s = s[i+n:]
+			continue
+		}
+		b.WriteString(h.Hide(s[:i]))
+		b.WriteString(s[i : i+n+end+n])
+		s = s[i+n+end+n:]
+	}
+	b.WriteString(h.Hide(s))
+	return b.String()
+}
+
+// closingTicks gives back where the run of exactly n backticks that closes a code span starts in s, or -1
+func closingTicks(s string, n int) int {
+	for at := 0; at < len(s); {
+		i := strings.IndexByte(s[at:], '`')
+		if i < 0 {
+			return -1
+		}
+		i += at
+		m := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
+		if m == n {
+			return i
+		}
+		at = i + m
+	}
+	return -1
 }
 
 // HideBytes is Hide for bytes

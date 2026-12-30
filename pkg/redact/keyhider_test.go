@@ -307,5 +307,33 @@ func TestKeyHiderNilAndWriter(t *testing.T) {
 	}
 }
 
+// check that a key is hidden only as a whole token, never inside a longer name like a claim data-<key> or a file <key>-0.yaml, and that a playbook's commands and code spans are kept
+func TestKeyHiderWholeTokens(t *testing.T) {
+	const key = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"
+	h := NewKeyHider("salt")
+	h.AddKey(key)
+	stand, ok := h.StandIn(key)
+	if !ok {
+		t.Fatalf("%s isnt taken for a secret, the test shows nothing", key)
+	}
+	for _, kept := range []string{"data-" + key, "pvc-" + key, key + "-0", "shop_" + key, "x" + key, key + "ab"} {
+		if got := h.Hide("claim " + kept + " bound"); got != "claim "+kept+" bound" {
+			t.Errorf("Hide rewrote %q inside a longer name, %q", kept, got)
+		}
+	}
+	for _, place := range []string{"%s", "key %s.", "acme.com/%s", "%s=x", `"%s"`, "data.%s.value", "(%s)"} {
+		in := strings.ReplaceAll(place, "%s", key)
+		if got := h.Hide(in); strings.Contains(got, key) || !strings.Contains(got, stand) {
+			t.Errorf("Hide(%q) = %q, want the stand-in", in, got)
+		}
+	}
+	md := "The key " + key + " is dropped.\n\n```sh\nkubectl apply -f restore/" + key + ".yaml\n```\n\nRun `cat restore/" + key + ".yaml` then see " + key + ".\n\n````\n```\n" + key + "\n````\n"
+	got := h.HideMarkdown(md)
+	want := "The key " + stand + " is dropped.\n\n```sh\nkubectl apply -f restore/" + key + ".yaml\n```\n\nRun `cat restore/" + key + ".yaml` then see " + stand + ".\n\n````\n```\n" + key + "\n````\n"
+	if got != want {
+		t.Errorf("HideMarkdown = %q, want %q", got, want)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

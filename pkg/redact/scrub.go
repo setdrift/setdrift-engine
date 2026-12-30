@@ -31,9 +31,13 @@ func scrub(s string) string {
 		}
 		// the current patterns scrub what the narrow ones left, not making again the checks they share on a line or value the narrow ones judged clean
 		s, _ = scrubIn(currentSet, s, first)
-		return s
+	} else {
+		s, _ = scrubIn(currentSet, s, nil)
 	}
-	s, _ = scrubIn(currentSet, s, nil)
+	// invoking payloadSecrets for a secret in a config file the patterns dont match, like one under a neutral key, its defined in payload.go
+	if s != Placeholder {
+		s, _ = payloadSecrets(s)
+	}
 	return s
 }
 

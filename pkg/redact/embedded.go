@@ -576,7 +576,15 @@ func namedWhy(name, kind, s string, b *labelBudget) (why string, whole bool) {
 		return judgeDecoded(s), false
 	}
 	// invoking judgeRest for the checks that need no name, the patterns already ran, its defined in assign.go
-	return judgeRest(s), false
+	if why := judgeRest(s); why != "" {
+		return why, false
+	}
+	// checking if it holds a config file, if so each line and key in it is judged as a top-level one is, invoking holdsPayload and payloadSecrets, theyre defined in payload.go
+	if holdsPayload(s) {
+		_, why := payloadSecrets(s)
+		return why, false
+	}
+	return "", false
 }
 
 // digestWords are the last words of a name that says its value is a hash of something, like configHash, podTemplateHash or config-checksum

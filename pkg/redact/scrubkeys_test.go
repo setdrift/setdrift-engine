@@ -64,9 +64,9 @@ func TestScrubKeyShapes(t *testing.T) {
 			t.Errorf("Scrub took %q out, %q", w, got)
 		}
 	}
-	// a bare UUID in a path is hidden, as every judge of a key hides one, Scrub no longer skips a word for the UUID it holds
-	if got := Scrub(fmt.Errorf("reading ./out/prod/%s: %w", uid, inner)); strings.Contains(got, uid) {
-		t.Errorf("Scrub kept the UUID, %q", got)
+	// a bare UUID in a path is kept, a UUID is an identifier every judge keeps (identifierSpans in identifier.go)
+	if got := Scrub(fmt.Errorf("reading ./out/prod/%s: %w", uid, inner)); !strings.Contains(got, uid) {
+		t.Errorf("Scrub took the UUID out, %q", got)
 	}
 }
 
@@ -88,7 +88,7 @@ func TestVolumeIDKeys(t *testing.T) {
 		{"efs.csi.aws.com/fs-0a1b2c3d4e5f60718", "", false},
 		{"efs.csi.aws.com/fsap-0a1b2c3d4e5f60718", "", false},
 		{"snapshot.storage.k8s.io/snapcontent-" + uid, "", false},
-		{"acme.com/" + uid, uid, true},
+		{"acme.com/" + uid, "", false},
 		{"kubernetes.io/pvc-0a1b2c3d4e5f60718293a4b5", "pvc-0a1b2c3d4e5f60718293a4b5", true},
 		{"kubernetes.io/pvc-" + uid + "-k9Xq2mZ7vB4nL8wR", "pvc-" + uid + "-k9Xq2mZ7vB4nL8wR", true},
 		{"ebs.csi.aws.com/vol-0a1b2c3d4e5f607182", "vol-0a1b2c3d4e5f607182", true},

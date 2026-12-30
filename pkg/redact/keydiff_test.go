@@ -93,6 +93,7 @@ func diffSecrets(r *rand.Rand) map[string]string {
 		"api key":                   withDigit(diffAN, 32),
 		"base64 with no digit":      noDigit,
 		"base64 with no digit, fix": "hvqmsiLdETQwRpZk/XyBnaJcUfoTrGWe+HsMLlDvqY",
+		"planted by fake.sh":        "sd-fake-s3cr3t-" + "Zq7Lm2Px9Wv4",
 	}
 }
 
@@ -112,6 +113,8 @@ var diffWrappers = map[string]func(s string) string{
 	"url path":               func(s string) string { return "https://acme.com/shop/" + s + "/orders" },
 	"url query":              func(s string) string { return "https://acme.com/shop?token=" + s },
 	"json escaped":           func(s string) string { return strings.ReplaceAll("acme.com/shop/"+s, "/", `\/`) },
+	"json escaped twice":     func(s string) string { return strings.ReplaceAll("acme.com/shop/"+s, "/", `\\/`) },
+	"json escaped as u002f":  func(s string) string { return strings.ReplaceAll("acme.com/shop/"+s, "/", `\u002f`) },
 	"arm resource id": func(s string) string {
 		return "/subscriptions/" + diffUID + "/resourceGroups/shop/providers/Microsoft.KeyVault/vaults/" + s
 	},
@@ -145,8 +148,32 @@ var diffNames = []diffCase{
 	{name: "bare 20 hex", input: "9f86d081884c7d65a1b2", secret: "9f86d081884c7d65a1b2", want: wantHidden},
 	{name: "sha256 of the wrong length", input: "sha256:9f86d081884c7d65a1b2", secret: "9f86d081884c7d65a1b2", want: wantHidden},
 	{name: "hex after a field that isnt a digest", input: "token=" + strings.Repeat("9f86d081884c7d65", 4), secret: strings.Repeat("9f86d081884c7d65", 4), want: wantHidden},
-	{name: "uuid", input: diffUID, want: wantAgree},
-	{name: "arm resource id", input: "/subscriptions/" + diffUID + "/resourceGroups/shop", want: wantAgree},
+	// the identifier rule, a UUID or a cloud resource's ID names something and every judge keeps it (identifierSpans in identifier.go)
+	{name: "uuid", input: diffUID, want: wantKept},
+	{name: "arm resource id", input: "/subscriptions/" + diffUID + "/resourceGroups/shop", want: wantKept},
+	{name: "arm resource id, whole", input: "/subscriptions/" + diffUID + "/resourceGroups/MC_shop_shop_eastus/providers/Microsoft.Compute/disks/pvc-" + diffUID, want: wantKept},
+	{name: "subscription", input: "subscriptions/" + diffUID, want: wantKept},
+	{name: "claim of a statefulset", input: "data-" + diffUID, want: wantKept},
+	{name: "disk", input: "disk-" + diffUID, want: wantKept},
+	{name: "snapshot", input: "snapshot-" + diffUID, want: wantKept},
+	{name: "aws instance", input: "i-0123456789abcdef0", want: wantKept},
+	{name: "aws eni", input: "eni-0123456789abcdef0", want: wantKept},
+	{name: "aws security group", input: "sg-0123456789abcdef0", want: wantKept},
+	{name: "aws subnet", input: "subnet-0123456789abcdef0", want: wantKept},
+	{name: "aws ids in a label", input: "acme.com/subnet-0123456789abcdef0.sg-0a1b2c3d", want: wantKept},
+	{name: "sha256 name", input: "sha256-" + strings.Repeat("9f86d081884c7d65", 4), want: wantKept},
+	{name: "md5 digest", input: "md5:" + strings.Repeat("9f86d081", 4), want: wantKept},
+	{name: "checksum of md5", input: "checksum=" + strings.Repeat("9f86d081", 4), want: wantKept},
+	// a credential shaped like a UUID or an id is still hidden, assigned or joined to a secret-like name, glued into a longer run, or of the wrong length
+	{name: "uuid assigned to a token", input: "token=" + diffUID, secret: diffUID, want: wantHidden},
+	{name: "uuid assigned to a client secret", input: "client_secret:" + diffUID, secret: diffUID, want: wantHidden},
+	{name: "uuid joined to a token", input: "token-" + diffUID, secret: diffUID, want: wantHidden},
+	{name: "uuid glued to hex", input: diffUID + "abcdef0123", secret: diffUID + "abcdef0123", want: wantHidden},
+	{name: "aws id glued", input: "xvol-0123456789abcdef0", secret: "0123456789abcdef0", want: wantHidden},
+	{name: "sha256 name of the wrong length", input: "sha256-9f86d081884c7d65a1b2", secret: "9f86d081884c7d65a1b2", want: wantHidden},
+	{name: "md5 after a field glued to a word", input: "api_digest=" + strings.Repeat("9f86d081", 4), secret: strings.Repeat("9f86d081", 4), want: wantHidden},
+	{name: "md5 after a digest field", input: "digest=" + strings.Repeat("9f86d081", 4), secret: strings.Repeat("9f86d081", 4), want: wantHidden},
+	{name: "checksum of no digest's length", input: "checksum=" + strings.Repeat("9f86d081", 6), secret: strings.Repeat("9f86d081", 6), want: wantHidden},
 }
 
 // diffCorpus gives every secret type crossed with every wrapper, then the names
@@ -238,7 +265,8 @@ func FuzzKeyJudgesAgree(f *testing.F) {
 			return
 		}
 		// a word a value's shape takes, an assignment like token=x, a query or userinfo, is Scrub's value layer, Message and the patterns, which no key judge runs (keptShapes in keptwords.go)
-		if keptShapes("reading "+in+" for shop") != "reading "+in+" for shop" {
+		// its read with its escapes undone too, as Scrub reads it, so a decoded -\x70 is the flag -p whose value is the words after it
+		if line := "reading " + in + " for shop"; everyEncoding(line, keptShapes) != line {
 			return
 		}
 		hid, shown := judgeAll(in)

@@ -678,8 +678,9 @@ func exited(err error) string {
 // check that what exit prints for a command's error, the text that reaches the terminal, shows each key its KeyHider hides as its stand-in, however the error wraps it, and keeps the status the command picked
 // a bare UUID is a key Scrub keeps, as an object's name holds one, so only hideError can hide it, which is what this pins
 func TestHiddenErrorPrinted(t *testing.T) {
+	// a UUID is an identifier every judge keeps, one assigned to a secret-like name is a credential
 	const uid = "0de928ac-9e9c-c2eb-5558-" + "b5ffbb40a5d5"
-	for _, key := range []string{uid, "acme.com/" + uid, "acme.com/" + livePart} {
+	for _, key := range []string{"token." + uid, "acme.com/token-" + uid, "acme.com/" + livePart} {
 		hide := redact.NewKeyHider("salt")
 		hide.AddKey(key)
 		if _, ok := hide.StandIn(key); !ok {

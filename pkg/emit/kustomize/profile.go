@@ -52,7 +52,7 @@ func writeProfile(out *outDir, s *snapshotv1alpha1.Snapshot) error {
 }
 
 // hideProfile takes a KeyHider and a profile and gives back a copy with every key that looks like a secret hidden in the fields that can hold an object's keys
-// those are the node pools' labels and taints, the storage classes' parameters, the components' workloads and the evidence, its ids, names and ranges are kept as read, nil hides none
+// those are the node pools' labels and taints, the storage classes' parameters and the evidence's values, its ids, names, ranges, workloads and sources are kept as read, nil hides none
 func hideProfile(h *redact.KeyHider, p *snapshotv1alpha1.Profile) *snapshotv1alpha1.Profile {
 	if h == nil {
 		return p
@@ -79,14 +79,9 @@ func hideProfile(h *redact.KeyHider, p *snapshotv1alpha1.Profile) *snapshotv1alp
 		}
 		sc.Parameters = ps
 	}
-	// going through the components, a workload can name an object by its key, like eks.amazonaws.com/NodeClass default
-	for _, cm := range c.GetComponents() {
-		cm.Workload = h.Hide(cm.Workload)
-	}
-	// going through the evidence, its text for people that can quote a key
+	// going through the evidence, its value is text that can quote a key, its source names where it was read, kept as read like a component's workload
 	for _, e := range c.GetEvidence() {
 		e.Value = h.Hide(e.Value)
-		e.Source = h.Hide(e.Source)
 	}
 	hideAll(c.WorkloadIdentity)
 	hideAll(c.GetNetwork().GetCniSettings())

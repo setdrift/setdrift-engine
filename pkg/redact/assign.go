@@ -90,7 +90,15 @@ func judge(s string) string {
 		return why
 	}
 	// invoking judgeRest for the checks after the patterns, its defined below
-	return judgeRest(s)
+	if why := judgeRest(s); why != "" {
+		return why
+	}
+	// checking if it holds a config file, if so each line and key in it is judged as a top-level value is, invoking holdsPayload and payloadSecrets, theyre defined in payload.go
+	if holdsPayload(s) {
+		_, why := payloadSecrets(s)
+		return why
+	}
+	return ""
 }
 
 // judgeIn is judge by one set of patterns, the current or the narrow one, in every check that uses the patterns, like on decoded text
