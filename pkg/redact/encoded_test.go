@@ -65,7 +65,7 @@ func TestEncodedSecretsHidden(t *testing.T) {
 	shapes := []string{
 		"sv=2020&sig=" + v, "SV=2020&SIG=" + v, "Sv=2020&Sig=" + v,
 		"https://acct.blob.core.windows.net/c/b?sv=2020&sig=" + v,
-		"X-Amz-Date=1&X-Amz-Signature=" + v, "a=1&x-goog-signature=" + v,
+		"/c/b?sig=" + v, "X-Amz-Date=1&X-Amz-Signature=" + v, "a=1&x-goog-signature=" + v,
 		"password=" + v, "PASSWORD=" + v, `{"password":"` + v + `"}`, `{"Password": "` + v + `"}`,
 		"token: " + v, "https://user:" + v + "@h.acme.test",
 	}
@@ -89,14 +89,14 @@ func TestEncodedSecretsHidden(t *testing.T) {
 func TestEncodedWordsKept(t *testing.T) {
 	for _, s := range []string{
 		"100% of pods are ready", "reading a%20b.yaml", `the pattern \u0041 doesn't match`, "a &amp; b", "disk is 95%5 full", `path C:\x41`,
-		"https://h.acme.test/a%20b",
+		"https://h.acme.test/a%20b", "a%2541b", "a%252541b",
 	} {
 		if got := Message(s); got != s {
 			t.Errorf("%q gives %q", s, got)
 		}
 	}
 	// a decoded form never brings a control character into the log
-	if got := Message(`password%3Dx %1b[2J %0Aforged`); strings.ContainsAny(got, "\x1b\n") {
+	if got := Message(`%1b[2J %0Aforged password%3Dx`); strings.ContainsAny(got, "\x1b\n") {
 		t.Errorf("%q", got)
 	}
 }

@@ -109,6 +109,16 @@ func TestRemedyCommandsAreSafeToPaste(t *testing.T) {
 	}
 }
 
+// check a name the words' redactor would change is never put in a command, even where the sentence before it stays
+func TestRemedyNameTheRedactorChanges(t *testing.T) {
+	const name = "shop-token:abc"
+	for _, granted := range []string{`ClusterRoleBinding "` + name + `"`, `RoleBinding "` + name + `/shop"`, `RoleBinding "` + name + `/"`} {
+		if got := remedy(granted, "it", "setdrift", "setdrift-agent"); strings.Contains(got, "delete clusterrolebinding "+name) || strings.Contains(got, "delete rolebinding "+name) || !strings.Contains(got, "<name>") {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
 // check a message cut to its limit never cuts a command short, which could name another object
 func TestRemedyCommandNeverCut(t *testing.T) {
 	for pad := 0; pad < 400; pad += 3 {

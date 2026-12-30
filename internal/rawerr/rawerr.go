@@ -445,20 +445,10 @@ func (c *checker) taint(id ast.Expr) {
 	}
 }
 
-// fromError tells if e gives an error as another type, a type assertion on one or errors.AsType
+// fromError tells if e gives an error as another type, a type assertion on one, errors.AsType's result is an error by its type
 func (c *checker) fromError(e ast.Expr) bool {
-	switch v := ast.Unparen(e).(type) {
-	case *ast.TypeAssertExpr:
-		return v.Type != nil && c.errLike(v.X)
-	case *ast.CallExpr:
-		if ix, ok := ast.Unparen(v.Fun).(*ast.IndexExpr); ok {
-			if sel, ok := ast.Unparen(ix.X).(*ast.SelectorExpr); ok {
-				fn, ok := c.info.Uses[sel.Sel].(*types.Func)
-				return ok && fn.Pkg() != nil && fn.Pkg().Path() == "errors" && fn.Name() == "AsType"
-			}
-		}
-	}
-	return false
+	v, ok := ast.Unparen(e).(*ast.TypeAssertExpr)
+	return ok && v.Type != nil && c.errLike(v.X)
 }
 
 // ownError tells if a declaration is an error type's own Error() string method, whose body is the error's text, a method of that name with another signature, like a logger's Error(msg, err), isnt one
