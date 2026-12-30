@@ -423,7 +423,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, meant: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, meant: map[string]string{}, pending: map[string]bool{}}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -668,6 +668,8 @@ type translator struct {
 	ingressFacts *capability.IngressFacts
 	// meant is the exposure each Service and Ingress has on the source, read or chosen, by Kind/namespace/name, which the written object must not exceed
 	meant map[string]string
+	// pending are the Services and Ingresses whose exposure is undecided on the source because a decision or stop they raised holds the translation, by Kind/namespace/name, the only ones the written object isn't checked against yet
+	pending map[string]bool
 	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
 	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
@@ -763,6 +765,11 @@ func (t *translator) decide(d Decision) string {
 	return d.choice()
 }
 
+// waits counts what holds the translation so far, its undecided decisions and its stops
+func (t *translator) waits() int {
+	return len(t.r.Undecided()) + len(t.stops)
+}
+
 // foreign tells if a value is owned only by platforms other than the target
 func (t *translator) foreign(owners []platform.Distribution) bool {
 	return len(owners) > 0 && !slices.Contains(owners, t.to)
@@ -833,7 +840,12 @@ func (t *translator) object(o *unstructured.Unstructured) {
 
 	// invoking the kind's handler, if translate has one for it, theyre registered in handlers below
 	if h := handlers[gvk.Group+"/"+gvk.Kind]; h != nil {
+		waits := t.waits()
 		h(t, &p, ref, o)
+		// checking if the handler left the exposure undecided and raised a decision or stop of its own, if so that holds the translation, and only then is the written object's check left until its answered
+		if x, ok := t.meant[gvk.Kind+"/"+qualified(o)]; ok && x == "" && t.waits() > waits {
+			t.pending[gvk.Kind+"/"+qualified(o)] = true
+		}
 	}
 	// invoking placement to rewrite the node pool and spot labels a Pod template asks for, its defined in placement.go
 	t.placement(&p, ref, o)

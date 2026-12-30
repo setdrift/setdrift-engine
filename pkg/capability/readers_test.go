@@ -178,6 +178,7 @@ func TestUnknownSourceExternal(t *testing.T) {
 }
 
 // check that the AWS scheme matches only as written, the Load Balancer Controller errors on any other spelling, so a case variant is a decision
+// a live Service naming no class was built by the legacy provider, which doesn't read the scheme, so internal alone is public there
 func TestAWSSchemeExact(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -185,6 +186,10 @@ func TestAWSSchemeExact(t *testing.T) {
 	}
 	for v, want := range map[string]string{"internet-facing": "external", "internal": "internal", "Internet-Facing": "", "Internal": "", "INTERNAL": ""} {
 		for _, cls := range []string{"", "service.k8s.aws/nlb"} {
+			want := want
+			if cls == "" && v == "internal" {
+				want = "external"
+			}
 			if got, by := m.ServiceExposure(cls, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": v}, platform.EKS); got != want {
 				t.Errorf("scheme %q, class %q: got %q by %s, want %q", v, cls, got, by, want)
 			}
@@ -451,6 +456,44 @@ func TestWrittenExposureEKS(t *testing.T) {
 	}
 	if got := m.GatewayExposure("gke-l7-rilb", platform.EKS); got != "" {
 		t.Errorf("gke-l7-rilb on EKS: %q", got)
+	}
+}
+
+// check that a Service naming no class is read by what the source's own cloud provider builds when no class mutator may run there
+// the legacy AWS provider reads only aws-load-balancer-internal, and no provider reads another cloud's key, with the components unknown the secure reading stands
+func TestSourceExposureProvider(t *testing.T) {
+	t.Parallel()
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scheme, legacy, gkeType, azInternal = "service.beta.kubernetes.io/aws-load-balancer-scheme", "service.beta.kubernetes.io/aws-load-balancer-internal", "networking.gke.io/load-balancer-type", "service.beta.kubernetes.io/azure-load-balancer-internal"
+	none, lbc, auto, unknown := Components{Known: true}, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}, Components{Known: true, Names: []string{"eks-auto-mode-load-balancing"}}, Components{}
+	cases := []struct {
+		name  string
+		from  platform.Distribution
+		ann   map[string]string
+		comps Components
+		want  string
+	}{
+		{"EKS scheme internal, no controller", platform.EKS, map[string]string{scheme: "internal"}, none, "external"},
+		{"EKS scheme internal and legacy true, no controller", platform.EKS, map[string]string{scheme: "internal", legacy: "true"}, none, "internal"},
+		{"EKS legacy true, no controller", platform.EKS, map[string]string{legacy: "true"}, none, "internal"},
+		{"EKS scheme internal, controller listed", platform.EKS, map[string]string{scheme: "internal"}, lbc, "internal"},
+		{"EKS scheme internal, Auto Mode listed", platform.EKS, map[string]string{scheme: "internal"}, auto, "internal"},
+		{"EKS scheme internal, components unknown", platform.EKS, map[string]string{scheme: "internal"}, unknown, "internal"},
+		{"EKS type external, scheme internal, no controller", platform.EKS, map[string]string{lbcType: "external", scheme: "internal"}, none, "internal"},
+		{"EKS GKE Internal, no controller", platform.EKS, map[string]string{gkeType: "Internal"}, none, "external"},
+		{"AKS GKE Internal", platform.AKS, map[string]string{gkeType: "Internal"}, unknown, "external"},
+		{"AKS its own internal", platform.AKS, map[string]string{azInternal: "true", gkeType: "Internal"}, unknown, "internal"},
+		{"GKE Azure internal", platform.GKE, map[string]string{azInternal: "true"}, none, "external"},
+		{"GKE AWS scheme internal", platform.GKE, map[string]string{scheme: "internal"}, unknown, "external"},
+		{"GKE its own Internal", platform.GKE, map[string]string{gkeType: "Internal"}, none, "internal"},
+	}
+	for _, c := range cases {
+		if got, by, _ := m.SourceExposure("", c.ann, c.from, c.comps); got != c.want {
+			t.Errorf("%s: %q (%s), want %q", c.name, got, by, c.want)
+		}
 	}
 }
 

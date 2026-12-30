@@ -625,6 +625,7 @@ func TestExposurePublicDefaultKept(t *testing.T) {
 }
 
 // check every main way each cloud says internal, from its cloud to every cloud, its own included, comes out internal
+// the scheme alone is internal on EKS only where the controller or Auto Mode serves it, the legacy provider builds it public
 func TestInternalSpellings(t *testing.T) {
 	m := load(t)
 	cases := []struct {
@@ -633,7 +634,7 @@ func TestInternalSpellings(t *testing.T) {
 		ann   map[string]string
 		class string
 	}{
-		{"EKS scheme internal", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}, ""},
+		{"EKS scheme internal and legacy true", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal", "service.beta.kubernetes.io/aws-load-balancer-internal": "true"}, ""},
 		{"EKS legacy true", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "true"}, ""},
 		{"EKS legacy 0.0.0.0/0", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "0.0.0.0/0"}, ""},
 		{"EKS controller class", platform.EKS, nil, "service.k8s.aws/nlb"},
@@ -655,6 +656,15 @@ func TestInternalSpellings(t *testing.T) {
 					t.Errorf("%s, want internal", got)
 				}
 			})
+		}
+	}
+	// the scheme alone, by which components run on EKS, the legacy provider's public never made private and the controller's or Auto Mode's internal kept
+	scheme := map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}
+	for i, want := range []string{builtPublic, builtInternal, builtInternal, builtInternal} {
+		for _, to := range lbClouds {
+			if got := exposureOut(t, m, lbService{ann: scheme, comps: componentStates[i]}, platform.EKS, to); got != want {
+				t.Errorf("EKS scheme internal %+v to %s: %s, want %s", componentStates[i], to, got, want)
+			}
 		}
 	}
 }

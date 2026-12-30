@@ -223,8 +223,21 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 				"Its annotation " + lb.Types.Annotation + " is " + value(v) + ", which hands it to " + t.Controller + ". The source doesn't run it, so nothing built its load balancer there"
 		}
 	}
+	// checking if no class mutator may run, the components known with none of them listed or a live Service, and no type hands it to a controller, if so the source's own cloud provider builds it, by the keys it reads alone
+	// the legacy AWS provider reads only aws-load-balancer-internal, and no provider reads another cloud's key, so a Service saying internal only by those is public there
+	lb := &src.Translate.LoadBalancer
+	running := slices.ContainsFunc(lb.Mutators, func(mu ClassMutator) bool { return !comps.Known || slices.Contains(comps.Names, mu.Component) })
+	if t, _, typed := lb.TypeOf(ann); !running && !(typed && t != nil && t.Controller != "") {
+		// invoking providerExposure, its defined above
+		if px, pby := m.providerExposure(ann, src); px != x {
+			if px == "" {
+				return "", pby, "Only " + src.Name + "'s cloud provider builds it on the source, and SetDrift can't read for certain what that builds"
+			}
+			return px, pby, ""
+		}
+	}
 	// going through the source's class mutators, checking if one may run, the profile lists it or the components aren't known, if so it may give the Service its class, and that class's reading must agree
-	// the Load Balancer Controller's class reads the scheme and its legacy key, Auto Mode's the scheme only, so a Service the legacy provider makes public may come out internal
+	// the Load Balancer Controller's class reads the scheme and its legacy key, Auto Mode's the scheme only, so with the components unknown a Service the legacy provider makes public may come out internal, the secure reading
 	for _, mu := range src.Translate.LoadBalancer.Mutators {
 		if comps.Known && !slices.Contains(comps.Names, mu.Component) {
 			continue

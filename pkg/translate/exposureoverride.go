@@ -5,6 +5,7 @@ package translate
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,15 +91,36 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 // overrideOne reads one written object's exposure on the target and the source's, and stops or asks when the target's is more public
 func (t *translator) overrideOne(w *writtenObj, facts *capability.IngressFacts) {
 	ref := refOf(w.o)
-	src, srcBy := t.sourceExposure(w.o)
-	// checking if the source's exposure is still undecided, if so its own decision stops the translation first, and its answer rewrites the exposure
-	if src == "" {
+	// invoking foreignGateway for a Gateway kept on another platform's class, its defined below
+	if isGateway(w.o) && t.foreignGateway(w) {
 		return
 	}
+	src, srcBy := t.sourceExposure(w.o)
 	got, by, bad := t.writtenExposure(w.o, w.out, facts)
+	pending := t.pending[w.o.GetKind()+"/"+qualified(w.o)]
+	// a value the target can't read stops it whatever the source's exposure reads, undecided or not
+	// only the source's own values, while the decision it raised holds the translation, wait for that answer, which rewrites them, so the stop doesn't hide the decision
+	// so then its read again with only the annotations the translation added or changed, and any of those the target can't read still stops it
+	if bad != "" && pending {
+		_, _, bad = t.writtenExposure(w.o, changedAnnotations(w.out, w.o.GetAnnotations()), facts)
+	}
 	if bad != "" {
 		t.stop("%s: %s", ref, bad)
 		return
+	}
+	// checking if the source's exposure is undecided, if so its decision or stop holds the translation only when the object raised one, and its answer rewrites the exposure
+	// else nothing settled it, like an Ingress come over as it is whose IngressClass isn't in the export, so its not known to be internal and a public reading is asked
+	if src == "" {
+		if pending {
+			return
+		}
+		// checking if its within one cloud and the target reads the written object as it reads the source's, with the export's own facts, if so nothing the translation wrote changed what it builds
+		// like a GKE Ingress whose add-on the export can't show, which the cluster's own controller builds as it did
+		// an exposure neither side reads counts only for an object the translation left exactly as it was
+		if base, _, _ := t.writtenExposure(w.o, w.o.Object, t.ingressFacts); t.from == t.to && got == base && (got != "" || reflect.DeepEqual(w.out, jsonValue(w.o.Object))) {
+			return
+		}
+		src, srcBy = exposureUnknown, "SetDrift can't read it for certain, "+srcBy
 	}
 	if src == External || (got != External && got != "") {
 		return
@@ -185,12 +207,69 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 	out, err := render(w.o.Object, p.Ops)
 	if err == nil {
 		// the facts are read again with the object as now written, an IngressClass or its params among them
-		if got, _, bad := t.writtenExposure(w.o, out, facts); bad == "" && (got == Internal || got == exposureNone) {
+		got, by, bad := t.writtenExposure(w.o, out, facts)
+		if bad == "" && (got == Internal || got == exposureNone) {
 			p.Why = append(p.Why, "kept internal on "+t.tgt.Name+", as decided, with its internal setting written")
+			return
+		}
+		// checking if it can't be read for certain, rather than read public, if so the stop says what's missing, like an IngressClass the export doesn't hold
+		if bad == "" && got == "" {
+			t.stop("%s: keep-source was chosen, but even with %s's internal setting written SetDrift can't read for certain that %s builds it internal (%s). Add what it reads to the export, like its IngressClass, or take the setting out of the target profile", ref, t.tgt.Name, t.tgt.Name, by)
 			return
 		}
 	}
 	t.stop("%s: keep-source was chosen, but its target profile settings keep it public on %s even with %s's internal setting written. Take the setting that makes it public out of the target profile", ref, t.tgt.Name, t.tgt.Name)
+}
+
+// changedAnnotations gives back a copy of a written object with only the annotations whose value isn't the source's, added or changed
+func changedAnnotations(out map[string]any, was map[string]string) map[string]any {
+	c, _ := jsonValue(out).(map[string]any)
+	u := &unstructured.Unstructured{Object: c}
+	kept := map[string]string{}
+	for k, v := range u.GetAnnotations() {
+		if w, ok := was[k]; !ok || w != v {
+			kept[k] = v
+		}
+	}
+	u.SetAnnotations(kept)
+	return c
+}
+
+// knownGatewayClass tells if a Gateway class is one of any platform's SetDrift knows
+func (t *translator) knownGatewayClass(cls string) bool {
+	return slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return t.m.GatewayExposure(cls, pl.Distribution) != "" })
+}
+
+// foreignGateway takes a written Gateway that keeps the source's class, one of another platform's that the target doesn't have, and moves it to the target's class for the same exposure, telling if it did either that or held it
+// a class the target has none for is a decision with no default, never carried silently, it would build nothing there, and a class no platform SetDrift knows comes over as it is
+// it reads the Gateway as written, so a class the target profile sets goes to the override check instead
+func (t *translator) foreignGateway(w *writtenObj) bool {
+	cls, _, _ := unstructured.NestedString(w.out, "spec", "gatewayClassName")
+	if was, _, _ := unstructured.NestedString(w.o.Object, "spec", "gatewayClassName"); cls != was || t.m.GatewayExposure(cls, t.to) != "" || !t.knownGatewayClass(cls) {
+		return false
+	}
+	// the platform whose class it is, the source's first
+	i := slices.IndexFunc(t.m.Platforms, func(pl capability.Platform) bool {
+		return pl.Distribution == t.from && t.m.GatewayExposure(cls, pl.Distribution) != ""
+	})
+	if i < 0 {
+		i = slices.IndexFunc(t.m.Platforms, func(pl capability.Platform) bool { return t.m.GatewayExposure(cls, pl.Distribution) != "" })
+	}
+	x, owner := t.m.GatewayExposure(cls, t.m.Platforms[i].Distribution), t.m.Platforms[i].Name
+	p := t.patch(w)
+	if gw := t.tgt.Translate.Gateway; x == Internal && gw != nil && gw.InternalClass != "" {
+		p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/gatewayClassName", Value: gw.InternalClass})
+		p.Why = append(p.Why, fmt.Sprintf("Gateway class %s becomes %s, %s's internal class", cls, gw.InternalClass, t.tgt.Name))
+		return true
+	}
+	ref := refOf(w.o)
+	what := fmt.Sprintf("%s names %s's Gateway class %s, which builds it %s, and %s has no %s Gateway class SetDrift knows, so the class would build nothing there. keep-source leaves it on the source cluster and out of the translation; leave-out leaves it out. Either way give it a Gateway class of %s's yourself, in the target profile, if it should run there", ref, owner, cls, x, t.tgt.Name, x, t.tgt.Name)
+	switch t.decide(Decision{Feature: "object/" + w.o.GetKind() + "/" + qualified(w.o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint(w.o.Object)}) {
+	case KeepSource, LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out of the translation, as decided: "+what)
+	}
+	return true
 }
 
 // ingressClassAnnotation is the annotation every Ingress controller reads its class from before spec.ingressClassName
@@ -212,7 +291,9 @@ func (t *translator) writtenExposure(src *unstructured.Unstructured, out map[str
 		if x := t.m.GatewayExposure(cls, t.to); x != "" {
 			return x, "Gateway class " + cls + ", which " + t.tgt.Name + " builds " + x, ""
 		}
-		if cls == was {
+		// checking if its the source's own class and no platform SetDrift knows has it, like a mesh's, if so it builds on the target what it built on the source
+		// another platform's class never gets here as it is, foreignGateway writes the target's class for it or holds it with a decision
+		if cls == was && !t.knownGatewayClass(cls) {
 			return exposureNone, "", ""
 		}
 		return "", "Gateway class " + cls + ", which isn't one of " + t.tgt.Name + "'s that SetDrift knows", ""
@@ -318,6 +399,9 @@ func unreadable(key, value string, accepted []string, target string) string {
 // sourceExposure gives back a Service's, Ingress's or Gateway's exposure on the source with what it went by, the one the translation settled on, read or chosen, else the source's readers' own, empty while its undecided
 func (t *translator) sourceExposure(o *unstructured.Unstructured) (string, string) {
 	if x, ok := t.meant[o.GetKind()+"/"+qualified(o)]; ok {
+		if x == "" {
+			return "", "as neither read nor chosen"
+		}
 		return x, "as SetDrift read it or you chose"
 	}
 	if isService(o) {
