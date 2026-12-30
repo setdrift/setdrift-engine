@@ -109,7 +109,7 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 			b.WriteString("\n| Pool | Taints | Labels | Pod ranges |\n|---|---|---|---|\n")
 			// going through the pools
 			for _, np := range p.GetNodePools() {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", escapeCell(np.GetName()), cmp.Or(escapeCell(strings.Join(np.GetTaints(), ", ")), "-"), cmp.Or(escapeCell(strings.Join(np.GetLabels(), ", ")), "-"), cmp.Or(escapeCell(strings.Join(np.GetPodCidrs(), ", ")), "-"))
+				tableRow(&b, np.GetName(), cmp.Or(strings.Join(np.GetTaints(), ", "), "-"), cmp.Or(strings.Join(np.GetLabels(), ", "), "-"), cmp.Or(strings.Join(np.GetPodCidrs(), ", "), "-"))
 			}
 		}
 	}
@@ -134,7 +134,7 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 	b.WriteString("| Found | Where |\n|---|---|\n")
 	// going through the evidence
 	for _, e := range p.GetEvidence() {
-		fmt.Fprintf(&b, "| %s | %s |\n", escapeCell(e.GetValue()), escapeCell(e.GetSource()))
+		tableRow(&b, e.GetValue(), e.GetSource())
 	}
 	return b.String()
 }
@@ -179,7 +179,7 @@ func profileNetwork(b *strings.Builder, p *snapshotv1alpha1.Profile, dist string
 		b.WriteString("\n| Subnet | Range | Zone | Holds | Free addresses |\n|---|---|---|---|---|\n")
 		// going through the subnets
 		for _, sn := range n.GetSubnets() {
-			fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", cmp.Or(sn.GetId(), "-"), cmp.Or(sn.GetCidr(), "-"), cmp.Or(sn.GetZone(), "-"), sn.GetUse(), cmp.Or(positive(sn.GetAvailableIps()), "-"))
+			tableRow(b, cmp.Or(sn.GetId(), "-"), cmp.Or(sn.GetCidr(), "-"), cmp.Or(sn.GetZone(), "-"), sn.GetUse(), cmp.Or(positive(sn.GetAvailableIps()), "-"))
 		}
 		// checking if any subnet still lacks its range, if so the README says how to get it
 		if slices.ContainsFunc(n.GetSubnets(), func(sn *snapshotv1alpha1.ProfileSubnet) bool { return sn.GetCidr() == "" }) {
@@ -205,7 +205,7 @@ func profileStorage(b *strings.Builder, p *snapshotv1alpha1.Profile) {
 			if sc.GetDefault() {
 				def = "yes"
 			}
-			fmt.Fprintf(b, "| %s | %s | %s | %d | %s |\n", sc.GetName(), sc.GetProvisioner(), def, sc.GetClaims(), classSettings(sc))
+			tableRow(b, sc.GetName(), sc.GetProvisioner(), def, strconv.Itoa(int(sc.GetClaims())), classSettings(sc))
 		}
 	}
 }
@@ -222,7 +222,7 @@ func profileComponents(b *strings.Builder, p *snapshotv1alpha1.Profile) {
 		b.WriteString("| Role | Component | Version | Runs as |\n|---|---|---|---|\n")
 		// going through the components
 		for _, comp := range p.GetComponents() {
-			fmt.Fprintf(b, "| %s | %s | %s | %s |\n", comp.GetRole(), comp.GetName(), cmp.Or(comp.GetVersion(), "-"), comp.GetWorkload())
+			tableRow(b, comp.GetRole(), comp.GetName(), cmp.Or(comp.GetVersion(), "-"), comp.GetWorkload())
 		}
 	}
 }
@@ -310,7 +310,18 @@ func row(b *strings.Builder, name, value string) {
 	if strings.HasSuffix(b.String(), "\n\n") {
 		b.WriteString("| | |\n|---|---|\n")
 	}
-	fmt.Fprintf(b, "| %s | %s |\n", name, escapeCell(cmp.Or(value, notFound)))
+	tableRow(b, name, cmp.Or(value, notFound))
+}
+
+// tableRow writes one row of a table, each cell through escapeCell, every table row of the README goes through it so no cell can skip the escaping
+// its cells are the values as they are, a value already escaped would be escaped twice
+func tableRow(b *strings.Builder, cells ...string) {
+	b.WriteString("|")
+	// going through the cells, escaping each
+	for _, c := range cells {
+		b.WriteString(" " + escapeCell(c) + " |")
+	}
+	b.WriteString("\n")
 }
 
 // classes takes ingress or gateway classes and renders them with their controllers, the default marked, like "alb (ingress.k8s.aws/alb, default)"
@@ -405,7 +416,7 @@ func classSettings(sc *snapshotv1alpha1.ProfileStorageClass) string {
 	if sc.GetAllowVolumeExpansion() {
 		parts = append(parts, "expandable")
 	}
-	return escapeCell(strings.Join(parts, ", "))
+	return strings.Join(parts, ", ")
 }
 
 // positive gives back a number as text, or "" for zero so the README shows notFound
