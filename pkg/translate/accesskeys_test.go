@@ -46,6 +46,9 @@ spec: {type: LoadBalancer, loadBalancerClass: service.k8s.aws/nlb, ports: [{port
 		{"backend Service", func() []*unstructured.Unstructured {
 			return []*unstructured.Unstructured{u(t, albClass), u(t, strings.Replace(eksIngress, "%s", "", 1)), svcWith(t, "web", `{alb.ingress.kubernetes.io/`+tok+`: "on"}`)}
 		}, platform.EKS, platform.GKE, Source{}, "Service web's redacted-key"},
+		{"FrontendConfig field", func() []*unstructured.Unstructured {
+			return []*unstructured.Unstructured{u(t, gkeFrontendIngress), u(t, `{apiVersion: networking.gke.io/v1beta1, kind: FrontendConfig, metadata: {name: shop, namespace: shop}, spec: {redirectToHttps: {enabled: true}, `+tok+`: on}}`)}
+		}, platform.GKE, platform.EKS, Source{}, "sets redacted-key"},
 		{"IngressGroup member", func() []*unstructured.Unstructured {
 			return []*unstructured.Unstructured{u(t, albClass), groupIngress(t, "web", ""), groupIngress(t, "admin", unread), svcWith(t, "web", "{}"), svcWith(t, "admin", "{}")}
 		}, platform.EKS, platform.GKE, Source{}, "IngressGroup member shop/admin's redacted-key"},

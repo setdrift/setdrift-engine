@@ -744,9 +744,11 @@ func (t *translator) frontendHTTPS(ref string, o *unstructured.Unstructured, fc 
 		switch what, ok := fc.Settings[f]; {
 		case f == path[0]:
 		case ok:
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its %s %s %s", ref, where, f, what))
+			// invoking redact.Label to show a field name that looks like a secret as its stand-in, as for keys above, its defined in pkg/redact/label.go
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its %s %s %s", ref, where, redact.Label(f), what))
 		default:
-			unknown = append(unknown, f)
+			// invoking redact.Label for the name shown, as above
+			unknown = append(unknown, redact.Label(f))
 		}
 	}
 	if on, _, _ := unstructured.NestedBool(spec, path...); on {
