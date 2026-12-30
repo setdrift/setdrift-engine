@@ -70,6 +70,7 @@ reads:
   - aks/translate/loadBalancer/exact
   - gke/variants/autopilot
   lb/aks-internal-target-defaults:
+  - decision/exposure
   - gke/variants/autopilot
   lb/aks-private-link:
   - aks/translate/loadBalancer/privateLink/prefix
@@ -83,7 +84,6 @@ reads:
   - aks/variants/azure-cni
   - aks/variants/azure-cni-overlay
   - aks/variants/kubenet
-  - eks/translate/loadBalancer/mutators/service.k8s.aws/nlb
   - gke/variants/autopilot
   - handler//Service
   - keys/eks/load-balancer-class/k8s.aws

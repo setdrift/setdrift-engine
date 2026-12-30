@@ -67,12 +67,6 @@ type Variant struct {
 	IngressClass *IngressClassWrite `json:"ingressClass,omitempty"`
 }
 
-// Gateway is the exposure each of a platform's GatewayClasses builds a Gateway with, by class name, and its internal class for one kept off the internet
-type Gateway struct {
-	Classes       map[string]string `json:"classes"`
-	InternalClass string            `json:"internalClass,omitempty"`
-}
-
 // IngressClassWrite is an IngressClass a translation writes for the platform's class, with the params object it names
 type IngressClassWrite struct {
 	Controller string `json:"controller"`
@@ -187,8 +181,6 @@ type Translate struct {
 	BuiltinClasses []BuiltinClass `json:"builtinClasses,omitempty"`
 	LoadBalancer   LoadBalancer   `json:"loadBalancer"`
 	Ingress        Ingress        `json:"ingress"`
-	// Gateway is how the platform's Gateway API classes build a Gateway's exposure, nil where SetDrift knows none of its classes
-	Gateway *Gateway `json:"gateway,omitempty"`
 	// StorageBySize is what a disk type whose performance is its size's gives at each size, by the tier parameter's value, like Premium_LRS, so a class moved to or from one is compared at its claims' sizes
 	StorageBySize map[string]SizePerformance `json:"storageBySize,omitempty"`
 	// AccessEffects says what each of its load balancer and Ingress annotations does to who can connect, read in effects.go
@@ -687,8 +679,6 @@ type LoadBalancer struct {
 	Types *ProvisionerTypes `json:"types,omitempty"`
 	// Mutators are the components that give a LoadBalancer Service naming no class their own class when the Service is created, like the AWS Load Balancer Controller's webhook or Auto Mode's default class
 	Mutators []ClassMutator `json:"mutators,omitempty"`
-	// ProviderKeys are the exposure annotations the platform's own cloud provider reads for a Service no other controller takes, like the legacy AWS provider's aws-load-balancer-internal, every exposure key when empty
-	ProviderKeys []string `json:"providerKeys,omitempty"`
 	// Held are family keys left out of Settings on purpose, each with what it does, so a Service carrying one is a decision that says so
 	Held []HeldKey `json:"held,omitempty"`
 	// Family are the prefixes of the platform's load balancer annotations, and Settings the keys among them known to leave the exposure alone, a prefix when it ends in - or .
@@ -873,8 +863,6 @@ type ClassMutator struct {
 	// What names it for people, like AWS Load Balancer Controller
 	What  string `json:"what"`
 	Class string `json:"class"`
-	// OnCreate says it sets the class only on a Service as its created, so one a cluster holds naming no class never got it
-	OnCreate bool `json:"onCreate,omitempty"`
 }
 
 // ProvisionerType is one value of a ProvisionerTypes annotation, matched as written

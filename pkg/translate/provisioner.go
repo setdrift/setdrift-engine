@@ -131,7 +131,7 @@ func (t *translator) nodeProvisioner(objs []*unstructured.Unstructured) []*unstr
 	if c == "" {
 		return nil
 	}
-	why := fmt.Sprintf("left out of the translation (%s)%s, with the rest of Karpenter's AWS install, which %s can't run", c, t.decidedHow(NodeProvisionerFeature), t.tgt.Name)
+	why := fmt.Sprintf("left out of the translation, as decided (%s), with the rest of Karpenter's AWS install, which %s can't run", c, t.tgt.Name)
 	for _, o := range install {
 		gvk := o.GroupVersionKind()
 		t.r.Patches = append(t.r.Patches, Patch{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Namespace: o.GetNamespace(), Name: o.GetName(), Delete: true, Why: []string{why}})

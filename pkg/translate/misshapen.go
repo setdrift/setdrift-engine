@@ -1032,14 +1032,14 @@ func (t *translator) sharedClaims(objs []*unstructured.Unstructured, claims []cl
 		case SharedFile:
 			p := &t.r.Patches[t.patchOf(c.o)]
 			p.Ops = append(p.Ops, Op{Op: "add", Path: c.path + "/storageClassName", Value: to})
-			p.Why = append(p.Why, fmt.Sprintf("%s moves to the target profile's shared-file class %s%s, so pods on several nodes can mount it", c.what(), to, t.decidedHow("shared-claim/"+c.name)))
+			p.Why = append(p.Why, fmt.Sprintf("%s moves to the target profile's shared-file class %s, as decided, so pods on several nodes can mount it", c.what(), to))
 		case AsIs:
 			p := &t.r.Patches[t.patchOf(c.o)]
 			// checking if it names no class, if so it keeps the default class
 			if cls == "" {
-				p.Why = append(p.Why, fmt.Sprintf("%s keeps the default class%s, though its disks attach to one node at a time", c.what(), t.decidedHow("shared-claim/"+c.name)))
+				p.Why = append(p.Why, fmt.Sprintf("%s keeps the default class as decided, though its disks attach to one node at a time", c.what()))
 			} else {
-				p.Why = append(p.Why, fmt.Sprintf("%s keeps StorageClass %s%s, though its disks attach to one node at a time", c.what(), cls, t.decidedHow("shared-claim/"+c.name)))
+				p.Why = append(p.Why, fmt.Sprintf("%s keeps StorageClass %s as decided, though its disks attach to one node at a time", c.what(), cls))
 			}
 		case LeaveOut:
 			t.leaveOutClaim(c, c.what()+" is shared, and "+t.tgt.Name+" would give it a disk")

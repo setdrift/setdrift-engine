@@ -32,7 +32,6 @@ var decisionKinds = []struct {
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
 	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
 	{"exposure/shop/web", [][]string{{Internal, External}}},
-	{ExposureOverrideFeature + "Service/shop/web", [][]string{{KeepSource, AcceptPublic}}},
 	{RangesFeature, [][]string{{targetprofile.KeepRanges, targetprofile.AssignRanges}}},
 	{NodeProvisionerFeature, [][]string{{Equivalent, LeaveOut}}},
 	{DefaultClassFeature, [][]string{{AddDefault, AsIs}}},
@@ -165,8 +164,6 @@ func TestDecisionKindsListed(t *testing.T) {
 			switch name {
 			case "RangesFeature":
 				prefix = RangesFeature
-			case "ExposureOverrideFeature":
-				prefix = ExposureOverrideFeature
 			case "NodeProvisionerFeature":
 				prefix = NodeProvisionerFeature
 			case "DefaultClassFeature":
