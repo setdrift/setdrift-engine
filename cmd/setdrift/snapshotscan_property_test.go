@@ -50,7 +50,7 @@ func (c scanCase) body(t *testing.T, docLimit, textLimit, snapshotLimit int) ([]
 	case "bytes":
 		bulk = `"` + strings.Repeat("a", docLimit+1) + `"`
 	case "values":
-		bulk = "[" + strings.Repeat("0,", 1_100_000) + "0]"
+		bulk = "[" + strings.Repeat("0,", 11_000) + "0]"
 	case "textcap":
 		bulk = `"` + strings.Repeat("a", textLimit+1) + `"`
 	case "snapshotcap":
@@ -154,12 +154,18 @@ func (c scanCase) whole() bool { return c.broken == "no" && c.over == "none" }
 // check that for every case the value is listed, or the scan says it didnt read it whole, that its clean only when it read it all and found nothing
 // and that no value is ever printed
 func TestSnapshotScanProperty(t *testing.T) {
+	underCeiling(t, 512, scanProperty)
+}
+
+func scanProperty(t *testing.T) {
+	// the bound on values is lowered too, so its cases stay small
+	lowerCap(t, &nodeCap, 10_000)
 	oldDoc, oldText, oldSnapshot := docCap, textCap, snapshotCap
 	t.Cleanup(func() { docCap, textCap, snapshotCap = oldDoc, oldText, oldSnapshot })
 	ran := 0
 	for _, kind := range scanKinds {
 		for _, over := range scanBounds {
-			// the bounds are lowered so the cases stay small, the one for values is nodeCap's real size, so docCap is above it there
+			// the bounds are lowered so the cases stay small, docCap is above the values bound where thats the one crossed
 			docCap, textCap, snapshotCap = 64<<10, 256<<10, 1<<20
 			if over == "values" {
 				docCap, textCap, snapshotCap = 3<<20, 8<<20, 16<<20

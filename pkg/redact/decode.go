@@ -128,11 +128,14 @@ func gunzip(b []byte) ([]byte, bool) {
 
 // encodedWords takes a value and gives back its runs that could be base64, base64url, base32 or hex, at least 16 characters with up to 6 = after, up to maxEncodedWords of them
 // its a loop over the bytes rather than a regular expression, a large ConfigMap is mostly such runs
-func encodedWords(s string) []string {
+func encodedWords(s string) []string { return encodedWordsUpTo(s, maxEncodedWords) }
+
+// encodedWordsUpTo is encodedWords giving up to limit of them, every one when limit is negative
+func encodedWordsUpTo(s string, limit int) []string {
 	var out []string
 	start := -1
 	// going through each byte and one past the end, ending a run at any byte thats not in the alphabets
-	for i := 0; i <= len(s) && len(out) < maxEncodedWords; i++ {
+	for i := 0; i <= len(s) && (limit < 0 || len(out) < limit); i++ {
 		// checking if this byte is in a run
 		if i < len(s) && encodedByte(s[i]) {
 			// checking if its the first byte of a run

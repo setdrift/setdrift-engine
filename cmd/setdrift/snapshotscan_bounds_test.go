@@ -48,12 +48,18 @@ func lowerCap[T int | int64](t *testing.T, limit *T, to T) {
 
 // check that a .pb.zst manifest too big to parse, over docCap or nodeCap, is named and read as text, so a value after the bulk is still found
 func TestSnapshotScanBigManifest(t *testing.T) {
+	underCeiling(t, 256, bigManifest)
+}
+
+func bigManifest(t *testing.T) {
+	lowerCap(t, &docCap, 1<<20)
+	lowerCap(t, &nodeCap, 10_000)
 	head := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"},"data":{"x":`
 	tail := `,"password":"Hunter2Hunter2"}}`
 	for name, c := range map[string]struct{ manifest, over string }{
-		"zeros":  {head + "[" + strings.Repeat("0,", 9<<20) + "0]" + tail, "over 16 MiB"},
-		"string": {head + `"` + strings.Repeat("a", 17<<20) + `"` + tail, "over 16 MiB"},
-		"nodes":  {head + "[" + strings.Repeat("0,", 2_100_000) + "0]" + tail, "over 1000000 values"},
+		"zeros":  {head + "[" + strings.Repeat("0,", 600_000) + "0]" + tail, "over 1 MiB"},
+		"string": {head + `"` + strings.Repeat("a", 2<<20) + `"` + tail, "over 1 MiB"},
+		"nodes":  {head + "[" + strings.Repeat("0,", 20_000) + "0]" + tail, "over 10000 values"},
 	} {
 		zst, err := snapshot.Compress(protoSnapshot(t, &snapshotv1alpha1.Resource{ManifestJson: c.manifest}))
 		if err != nil {
@@ -116,7 +122,12 @@ func TestSnapshotScanBigProtobuf(t *testing.T) {
 
 // check that a List over docCap, as kubectl get -o yaml writes one, still has its cleartext Secret found, and is listed as not parsed
 func TestSnapshotScanBigList(t *testing.T) {
-	item := "- apiVersion: v1\n  kind: ConfigMap\n  data:\n    blob: " + strings.Repeat("a", 1<<20) + "\n"
+	underCeiling(t, 256, bigList)
+}
+
+func bigList(t *testing.T) {
+	lowerCap(t, &docCap, 1<<20)
+	item := "- apiVersion: v1\n  kind: ConfigMap\n  data:\n    blob: " + strings.Repeat("a", 64<<10) + "\n"
 	secret := "- apiVersion: v1\n  kind: Secret\n  stringData:\n    password: Hunter2Hunter2\n"
 	list := "apiVersion: v1\nkind: List\nitems:\n" + strings.Repeat(item, 17) + secret
 	stdout, stderr, err := scanBytes(t, "all.yaml", []byte(list))
@@ -124,12 +135,12 @@ func TestSnapshotScanBigList(t *testing.T) {
 	if !errors.As(err, &exit) || exit.code != 1 {
 		t.Errorf("list: err = %v, want exit status 1 and no error, as hits were found", err)
 	}
-	if !strings.Contains(stderr, "all.yaml (the document is over 16 MiB"+asTextOnly+")") || !strings.Contains(stdout, "document 1, line ") {
+	if !strings.Contains(stderr, "all.yaml (the document is over 1 MiB"+asTextOnly+")") || !strings.Contains(stdout, "document 1, line ") {
 		t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
 	}
 	noFake(t, "list", stdout, stderr)
 	// with nothing to find, it still isnt called clean
-	_, stderr, err = scanBytes(t, "ok.yaml", []byte("a: "+strings.Repeat("a", 17<<20)+"\n"))
+	_, stderr, err = scanBytes(t, "ok.yaml", []byte("a: "+strings.Repeat("a", 2<<20)+"\n"))
 	if strings.Contains(stderr, "no value looks like a credential") {
 		t.Errorf("said clean: err = %v, stderr = %q", err, stderr)
 	}
@@ -241,17 +252,31 @@ func TestTooBigMappings(t *testing.T) {
 	}
 }
 
+// linesOf gives the hits textLines finds in b
+func linesOf(b []byte) []scanHit {
+	var out scanOut
+	textLines(&out, "x", b)
+	return out.hits
+}
+
+// commentsOf gives the hits commentHits finds in b
+func commentsOf(b []byte) []scanHit {
+	var out scanOut
+	commentHits(&out, "x", b)
+	return out.hits
+}
+
 // check that a line too long to parse whole is read in windows, a key and value in the middle or across two windows is still found
 func TestSnapshotScanLongLine(t *testing.T) {
 	step := longLine - lineOverlap
 	for name, at := range map[string]int{"middle": step + 100, "across": longLine - 12, "last": 3 * step} {
 		line := `[` + strings.Repeat("0", at) + `,{"password":"Hunter2Hunter2"},` + strings.Repeat("0", 100) + `]`
-		if hits := textLines("x", []byte(line)); len(hits) == 0 || hits[0].object != "line 1" || len(hits) > 2 {
+		if hits := linesOf([]byte(line)); len(hits) == 0 || hits[0].object != "line 1" || len(hits) > 2 {
 			t.Errorf("%s: %d hits %v", name, len(hits), hits)
 		}
 	}
 	// a long value under its name, as YAML writes it
-	if hits := textLines("x", []byte("a: 1\r\npassword: "+strings.Repeat("Hunter2", 20000))); len(hits) == 0 || hits[0].object != "line 2" {
+	if hits := linesOf([]byte("a: 1\r\npassword: " + strings.Repeat("Hunter2", 20000))); len(hits) == 0 || hits[0].object != "line 2" {
 		t.Errorf("long value: %v", hits)
 	}
 }
@@ -260,7 +285,7 @@ func TestSnapshotScanLongLine(t *testing.T) {
 func TestSnapshotScanLongLineWindows(t *testing.T) {
 	pair := `,{"password":"Hunter2Hunter2"}`
 	seen := map[string]int{}
-	for _, h := range textLines("x", []byte(`[0`+pair+strings.Repeat(",0", longLine)+pair+`]`)) {
+	for _, h := range linesOf([]byte(`[0` + pair + strings.Repeat(",0", longLine) + pair + `]`)) {
 		seen[h.why]++
 	}
 	for why, n := range seen {
@@ -269,7 +294,7 @@ func TestSnapshotScanLongLineWindows(t *testing.T) {
 		}
 	}
 	// a plain value under a secret-like name, which only its key tells
-	hits := textLines("x", []byte(`[`+strings.Repeat("0,", longLine)+`{"API_TOKEN":"no way"},`+strings.Repeat("0,", 100)+`0]`))
+	hits := linesOf([]byte(`[` + strings.Repeat("0,", longLine) + `{"API_TOKEN":"no way"},` + strings.Repeat("0,", 100) + `0]`))
 	if len(hits) == 0 {
 		t.Error("the value under its name wasn't found")
 	}
@@ -356,18 +381,22 @@ func TestSnapshotScanBigManifestComments(t *testing.T) {
 
 // check that a comment after a later # is found, and that a line of very many is read without reading the rest of the line for each
 func TestSnapshotScanCommentMarks(t *testing.T) {
+	underCeiling(t, 256, commentMarks)
+}
+
+func commentMarks(t *testing.T) {
 	line := `a: "x #y" ` + strings.Repeat("# ", 100_000) + "# password: Hunter2Hunter2 #z"
 	start := time.Now()
-	hits := commentHits("x", []byte(line))
+	hits := commentsOf([]byte(line))
 	if len(hits) == 0 {
 		t.Error("the value wasn't found")
 	}
 	// a plain value under a secret-like name after a second #, only reading from that # tells its key
-	if hits := commentHits("x", []byte(`a: "x # y" # API_TOKEN: no way`)); len(hits) == 0 {
+	if hits := commentsOf([]byte(`a: "x # y" # API_TOKEN: no way`)); len(hits) == 0 {
 		t.Error("the value after a later # wasn't found")
 	}
 	// reading the rest of the line for each would read some 10 billion bytes, minutes of work
-	if d := time.Since(start); d > 2*time.Minute {
+	if d := time.Since(start); d > 30*time.Second {
 		t.Errorf("took %s", d)
 	}
 }
@@ -392,7 +421,7 @@ func TestSnapshotScanBrokenManifest(t *testing.T) {
 func TestSnapshotScanTextDuplicateKey(t *testing.T) {
 	// invoking textLines, its defined in snapshotscan.go
 	for _, line := range []string{`{"password":"Hunter2Hunter2","password":""}`, `x: {"password":"Hunter2Hunter2","password":""}`, `{password: Hunter2Hunter2, password: ''}`} {
-		if hits := textLines("x", []byte(line)); len(hits) == 0 {
+		if hits := linesOf([]byte(line)); len(hits) == 0 {
 			t.Errorf("%s: nothing found", line)
 		}
 	}

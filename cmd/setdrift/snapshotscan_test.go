@@ -930,6 +930,13 @@ func sparse(t *testing.T, p string, size int64) {
 
 // check that a file over its cap, 64 MiB for a manifest or text and 512 MiB for a snapshot, is listed as not scanned under a directory, fails --strict, and is an error named on its own
 func TestSnapshotScanTooBig(t *testing.T) {
+	underCeiling(t, 384, filesTooBig)
+}
+
+func filesTooBig(t *testing.T) {
+	// the caps are lowered so no file here is large
+	lowerCap(t, &textCap, 4<<20)
+	lowerCap(t, &snapshotCap, 8<<20)
 	dir := t.TempDir()
 	big := filepath.Join(dir, "dump.json")
 	sparse(t, big, textCap+1)
@@ -938,14 +945,14 @@ func TestSnapshotScanTooBig(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr, err := runCmd(t, "snapshot", "scan", dir)
-	if err != nil || !strings.Contains(stderr, "dump.json (over 64 MiB)") || !strings.Contains(stderr, "old.pb (over 512 MiB)") {
+	if err != nil || !strings.Contains(stderr, "dump.json (over 4 MiB)") || !strings.Contains(stderr, "old.pb (over 8 MiB)") {
 		t.Errorf("a directory: err = %v, stderr = %q", err, stderr)
 	}
 	var ee *exitError
 	if _, _, err := runCmd(t, "snapshot", "scan", "--strict", dir); !errors.As(err, &ee) || ee.code != 1 {
 		t.Errorf("--strict: err = %v, want exit status 1", err)
 	}
-	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 64 MiB, so it wasn't scanned, scan reads a file up to 512 MiB, and only text over 64 MiB") {
+	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 4 MiB, so it wasn't scanned, scan reads a file up to 8 MiB, and only text over 4 MiB") {
 		t.Errorf("named: err = %v", err)
 	}
 }
@@ -1029,6 +1036,10 @@ func (u untouched) Read([]byte) (int, error) {
 
 // check that the read stops one byte past the cap whatever the file's size said, so a file that grows while its read cant fill the memory
 func TestReadUpToGrowing(t *testing.T) {
+	underCeiling(t, 128, readUpToGrowing)
+}
+
+func readUpToGrowing(t *testing.T) {
 	// invoking readUpTo on a reader that never ends, its defined in snapshotscan.go
 	b, over, err := readUpTo(endless{}, 1<<10)
 	if err != nil || !over || len(b) != 1<<10+1 {
@@ -1074,6 +1085,10 @@ func TestCappedRead(t *testing.T) {
 
 // check that a link to /dev/zero is refused as a special file before its opened, not read without end
 func TestScanFileLinkToDevZero(t *testing.T) {
+	underCeiling(t, 256, linkToDevZero)
+}
+
+func linkToDevZero(t *testing.T) {
 	if _, err := os.Stat("/dev/zero"); err != nil {
 		t.Skip("no /dev/zero here")
 	}
@@ -1082,7 +1097,7 @@ func TestScanFileLinkToDevZero(t *testing.T) {
 		t.Skip(err)
 	}
 	// invoking scanFile directly, as the walk would after its look at a regular file, its defined in snapshotscan.go
-	if _, why, _, err := scanFile(link); err != nil || why != specialFile {
+	if why, _, err := scanFile(&scanOut{}, link); err != nil || why != specialFile {
 		t.Errorf("got %q %v, want %q", why, err, specialFile)
 	}
 	// invoking readCapped on the device itself, as a link swapped after scanFile resolved it would be

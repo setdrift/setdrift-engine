@@ -23,6 +23,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/spf13/cobra"
 	yamlv3 "go.yaml.in/yaml/v3"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -55,9 +56,10 @@ func newSnapshotScanCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// invoking scanPaths to walk each path and scan each file in it, its defined below
 			sc := scanPaths(args)
-			hits, errs, files := sc.hits, sc.errs, sc.files
+			hits, errs, files := sc.out.hits, sc.errs, sc.files
+			found := len(hits) + sc.out.more
 			// invoking writeScan to list the hits, its defined below
-			writeScan(cmd.OutOrStdout(), hits)
+			writeScan(cmd.OutOrStdout(), hits, sc.out.more, slices.Sorted(maps.Keys(sc.out.moreIn)))
 			// checking if any file under a directory wasnt a kind scan reads, if so each is named, so none is skipped without saying so
 			notRead := ""
 			if len(sc.skipped) > 0 {
@@ -67,7 +69,7 @@ func newSnapshotScanCmd() *cobra.Command {
 			}
 			// checking if any file or part of one was too big to parse, if so each is named too, its lines were read as text only
 			if len(sc.textOnly) > 0 {
-				textOnly := text.Plural(len(sc.textOnly), "path not parsed, only read as text", "paths not parsed, only read as text")
+				textOnly := text.Plural(len(sc.textOnly), "path not read whole", "paths not read whole")
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", textOnly, strings.Join(sc.textOnly, ", "))
 				notRead += ". " + textOnly + ", listed above"
 			}
@@ -82,17 +84,17 @@ func newSnapshotScanCmd() *cobra.Command {
 			// checking if any file couldnt be scanned, if so its never called clean, and each error is given back
 			if len(errs) > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s, %s%s\n", text.Plural(files, "file", "files"),
-					text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"), notRead)
+					text.Plural(found, "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"), notRead)
 				return errors.Join(errs...)
 			}
 			// checking if nothing was found
 			if len(hits) == 0 {
 				// checking if anything was skipped, if so it isnt called clean, only what was read is spoken for
-				found := "no value looks like a credential"
+				clean := "no value looks like a credential"
 				if notRead != "" {
-					found = "nothing found in what was read"
+					clean = "nothing found in what was read"
 				}
-				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s%s\n", text.Plural(files, "file", "files"), found, notRead)
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s%s\n", text.Plural(files, "file", "files"), clean, notRead)
 				// checking if --strict is set and a file was skipped, if so its exit status 1
 				if strict && notRead != "" {
 					return &exitError{code: 1}
@@ -100,18 +102,58 @@ func newSnapshotScanCmd() *cobra.Command {
 				return nil
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s. %s in the files in clear: rotate it, then export again%s\n",
-				text.Plural(files, "file", "files"), text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Word(len(hits), "It is", "Each is"), notRead)
+				text.Plural(files, "file", "files"), text.Plural(found, "value looks like a credential", "values look like credentials"), text.Word(found, "It is", "Each is"), notRead)
 			return &exitError{code: 1}
 		},
 	}
-	cmd.Flags().BoolVar(&strict, "strict", false, "End with exit status 1 when a file under a directory was skipped or not parsed, not only when a value looks like a credential")
+	cmd.Flags().BoolVar(&strict, "strict", false, "End with exit status 1 when a file under a directory was skipped or not read whole, not only when a value looks like a credential")
 	return cmd
+}
+
+// maxHits is the most hits a run lists, the rest are counted, so a file of millions of values doesnt fill the memory
+var maxHits = 10_000
+
+// scanOut takes what reading a file finds, the hits, up to maxHits of them, a count of the rest and the files theyre in, and what the detector's limits left unread
+type scanOut struct {
+	hits   []scanHit
+	more   int
+	moreIn map[string]bool
+	unread map[string]bool
+}
+
+// add takes a hit and lists it, or counts it once the list is full
+func (o *scanOut) add(h scanHit) {
+	if len(o.hits) < maxHits {
+		o.hits = append(o.hits, h)
+		return
+	}
+	o.more++
+	if o.moreIn == nil {
+		o.moreIn = map[string]bool{}
+	}
+	o.moreIn[h.file] = true
+}
+
+// cut takes reasons part of a file wasnt read and keeps each once
+func (o *scanOut) cut(reasons ...string) {
+	for _, r := range reasons {
+		if o.unread == nil {
+			o.unread = map[string]bool{}
+		}
+		o.unread[r] = true
+	}
+}
+
+// back takes a file and how many hits were listed and counted before it, and drops every hit since, for a file read again another way
+func (o *scanOut) back(file string, listed, more int) {
+	o.hits, o.more = o.hits[:listed], more
+	delete(o.moreIn, file)
 }
 
 // scanRun is what a scan found, the hits, the paths that couldnt be scanned, the files under a directory of a kind it doesnt read, each with why, and the count of files scanned
 // textOnly is each file, or part of one, under a directory that was too big to parse, its lines were read as text
 type scanRun struct {
-	hits     []scanHit
+	out      scanOut
 	errs     []error
 	skipped  []string
 	textOnly []string
@@ -197,9 +239,13 @@ func (sc *scanRun) skip(p, why string) {
 func (sc *scanRun) file(p string, named bool) {
 	// invoking scanFile to read the objects in the file and scan each, its defined below
 	// a file that doesnt parse is an error, and the hits its lines gave as text are listed too
-	// a file, document or manifest too big to parse is read as text and listed as not parsed under a directory, an error named on its own
-	found, why, bigDocs, err := scanFile(p)
-	sc.hits = append(sc.hits, found...)
+	// a file, document or manifest too big to parse is read as text and listed as not read whole under a directory, an error named on its own
+	sc.out.unread = nil
+	why, bigDocs, err := scanFile(&sc.out, p)
+	// each way the detector's limits cut the file is listed as a part too big to parse is
+	for _, r := range slices.Sorted(maps.Keys(sc.out.unread)) {
+		bigDocs = append(bigDocs, "holds "+r+", so it wasn't read whole")
+	}
 	for _, d := range bigDocs {
 		if named {
 			sc.errs = append(sc.errs, fmt.Errorf("%s: %s", p, d))
@@ -300,19 +346,18 @@ func textOf(b []byte) ([]byte, string) {
 // a link is judged by the file it links to, its name and where it is, not the link's own
 // bigDocs names each document or manifest too big to parse, its lines are read as text, the file's others are parsed
 // why holds notParsed when the whole file was too big to parse, its hits then come from its lines
-func scanFile(p string) (hits []scanHit, why string, bigDocs []string, err error) {
+func scanFile(out *scanOut, p string) (why string, bigDocs []string, err error) {
 	// invoking filepath.EvalSymlinks to find the file a link resolves to
 	target, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return nil, "", nil, err
+		return "", nil, err
 	}
 	// invoking scanTarget to read the file it resolves to, its defined below
-	hits, why, bigDocs, err = scanTarget(p, target)
-	return hits, why, bigDocs, err
+	return scanTarget(out, p, target)
 }
 
 // scanTarget is scanFile for the file p resolves to, target
-func scanTarget(p, target string) ([]scanHit, string, []string, error) {
+func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(target)), ".redacted")
 	ext := filepath.Ext(name)
 	// checking if its a snapshot, a manifest, or neither
@@ -321,45 +366,52 @@ func scanTarget(p, target string) ([]scanHit, string, []string, error) {
 		// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
 		b, why, err := readCapped(target, snapshotCap)
 		if err != nil || why != "" {
-			return nil, why, nil, err
+			return why, nil, err
+		}
+		// checking if it decompresses past the cap, before any of it is held decompressed, invoking inflatesPast, its defined below
+		if snapshot.IsCompressed(b) && inflatesPast(b, snapshotCap) {
+			return "over " + mib(snapshotCap) + " once decompressed", nil, nil
 		}
 		// checking if its the readable JSON and too big to parse, if so its lines are read as text only, its defined below
 		if t := bytes.TrimSpace(b); !snapshot.IsCompressed(b) && len(t) > 0 && t[0] == '{' {
 			if over := tooBig(b); over != "" {
-				return append(commentHits(p, b), textLines(p, b)...), "the snapshot's readable JSON is " + over + notParsed, nil, nil
+				commentHits(out, p, b)
+				textLines(out, p, b)
+				return "the snapshot's readable JSON is " + over + notParsed, nil, nil
 			}
 		}
 		// invoking snapshot.Parse to read the snapshot, its defined in pkg/snapshot/snapshot.go
 		// its error is left out, as the JSON decoder's text can quote a key or value
 		s, err := snapshot.Parse(b)
 		if err != nil {
-			return nil, "", nil, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+			return "", nil, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 		// invoking protobufHidden to refuse a value the parse hid, its defined below
 		if err := protobufHidden(b, s); err != nil {
-			return nil, "", nil, err
+			return "", nil, err
 		}
-		var hits []scanHit
 		// invoking snapshotRest to scan the values outside the manifests, its defined below
 		rest, unparsed, err := snapshotRest(b, s)
 		if err != nil {
-			return nil, "", nil, err
+			return "", nil, err
 		}
 		// bigDocs names each part of the snapshot too big to parse
 		var bigDocs []string
 		// asText reads a part too big to parse line by line, object names it in each hit
 		asText := func(object string, part []byte) {
-			for _, h := range textLines(p, part) {
-				h.object = object + ", " + h.object
-				hits = append(hits, h)
+			mark := len(out.hits)
+			textLines(out, p, part)
+			for i := mark; i < len(out.hits); i++ {
+				out.hits[i].object = object + ", " + out.hits[i].object
 			}
 		}
 		if unparsed != nil {
 			bigDocs = append(bigDocs, "the values outside its manifests are over "+mib(textCap)+notParsed)
 			asText("the snapshot, outside its manifests", unparsed)
 		}
+		out.cut(redact.Unread(rest)...)
 		for _, h := range redact.ScanValues(rest) {
-			hits = append(hits, scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
+			out.add(scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
 		}
 		// going through each resource's manifest, parsed counts the bytes parsed, past manifestsCap the rest are read as text
 		var parsed int64
@@ -399,53 +451,56 @@ func scanTarget(p, target string) ([]scanHit, string, []string, error) {
 				continue
 			}
 			// invoking scanObject, its defined below
-			hits = append(hits, scanObject(p, m)...)
+			scanObject(out, p, m)
 		}
-		return hits, "", bigDocs, broken
+		return "", bigDocs, broken
 	case ext == ".yaml" || ext == ".yml" || ext == ".json":
 		// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
 		raw, why, err := readCapped(target, snapshotCap)
 		if err != nil || why != "" {
-			return nil, why, nil, err
+			return why, nil, err
 		}
 		// checking if its over textCap, if so its not parsed, invoking overText, its defined below
 		if int64(len(raw)) > textCap {
-			hits, why := overText(p, raw, true)
-			return hits, why, nil, nil
+			return overText(out, p, raw, true), nil, nil
 		}
 		// invoking textOf to decode UTF-16, a file thats not text is an error, as a manifest is text, its defined above
 		b, why := textOf(raw)
 		if why != "" {
-			return nil, "", nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: it's %s", why)
+			return "", nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: it's %s", why)
 		}
 		// invoking commentHits to read every comment in the file as text, as a credential can be left in one, its defined below
 		// its the file's own lines, so a comment the parser drops, like one on a --- line or after a ..., is read too
-		var hits []scanHit
+		// where the hits stood, so a file that doesnt parse is read again as lines alone
+		listed, more := len(out.hits), out.more
 		// scanPart scans one part as eachDocument gives it, so only one document's parse is held at a time
 		scanPart := func(pt docPart) {
 			// checking if its a document too big to parse, if so its lines are read as text
 			if pt.text != nil {
-				for _, h := range textLines(p, pt.text) {
-					h.object = fmt.Sprintf("document %d, %s", pt.doc, h.object)
-					hits = append(hits, h)
+				mark := len(out.hits)
+				textLines(out, p, pt.text)
+				for i := mark; i < len(out.hits); i++ {
+					out.hits[i].object = fmt.Sprintf("document %d, %s", pt.doc, out.hits[i].object)
 				}
 				return
 			}
 			// checking if its a document's anchor names and tags, if so each is scanned as a value
 			if pt.names != nil {
+				out.cut(redact.Unread(pt.names)...)
 				for _, h := range redact.ScanValues(pt.names) {
-					hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, an anchor or tag", pt.doc), path: "read as a value", why: h.Why})
+					out.add(scanHit{file: p, object: fmt.Sprintf("document %d, an anchor or tag", pt.doc), path: "read as a value", why: h.Why})
 				}
 				return
 			}
 			// checking if its an object, if so its scanned as one, the values around the objects are scanned as plain values
 			if pt.object != nil {
-				hits = append(hits, scanObject(p, pt.object)...)
+				scanObject(out, p, pt.object)
 				return
 			}
 			// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
+			out.cut(redact.Unread(pt.rest)...)
 			for _, h := range redact.ScanValues(pt.rest) {
-				hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
+				out.add(scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
 			}
 		}
 		// invoking eachDocument to parse and scan the file one document at a time, its defined below
@@ -453,9 +508,11 @@ func scanTarget(p, target string) ([]scanHit, string, []string, error) {
 		// checking if the file doesnt parse, if so its an error, not a clean file
 		// invoking textLines to still find a value in its lines read as text, its defined below
 		if err != nil {
-			return textLines(p, b), "", nil, err
+			out.back(p, listed, more)
+			textLines(out, p, b)
+			return "", nil, err
 		}
-		hits = append(commentHits(p, b), hits...)
+		commentHits(out, p, b)
 		// checking if every document was too big to parse, if so the file wasnt parsed at all
 		whole := 0
 		for _, d := range big {
@@ -465,7 +522,7 @@ func scanTarget(p, target string) ([]scanHit, string, []string, error) {
 		}
 		if whole > 0 && whole == docs {
 			// invoking bigDocument to say why, pointing a snapshot's readable JSON to its .pb.zst, its defined below
-			return hits, bigDocument(big[0], 0), nil, nil
+			return bigDocument(big[0], 0), nil, nil
 		}
 		var bigDocs []string
 		for _, d := range big {
@@ -475,47 +532,59 @@ func scanTarget(p, target string) ([]scanHit, string, []string, error) {
 			}
 			bigDocs = append(bigDocs, bigDocument(d, d.n))
 		}
-		return hits, "", bigDocs, nil
+		return "", bigDocs, nil
 	}
 	// checking if its the README.md or RESTORE.md an export writes, if so its not read, as the commands in them name secret-like keys and would be listed as values
 	if exportDoc(target) {
-		return nil, "the " + filepath.Base(target) + " export writes, its commands name secret-like keys", nil, nil
+		return "the " + filepath.Base(target) + " export writes, its commands name secret-like keys", nil, nil
 	}
 	// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
 	raw, why, err := readCapped(target, snapshotCap)
 	if err != nil || why != "" {
-		return nil, why, nil, err
+		return why, nil, err
 	}
 	if int64(len(raw)) > textCap {
-		hits, why := overText(p, raw, false)
-		return hits, why, nil, nil
+		return overText(out, p, raw, false), nil, nil
 	}
 	// invoking textOf to decode UTF-16 and tell a file thats not text, its defined above
 	b, why := textOf(raw)
 	if why != "" {
-		return nil, why, nil, nil
+		return why, nil, nil
 	}
 	// invoking textLines to read its lines as text, its defined below
-	return textLines(p, b), "", nil, nil
+	textLines(out, p, b)
+	return "", nil, nil
 }
 
 // overText takes a file over textCap, too big to parse, and gives back the hits in its lines and why it wasnt parsed
 // one thats not text isnt read, manifest says its a YAML or JSON file, so a snapshot's readable JSON is pointed to its .pb.zst
-func overText(p string, raw []byte, manifest bool) ([]scanHit, string) {
+func overText(out *scanOut, p string, raw []byte, manifest bool) string {
 	b, why := textOf(raw)
 	if why != "" {
-		return nil, "over " + mib(textCap)
+		return "over " + mib(textCap)
 	}
 	reason := "the file is over " + mib(textCap) + notParsed
 	if manifest && isSnapshot(b) {
 		reason += useZst
 	}
-	hits := textLines(p, b)
 	// a manifest's inline comments are read as for one thats parsed, invoking commentHits
 	if manifest {
-		hits = append(commentHits(p, b), hits...)
+		commentHits(out, p, b)
 	}
-	return hits, reason
+	textLines(out, p, b)
+	return reason
+}
+
+// inflatesPast tells if the zstd bytes b decompress to more than limit, counting them as they come and keeping none
+// one that doesnt decompress is left for snapshot.Parse to report
+func inflatesPast(b []byte, limit int64) bool {
+	dec, err := zstd.NewReader(bytes.NewReader(b), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxMemory(uint64(snapshot.MaxDecompressed)))
+	if err != nil {
+		return false
+	}
+	defer dec.Close()
+	n, err := io.CopyN(io.Discard, dec, limit+1)
+	return n > limit || errors.Is(err, zstd.ErrDecoderSizeExceeded)
 }
 
 // snapshotCap is the most scan reads of a .pb or .pb.zst, seal.MaxDecompressed, a variable for tests
@@ -701,31 +770,34 @@ func linePairs(t string) (any, bool) {
 // a comment is read too, the text after its #
 // a line of key: value is scanned under its key, a line of JSON with many keys key by key, a value: line under the name: line before it as an env var is, any other line as a plain value
 // a hit gives its line and rule, never the value, and an env var's name only when its a plain name
-func textLines(file string, b []byte) []scanHit {
-	var hits []scanHit
+func textLines(out *scanOut, file string, b []byte) {
 	prevName := ""
 	// invoking eachLine to read one line at a time, on a carriage return too, as YAML does, its defined below
 	eachLine(b, "\r\n", func(i int, line []byte) {
 		// add lists a hit at this line, it gives the line only, not the key, as a line of a file that doesnt parse may not be what it looks like
-		add := func(why string) {
-			hits = append(hits, scanHit{file: file, object: fmt.Sprintf("line %d", i), path: "read as text", why: why})
-		}
-		// checking if the line is longer than longLine, like minified JSON, if so its read a window at a time, invoking longLineHits, its defined below
-		if len(line) > longLine {
-			for _, why := range longLineHits(line) {
-				add(why)
-			}
-			prevName = ""
-		} else {
-			// invoking lineHits, its defined below
-			var found []redact.Hit
-			found, prevName = lineHits(string(line), prevName)
-			for _, h := range found {
-				add(h.Why)
-			}
-		}
+		prevName = textLine(out, line, prevName, func(why string) {
+			out.add(scanHit{file: file, object: fmt.Sprintf("line %d", i), path: "read as text", why: why})
+		})
 	})
-	return hits
+}
+
+// textLine takes one line of any length and the env var name the line before gave, gives add each rule it hits, and gives back the name for the next
+func textLine(out *scanOut, line []byte, prevName string, add func(why string)) string {
+	// checking if the line is longer than longLine, like minified JSON, if so its read a window at a time, which is said, invoking longLineHits, its defined below
+	if len(line) > longLine {
+		out.cut("a line over " + strconv.Itoa(longLine>>10) + " KiB, read in pieces")
+		for _, why := range longLineHits(out, line) {
+			add(why)
+		}
+		return ""
+	}
+	// invoking redact.Unread for what the detector's limits leave of the line, and lineHits, its defined below
+	out.cut(redact.Unread(string(line))...)
+	found, name := lineHits(string(line), prevName)
+	for _, h := range found {
+		add(h.Why)
+	}
+	return name
 }
 
 // eachLine takes a file and the bytes that end a line and gives fn each line and its number, one at a time
@@ -754,11 +826,12 @@ const (
 
 // longLineHits takes a line too long to parse whole and gives back each rule a window of it hits, once each
 // a window is read as a line, as keys and values, and as one plain value
-func longLineHits(line []byte) []string {
+func longLineHits(out *scanOut, line []byte) []string {
 	var whys []string
 	seen := map[string]bool{}
 	for at := 0; ; at += longLine - lineOverlap {
 		w := string(line[at:min(at+longLine, len(line))])
+		out.cut(redact.Unread(w)...)
 		found, _ := lineHits(w, "")
 		// a window can start mid-object, so its keys are read as if it opened one
 		if pairs, ok := linePairs("{" + w); ok {
@@ -1092,51 +1165,40 @@ const commentSpan = 256
 // commentHits takes a YAML or JSON file that parsed and gives back the hits in its comments, each comment's text read as a line of text by textLines
 // its the file's own lines, not what the parser keeps, so no comment is missed, one on a --- line, after a ..., or inside a flow collection
 // a # starts a comment at the start of a line, after a space, tab or line break, or anywhere on a line that starts --- or ..., a # inside a quoted value is read too, which can list a value twice but never misses one
-func commentHits(file string, b []byte) []scanHit {
-	// view is the file with each line replaced by its comment, or blank, so the comments are read together, a name on one line with the value on the next
-	var view bytes.Buffer
-	var hits []scanHit
-	seen := map[[2]string]bool{}
-	// add takes the hits textLines gave and the line they are on, 0 to take the line each hit gives, as line N
-	add := func(hs []scanHit, line int) {
-		for _, h := range hs {
-			n := strconv.Itoa(line)
-			if line == 0 {
-				n = strings.TrimPrefix(h.object, "line ")
-			}
-			key := [2]string{n, h.why}
-			// checking if the line gave this rule already, if so its listed once
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			hits = append(hits, scanHit{file: file, object: "line " + n + ", a comment", path: h.path, why: h.why})
-		}
-	}
+func commentHits(out *scanOut, file string, b []byte) {
+	// prevName carries a name on one line to the value on the next, as the comments are read together
+	prevName := ""
 	eachLine(b, "\n", func(n int, raw []byte) {
 		line := string(raw)
 		// invoking commentStarts to find each # that could start a comment, its defined below
 		starts := commentStarts(line)
-		if len(starts) > 0 {
-			view.WriteString(line[starts[0]:])
-			// going through any later # on the line, the text after each read on its own, as an earlier one could be in a quoted value
-			// each is read up to the next, and no less than commentSpan, so a line of many is read in time that grows with its length, not its square
-			for k := 1; k < len(starts); k++ {
-				end := len(line)
-				if k+1 < len(starts) {
-					end = min(len(line), max(starts[k+1], starts[k]+commentSpan))
-				}
-				// invoking textLines, its defined above
-				add(textLines(file, []byte(line[starts[k]:end])), n)
+		if len(starts) == 0 {
+			prevName = ""
+			return
+		}
+		// add lists each rule the line's comments give once
+		seen := map[string]bool{}
+		add := func(why string) {
+			if !seen[why] {
+				seen[why] = true
+				out.add(scanHit{file: file, object: fmt.Sprintf("line %d, a comment", n), path: "read as text", why: why})
 			}
 		}
-		view.WriteByte('\n')
+		// going through any later # on the line, the text after each read on its own, as an earlier one could be in a quoted value
+		// each is read up to the next, and no less than commentSpan, so a line of many is read in time that grows with its length, not its square
+		for k := 1; k < len(starts); k++ {
+			end := len(line)
+			if k+1 < len(starts) {
+				end = min(len(line), max(starts[k+1], starts[k]+commentSpan))
+			}
+			// invoking textLine, its defined above
+			textLine(out, []byte(line[starts[k]:end]), "", add)
+		}
+		// the comment from the first #, split on a carriage return as textLines splits
+		eachLine([]byte(line[starts[0]:]), "\r", func(_ int, part []byte) {
+			prevName = textLine(out, part, prevName, add)
+		})
 	})
-	// invoking textLines to read the comments together, each hit gives its line
-	for _, h := range textLines(file, view.Bytes()) {
-		add([]scanHit{h}, 0)
-	}
-	return hits
 }
 
 // commentStarts takes a line and gives back where each # in it could start a comment
@@ -1512,7 +1574,7 @@ func (w *keyWalk) jsonKey(k *yamlv3.Node) (string, string, error) {
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace
-func scanObject(file string, m map[string]any) []scanHit {
+func scanObject(out *scanOut, file string, m map[string]any) {
 	kind, _ := m["kind"].(string)
 	meta, _ := m["metadata"].(map[string]any)
 	ns, _ := meta["namespace"].(string)
@@ -1525,16 +1587,15 @@ func scanObject(file string, m map[string]any) []scanHit {
 	if ns != "" {
 		object = kind + " " + ns + "/" + name
 	}
-	var hits []scanHit
+	out.cut(redact.Unread(m)...)
 	// invoking redact.Scan to find the values, its defined in pkg/redact/embedded.go
 	for _, h := range redact.Scan(m) {
-		hits = append(hits, scanHit{file: file, object: object, path: h.Path, why: h.Why})
+		out.add(scanHit{file: file, object: object, path: h.Path, why: h.Why})
 	}
-	return hits
 }
 
 // writeScan writes the hits grouped by rule, each with its file, object and path, the rules and hits in a fixed order
-func writeScan(w io.Writer, hits []scanHit) {
+func writeScan(w io.Writer, hits []scanHit, more int, moreIn []string) {
 	slices.SortFunc(hits, func(a, b scanHit) int {
 		// ordering by rule, then file, object and path
 		return strings.Compare(a.why+"\x00"+a.file+"\x00"+a.object+"\x00"+a.path, b.why+"\x00"+b.file+"\x00"+b.object+"\x00"+b.path)
@@ -1552,6 +1613,10 @@ func writeScan(w io.Writer, hits []scanHit) {
 			last = h.why
 		}
 		fmt.Fprintf(w, "  %s  %s  %s\n", h.file, h.object, h.path)
+	}
+	// checking if the list stopped at maxHits, if so the rest are counted here, and each file holding one is named
+	if more > 0 {
+		fmt.Fprintf(w, "\n%d more not listed, fix these and scan again. They're in %s\n", more, strings.Join(moreIn, ", "))
 	}
 }
 
