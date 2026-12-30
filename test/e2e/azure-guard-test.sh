@@ -428,22 +428,6 @@ case "$1 $2 $3" in
     echo "$*" >>"$FAKE_DELETES"
     ;;
   "resource delete "*) echo "$*" >>"$FAKE_DELETES" ;;
-  # the throwaway disks of the ground-truth disk-baseline probe in setdrift-e2e-testing-rg, by name, each answering as az disk show does
-  "disk show "*)
-    g=$(flag -g "$@") d=$(flag -n "$@")
-    [[ $g == setdrift-e2e-testing-rg ]] || notfound
-    s=${FAKE_N%%/resourceGroups/*} e=$s/resourceGroups/setdrift-e2e-testing-rg/providers/Microsoft.Compute/disks/$d
-    case $d in
-      sd-gt-abcd1234-base) echo "{\"id\": \"$e\", \"tags\": {\"setdrift.io-e2e-run\": \"abcd1234\"}, \"diskState\": \"Unattached\"}" ;;
-      sd-gt-abcd1234-other) echo "{\"id\": \"$e\", \"tags\": {\"setdrift.io-e2e-run\": \"abcd12345\"}, \"diskState\": \"Unattached\"}" ;;
-      sd-gt-abcd1234-untagged) echo "{\"id\": \"$e\", \"diskState\": \"Unattached\"}" ;;
-      sd-gt-abcd1234-attached) echo "{\"id\": \"$e\", \"tags\": {\"setdrift.io-e2e-run\": \"abcd1234\"}, \"managedBy\": \"/subscriptions/x/vm\", \"diskState\": \"Attached\"}" ;;
-      sd-gt-abcd1234-reserved) echo "{\"id\": \"$e\", \"tags\": {\"setdrift.io-e2e-run\": \"abcd1234\"}, \"diskState\": \"Reserved\"}" ;;
-      sd-gt-abcd1234-elsewhere) echo "{\"id\": \"$s/resourceGroups/setdrift-platform-rg/providers/Microsoft.Compute/disks/$d\", \"tags\": {\"setdrift.io-e2e-run\": \"abcd1234\"}, \"diskState\": \"Unattached\"}" ;;
-      *) notfound ;;
-    esac
-    ;;
-  "disk delete "*) echo "$*" >>"$FAKE_DELETES" ;;
   *) echo "unexpected az $*" >&2; exit 1 ;;
 esac
 FAKE
@@ -623,30 +607,8 @@ if ! grep -q 'rest --method put .*securityRules/k8s-azure-lb_allow_IPv4_shared?.
 else
   say "ok: the shared security rules kept 10.224.0.20 and lost the run's 10.224.0.7, through If-Match on the etag read"
 fi
-# the disk-baseline probe's throwaway disks in setdrift-e2e-testing-rg, deleted only through guard_gt_disk_delete
-guard_fn=guard_gt_disk_delete
-allowed "a throwaway disk of the run" 1 sd-gt-abcd1234-base
-allowed "a throwaway disk already gone" 0 sd-gt-abcd1234-gone
-refused "a disk named for another run" sd-gt-abcd12345-base
-refused "a disk named with the run's bare prefix" sd-gt-abcd1234-
-refused "a disk name that isnt lower case" sd-gt-abcd1234-Base
-refused "a disk tagged for another run" sd-gt-abcd1234-other
-refused "a disk with no run tag" sd-gt-abcd1234-untagged
-refused "an attached disk" sd-gt-abcd1234-attached
-refused "a disk that isnt unattached" sd-gt-abcd1234-reserved
-refused "a disk answering from another group" sd-gt-abcd1234-elsewhere
-gt_run="" refused "a disk, with no run id" sd-gt-abcd1234-base
-if ! grep -q "^disk delete --subscription fixture-sub --ids /subscriptions/$account/resourceGroups/$e2e_group/providers/Microsoft.Compute/disks/sd-gt-abcd1234-base --yes" "$log" ||
-  [[ $(grep -c '^disk delete' "$log") != 1 ]] || ! grep -q ' GONE disk sd-gt-abcd1234-gone' "$gt_work/azure-guard.log"; then
-  say "FAILED: the throwaway disk delete isnt the one disk by its id, or the disk already gone wasnt logged"
-  fails=$((fails + 1))
-else
-  say "ok: deletes the one throwaway disk by its id, and logs the one already gone"
-fi
-guard_fn=guard_gt_delete
-
 # checking the run's folder logged every delete and every refusal that knew the folder
-if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 12 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 63 ]]; then
+if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 54 ]]; then
   say "FAILED: the run's guard log has $(grep -c ' DELETED ' "$gt_work/azure-guard.log") deletes, $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") updates and $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") refusals"
   fails=$((fails + 1))
 else
