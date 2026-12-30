@@ -94,13 +94,22 @@ func TestRestoreHeldEdits(t *testing.T) {
 			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "kubeadm"},
 			Findings:     []*snapshotv1alpha1.Finding{{Code: code, Message: msg}}}
 	}
+	// aws-auth is exported whole with a change of eksctl's that lasted and a recent one of acme-sync's
+	whole := held("aws-auth", provenance.PlatformEditRecent, "was changed by eksctl long enough ago to keep, and by acme-sync more recently.")
+	whole.Provenance = &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	whole.Findings = append(whole.Findings, &snapshotv1alpha1.Finding{Code: "PLATFORM_OBJECT_CHANGED", Message: "was created by EKS."})
 	got := restoreOf(t, "kubeadm", held("kube-proxy", provenance.PlatformEditRecent, "was changed by acme-cron 5 minutes ago."),
-		held("coredns", provenance.PlatformEditConflict, "was written by the platform 2 minutes ago."))
+		held("kube-dns", provenance.PlatformEditConflict, "was written by the platform 2 minutes ago."),
+		held("coredns", provenance.PlatformEditUnknown, "is applied by AKS, as eno, and kubectl-edit changed fields it applied."), whole)
 	for _, want := range []string{
 		"**Changes too recent to keep yet.** The export left out a change to the platform's own objects made less than 1 hour before the snapshot",
 		"- `ConfigMap kube-system/kube-proxy` was changed by acme-cron 5 minutes ago.",
-		"**Changes the platform keeps putting back.** On 1 object,",
-		"- `ConfigMap kube-system/coredns` was written by the platform 2 minutes ago.",
+		"**Changes the platform may be putting back.** On 1 object,",
+		"- `ConfigMap kube-system/kube-dns` was written by the platform 2 minutes ago.",
+		"**Changes SetDrift can't tell from the platform's own.** The export left out a change the cluster doesn't show as yours or the platform's.",
+		"- `ConfigMap kube-system/coredns` is applied by AKS, as eno, and kubectl-edit changed fields it applied.",
+		"**Exported whole with a recent change.** 1 object can't be split by who changed it, so it is exported",
+		"- `ConfigMap kube-system/aws-auth` was changed by eksctl long enough ago to keep, and by acme-sync more recently.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md misses %q:\n%s", want, got)

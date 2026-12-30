@@ -87,9 +87,9 @@ func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) (
 	out := make([]*resource.Object, 0, len(objs))
 	// invoking resource.ServerTime for the API server's time at the capture and captureNow to measure ages to it, a change to a platform's object is kept only once it has lasted
 	// theyre defined in pkg/resource/resource.go and lasting.go, the capture's own clock is never used, it can be off from the server's
-	server, _ := resource.ServerTime(ctx)
+	server, live := resource.ServerTime(ctx)
 	capture, _ := resource.CaptureTime(ctx)
-	now := captureNow(server, capture, objs)
+	now := captureNow(server, live, capture)
 	// releases counts the dropped Helm release records per namespace
 	releases := map[string]int{}
 	// running each object through the classifier checks
@@ -114,7 +114,7 @@ func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) (
 		// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
 		changedPlatformWrites(o, o.Provenance, c.platformResult())
 		// invoking holdRecentEdit to keep such a change the platform's until it has lasted, its defined in lasting.go
-		o.Provenance = holdRecentEdit(o, o.Provenance, now)
+		o.Provenance = holdRecentEdit(o, o.Provenance, now, live)
 		gvk := o.GroupVersionKind()
 		// invoking kappApp to name the kapp app of what kapp wrote, its defined in writer.go
 		kappApp(o.Provenance, gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"], idx.kappApps)
@@ -153,6 +153,8 @@ func (c LabelClassifier) Classify(o *resource.Object) *snapshotv1alpha1.Provenan
 	p := installedBy(o, byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult()))))
 	// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
 	changedPlatformWrites(o, p, c.platformResult())
+	// invoking holdRecentEdit with no time, so only a change that cant be told from the platform's own is held back, its defined in lasting.go
+	p = holdRecentEdit(o, p, time.Time{}, false)
 	gvk := o.GroupVersionKind()
 	// invoking kappApp to name the kapp app of kapp's own records, with no app records to read an object kapp deployed keeps kapp, its defined in writer.go
 	kappApp(p, gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"], nil)
@@ -787,7 +789,15 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 			return "", nil
 		}
 		// invoking editedAfterCreation and checking if the creator's own manager wrote it again after creating it, if so thats a change too, its defined below
-		if m := editedAfterCreation(o, own); m != "" {
+		if m, unsure := editedAfterCreation(o, own); m != "" {
+			// checking if the write set the platform's own labels, if so it cant be told from the platform applying it again, so its held back and asked about
+			if unsure {
+				o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditUnknown,
+					"was created by the platform for you to change, and written again since by %s, setting the platform's own labels; the platform applying it again, as on an upgrade, "+
+						"and someone applying its manifest again look the same, so the change isn't kept. If you changed it, make the change with kubectl edit and export again, or set it by hand in the new cluster", m)
+				o.Edit = &resource.PlatformEdit{Platform: name, Changers: []string{m}, Unknown: []string{m}}
+				return "", nil
+			}
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
 				"was created by the platform for you to change, and written again since by %s, which the add-on manager never does, so it is exported whole to keep the change", m)
 			o.Edit = &resource.PlatformEdit{Platform: name, Changers: []string{m}}
@@ -798,31 +808,38 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 	return "", nil
 }
 
-// editedAfterCreation takes o, an EnsureExists add-on, and who the platform's own managers are, and gives back the manager that wrote it after it was created, or ""
+// editedAfterCreation takes o, an EnsureExists add-on, and who the platform's own managers are, and gives back the manager that wrote it after it was created, or "",
+// and whether that write set the platform's own labels, then it cant be told from the platform applying the add-on again, as on an upgrade, and is to be asked about
 // the add-on manager only creates an EnsureExists object and never writes it again, see https://github.com/kubernetes/kubernetes/blob/master/cluster/addons/addon-manager/README.md
 // AKS's writes with kubectl's field managers, so a user's kubectl apply merges into the same entry and the managers alone dont tell it apart, the entry's time does
 // a write more than a second after metadata.creationTimestamp, by a manager that isnt the platform's own or the cluster's components, is a change, the second covers a create whose two times fall on either side of one
 // the export keeps the object whole, the change shares its entry with the platform's fields, so they cant be split
 // a stored snapshot keeps no creationTimestamp, so this tells only on a live capture
-func editedAfterCreation(o *resource.Object, own func(string) bool) string {
+func editedAfterCreation(o *resource.Object, own func(string) bool) (string, bool) {
 	created := o.GetCreationTimestamp()
 	// checking if the creation time isnt known, if so a write cant be compared with it
 	if created.IsZero() {
-		return ""
+		return "", false
 	}
+	unsure := ""
 	// going over the writes, invoking writes, its defined below, it leaves out Kubernetes' own components, status writes and finalizer writes
 	for _, m := range writes(o) {
 		// checking if its the platform's own or the cluster's components, invoking IsSystemManager, or has no time, if so its no change
-		// or, invoking ownsMarkerKeys, the platform's own entry, which sets its labels, a later write of it is the platform applying again, like on an upgrade, its defined below
-		if own(m.Manager) || IsSystemManager(m.Manager) || ownsMarkerKeys(m) || m.Time == nil {
+		if own(m.Manager) || IsSystemManager(m.Manager) || m.Time == nil {
 			continue
 		}
 		// checking if it wrote more than a second after the object was created
-		if m.Time.Sub(created.Time) > time.Second {
-			return m.Manager
+		if m.Time.Sub(created.Time) <= time.Second {
+			continue
 		}
+		// checking if, invoking ownsMarkerKeys, it sets the platform's own labels, if so its the platform applying again or someone applying its manifest, kept to ask about, its defined below
+		if ownsMarkerKeys(m) {
+			unsure = m.Manager
+			continue
+		}
+		return m.Manager, false
 	}
-	return ""
+	return unsure, unsure != ""
 }
 
 // onlyManagers takes o and a platform's field managers and gives back the evidence when every manager that wrote o, besides Kubernetes' own components, is one of them, or nil
@@ -888,6 +905,10 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 		ours := func(m string) bool { return r.managers[m] }
 		// invoking createdBy to tell which of the platform's managers created it and who wrote it since, the platform's managers are each other's own, its defined below
 		creator, others := createdBy(o, ours, ours)
+		// checking if the writes dont tell a creator, if so invoking forcedApplyEdit for an object the platform server-side applies whose fields someone took, its defined below
+		if creator == "" && forcedApplyEdit(o, r, ours) {
+			return
+		}
 		// checking if the platform created it and anyone else wrote it since, if so its the platform's object changed, invoking AddFinding to say so, its defined in pkg/resource/resource.go
 		if creator != "" && len(others) > 0 {
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
@@ -901,15 +922,47 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 	}
 }
 
+// forcedApplyEdit takes o, a writers rule and its managers, and tells if o is an object the platform server-side applies, its managed-by label naming the manager of an Apply entry of its own,
+// whose Apply entry owns no content, only metadata, because someone's Update took the fields it applied, server-side apply moves a changed field to whoever changed it
+// like AKS's coredns after a kubectl edit of its Corefile, Eno's entry left with its labels, see https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management
+// the platform may apply those fields again, on its next reconcile, or may have stopped, Eno reconciles on a change or a restart unless told an interval, and the managedFields dont say which
+// so the change is held back and asked about, never exported or dropped, it adds the PLATFORM_EDIT_UNKNOWN finding, and the Edit holdRecentEdit holds back
+func forcedApplyEdit(o *resource.Object, r writersRule, ours func(string) bool) bool {
+	applier := ""
+	// going over the writes for the platform's Apply entry the managed-by label names, invoking writes and writesContent, theyre defined below
+	for _, m := range writes(o) {
+		if ours(m.Manager) && m.Operation == metav1.ManagedFieldsOperationApply && !writesContent(m) && strings.EqualFold(o.GetLabels()[managedByLabel], m.Manager) {
+			applier = m.Manager
+		}
+	}
+	// checking if theres no such entry, if so its not one
+	if applier == "" {
+		return false
+	}
+	var others []string
+	// going over the writes for the ones that arent the platform's or the cluster's own components, invoking IsSystemManager, its defined in owner.go
+	for _, m := range writes(o) {
+		if ours(m.Manager) || IsSystemManager(m.Manager) || slices.Contains(others, m.Manager) {
+			continue
+		}
+		others = append(others, m.Manager)
+	}
+	// checking if no one else wrote it, if so nothing was changed
+	if len(others) == 0 {
+		return false
+	}
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditUnknown,
+		"is applied by %s, as %s, and %s changed fields it applied; the platform may apply them again, or may no longer apply them, and the cluster doesn't say which, so the change isn't kept. "+
+			"If it's yours, make it through %s's own settings, or set it by hand in the new cluster", r.dist.Name(), applier, strings.Join(others, ", "), r.dist.Name())
+	o.Edit = &resource.PlatformEdit{Platform: string(r.dist), Changers: others, Unknown: others}
+	return true
+}
+
 // builtinNamespaceEdit takes o, one of the namespaces Kubernetes creates in every cluster, and tells if someone besides the cluster's own components wrote it, setting its labels or annotations
 // the API server creates these namespaces as kube-apiserver, one of Kubernetes' own managers writers leaves out, and sets only kubernetes.io/metadata.name on them
 // so a writer that isnt IsSystemManager wrote the keys it owns for the user, like kubectl label ns default istio-injection=enabled
 // when one did, it adds the PLATFORM_OBJECT_CHANGED finding and, invoking markPlatformEdit, notes every other writer as the platform's, so normalize keeps only that writer's keys
 func builtinNamespaceEdit(o *resource.Object) bool {
-	// checking if the add-on manager reconciles it, like AKS's kube-system, if so it puts a change back and the namespace stays the cluster's
-	if reconciled(o) {
-		return false
-	}
 	var users []string
 	// going over the writes for the ones of a manager that isnt the cluster's own component, invoking writes and IsSystemManager, theyre defined below and in owner.go
 	for _, m := range writes(o) {
@@ -1005,19 +1058,12 @@ func markPlatformEdit(o *resource.Object, platformManagers func(string) bool) {
 	o.PlatformManagers = set
 }
 
-// reconciled tells if the add-on manager's label on o says it puts back any change, Reconcile mode, then an edit doesnt last and the object stays the platform's
-func reconciled(o *resource.Object) bool { return o.GetLabels()[addonModeLabel] == "Reconcile" }
-
 // changedByName takes o, an object a platform rule claims by its name or a label, and the platform's name, and tells if someone changed it after it was created
 // the rule names the object, not who wrote it, so the same change test the writers rules use runs after it, invoking createdBy, its defined below
 // the object stays the platform's while no one but its creator and the cluster's own components wrote it, or when the write times dont tell who created it
-// an object the add-on manager reconciles stays the platform's whoever wrote it, the change is put back
+// the add-on manager's Reconcile mode puts back only the fields in the add-on's manifest, and its own write sets the platform's labels, so ownsMarkerKeys leaves it out, a lasting change to another field is the user's
 // when someone did change it, it adds the PLATFORM_OBJECT_CHANGED finding and, invoking markPlatformEdit, notes the creator for normalize, like a gp2 StorageClass whose default annotation was edited
 func changedByName(o *resource.Object, dist platform.Distribution) bool {
-	// checking if the add-on manager reconciles it, if so a change is put back and it stays the platform's
-	if reconciled(o) {
-		return false
-	}
 	creator, others := createdBy(o, anyManager, noManager)
 	// checking if the creator is known and someone else wrote it since
 	if creator == "" || len(others) == 0 {

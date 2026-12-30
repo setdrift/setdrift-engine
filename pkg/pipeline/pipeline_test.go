@@ -4,9 +4,12 @@ package pipeline_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -161,6 +164,55 @@ func TestLoadBalancerByPlatform(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: aks-standard-load-balancer listed %v, want %v (components %v)", tc.dist, got, tc.want, snap.GetInventory().GetProfile().GetComponents())
+		}
+	}
+}
+
+// check that a capture from a cluster measures how long a change to a platform's object lasted with the API server's time, and holds every change back when it gave none,
+// the machine's clock alone isnt trusted, while a directory of manifests uses the capture's clock
+func TestEditAgeByServerTime(t *testing.T) {
+	captured := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	// managedCSI builds AKS's managed-csi StorageClass, created 30 days before the capture, with an annotation kubectl set on it 10 days before
+	managedCSI := func() *resource.Object {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("storage.k8s.io/v1")
+		u.SetKind("StorageClass")
+		u.SetName("managed-csi")
+		u.SetLabels(map[string]string{"kubernetes.azure.com/managedby": "aks"})
+		u.SetAnnotations(map[string]string{"acme.io/tier": "gold"})
+		u.Object["provisioner"] = "disk.csi.azure.com"
+		u.SetCreationTimestamp(metav1.NewTime(captured.Add(-30 * 24 * time.Hour)))
+		create, edit := metav1.NewTime(captured.Add(-30*24*time.Hour)), metav1.NewTime(captured.Add(-10*24*time.Hour))
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{Manager: "kubectl-create", Operation: metav1.ManagedFieldsOperationUpdate, Time: &create, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:provisioner":{}}`)},
+			{Manager: "kubectl-annotate", Operation: metav1.ManagedFieldsOperationUpdate, Time: &edit, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:annotations":{".":{},"f:acme.io/tier":{}}}}`)},
+		})
+		return resource.New(u)
+	}
+	for _, tc := range []struct {
+		name   string
+		res    *collect.Result
+		recent bool
+	}{
+		{"from a cluster, with its time", &collect.Result{Live: true, ServerTime: captured}, false},
+		{"from a cluster that gave no time", &collect.Result{Live: true}, true},
+		{"from a directory", &collect.Result{}, false},
+	} {
+		tc.res.Objects = []*resource.Object{managedCSI()}
+		p := pipeline.New(fixed{tc.res})
+		p.Platform.Initial = []platform.Signal{{Source: "node", Detail: "node", Distribution: platform.AKS, Weight: platform.Strong}}
+		snap, err := p.Run(context.Background(), snapshot.Meta{ID: "t", CapturedAt: captured})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var codes []string
+		for _, r := range snap.GetResources() {
+			for _, f := range r.GetFindings() {
+				codes = append(codes, f.GetCode())
+			}
+		}
+		if got := slices.Contains(codes, "PLATFORM_EDIT_RECENT"); got != tc.recent {
+			t.Errorf("%s: held %v, want %v, findings %v", tc.name, got, tc.recent, codes)
 		}
 	}
 }

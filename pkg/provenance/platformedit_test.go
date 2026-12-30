@@ -7,6 +7,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,11 +160,11 @@ func TestChangedByName(t *testing.T) {
 			t.Errorf("%s written in the creator's second: source %v, want the platform's", r.name, p.GetSource())
 		}
 	}
-	// an object the add-on manager reconciles stays AKS's whoever wrote it, the change is put back
+	// an object the add-on manager reconciles, edited by someone else, is the user's change, Reconcile mode puts back only the add-on's manifest fields and its own write sets the platform's labels
 	reconciled := obj("v1", "ConfigMap", "kube-system", "azure-ip-masq-agent-config-reconciled",
 		map[string]string{aksManagedByLabel: "aks", addonModeLabel: "Reconcile"}, byCreator("kubectl-client-side-apply"), edit)
-	if p := (LabelClassifier{Platform: aks}).Classify(reconciled); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM {
-		t.Errorf("reconciled object edited: source %v, want the platform's", p.GetSource())
+	if p := (LabelClassifier{Platform: aks}).Classify(reconciled); p.GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM || !slices.Contains(codes(reconciled), "PLATFORM_OBJECT_CHANGED") {
+		t.Errorf("reconciled object edited: source %v findings %v, want the change kept", p.GetSource(), codes(reconciled))
 	}
 }
 
@@ -181,20 +182,24 @@ func TestEditedAfterCreation(t *testing.T) {
 		manager string
 		fields  string
 		changed bool
+		unsure  bool
 	}{
-		{"written as its created", 0, aks, "kubectl-client-side-apply", scNoMarkers, false},
-		{"written within a second", time.Second, aks, "kubectl-client-side-apply", scNoMarkers, false},
-		{"written two seconds after", 2 * time.Second, aks, "kubectl-client-side-apply", scNoMarkers, true},
-		{"written an hour after", time.Hour, aks, "kubectl-client-side-apply", scNoMarkers, true},
-		// the platform's own entry, setting its add-on manager label, applied again on an upgrade
-		{"the platform's kubectl entry applied again on an upgrade", 30 * 24 * time.Hour, aks, "kubectl-client-side-apply", scApplyFields, false},
-		{"GKE's add-on manager writing after", time.Hour, gke, "kube-addon-manager", scNoMarkers, false},
-		{"a component of the cluster's writing after", time.Hour, aks, "pod_nanny", scNoMarkers, false},
+		{"written as its created", 0, aks, "kubectl-client-side-apply", scNoMarkers, false, false},
+		{"written within a second", time.Second, aks, "kubectl-client-side-apply", scNoMarkers, false, false},
+		{"written two seconds after", 2 * time.Second, aks, "kubectl-client-side-apply", scNoMarkers, true, false},
+		{"written an hour after", time.Hour, aks, "kubectl-client-side-apply", scNoMarkers, true, false},
+		// the entry that sets the platform's labels written again, the platform on an upgrade or a person applying the manifest, they look the same, so its held and asked about
+		{"the kubectl entry with the platform's labels written again", 30 * 24 * time.Hour, aks, "kubectl-client-side-apply", scApplyFields, false, true},
+		{"GKE's add-on manager writing after", time.Hour, gke, "kube-addon-manager", scNoMarkers, false, false},
+		{"a component of the cluster's writing after", time.Hour, aks, "pod_nanny", scNoMarkers, false, false},
 	} {
 		o := obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", ensure, at(tc.manager, tc.after, tc.fields))
 		p := (LabelClassifier{Platform: tc.cluster}).Classify(o)
 		if got := p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM; got != tc.changed {
 			t.Errorf("%s: changed %v (source %v), want %v", tc.name, got, p.GetSource(), tc.changed)
+		}
+		if got := slices.Contains(codes(o), PlatformEditUnknown); got != tc.unsure {
+			t.Errorf("%s: asked about %v, want %v, findings %v", tc.name, got, tc.unsure, codes(o))
 		}
 		// checking that a change of that kind is exported whole, the platform's fields share its entry
 		if tc.changed && o.PlatformManagers != nil {
@@ -205,7 +210,7 @@ func TestEditedAfterCreation(t *testing.T) {
 	opConfig := obj("monitoring.googleapis.com/v1", "OperatorConfig", "gmp-public", "config", ensure,
 		at("kube-addon-manager", 0, `{"f:metadata":{"f:labels":{".":{},"f:addonmanager.kubernetes.io/mode":{}}},"f:collection":{}}`),
 		at("operator", time.Hour, `{"f:features":{"f:config":{}}}`))
-	if m := editedAfterCreation(opConfig, func(m string) bool { return gkeManagersIn("gmp-public")[m] }); m != "" {
+	if m, _ := editedAfterCreation(opConfig, func(m string) bool { return gkeManagersIn("gmp-public")[m] }); m != "" {
 		t.Errorf("gmp-public/config written by GKE's operator: changed by %q, want none", m)
 	}
 	if p := (LabelClassifier{Platform: gke}).Classify(opConfig); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM {
@@ -214,7 +219,7 @@ func TestEditedAfterCreation(t *testing.T) {
 	// a stored snapshot has no creation time, so nothing can be told
 	o := obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", ensure, at("kubectl-client-side-apply", time.Hour, scNoMarkers))
 	o.SetCreationTimestamp(metav1.Time{})
-	if m := editedAfterCreation(o, noManager); m != "" {
+	if m, _ := editedAfterCreation(o, noManager); m != "" {
 		t.Errorf("no creation time: changed by %q, want none", m)
 	}
 }
@@ -225,13 +230,21 @@ func process(t *testing.T, c LabelClassifier, o *resource.Object, now time.Time)
 	return processAt(t, c, o, now, now)
 }
 
-// processAt runs the stage over one object, as a capture does when the API server's time is server and the capture's own clock reads capture, a zero server time is one not read
+// processAt runs the stage over one object, as a capture read from a cluster does when the API server's time is server, zero when it gave none, and the capture's own clock reads capture
 func processAt(t *testing.T, c LabelClassifier, o *resource.Object, server, capture time.Time) *snapshotv1alpha1.Provenance {
 	t.Helper()
-	ctx := resource.WithCaptureTime(context.Background(), capture)
-	if !server.IsZero() {
-		ctx = resource.WithServerTime(ctx, server)
-	}
+	return run1(t, c, o, resource.WithServerTime(resource.WithCaptureTime(context.Background(), capture), server))
+}
+
+// processDir runs the stage over one object, as a capture of a directory of manifests does at capture
+func processDir(t *testing.T, c LabelClassifier, o *resource.Object, capture time.Time) *snapshotv1alpha1.Provenance {
+	t.Helper()
+	return run1(t, c, o, resource.WithCaptureTime(context.Background(), capture))
+}
+
+// run1 runs the stage over one object with ctx and gives back its provenance
+func run1(t *testing.T, c LabelClassifier, o *resource.Object, ctx context.Context) *snapshotv1alpha1.Provenance {
+	t.Helper()
 	out, _, err := c.Process(ctx, []*resource.Object{o})
 	if err != nil || len(out) != 1 {
 		t.Fatalf("process: %v, %d objects", err, len(out))
@@ -283,6 +296,12 @@ func TestHoldRecentEdit(t *testing.T) {
 		if held && (slices.Contains(got, "PLATFORM_OBJECT_CHANGED") || tc.o.PlatformManagers != nil) {
 			t.Errorf("%s: held, but findings %v and platform managers %v", tc.name, got, tc.o.PlatformManagers)
 		}
+	}
+	// a fought-over change can be kept once it has lasted the window from its own write, at 12:16, so after 13:16
+	o := kubeProxy(at("kubeadm", 15*time.Minute, cmConfFields), at("acme-cron", 16*time.Minute, cmConfFields))
+	process(t, kubeadm, o, created.Add(20*time.Minute))
+	if i := slices.Index(codes(o), PlatformEditConflict); i < 0 || !strings.Contains(o.Findings[i].GetMessage(), "export again after 2026-12-25 13:16 UTC") {
+		t.Errorf("conflict findings %v, want one to export again after 13:16", o.Findings)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -21,33 +22,41 @@ import (
 // the add-on manager checks every minute (ADDON_CHECK_INTERVAL_SEC, https://github.com/kubernetes/kubernetes/blob/master/cluster/addons/addon-manager/kube-addons.sh),
 // Azure Policy's add-on syncs its assignments every 15 minutes (https://learn.microsoft.com/azure/governance/policy/concepts/policy-for-kubernetes),
 // EKS add-ons put fields back only when the add-on is updated, never on a timer (https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-field-management.html),
-// Eno and AKS's own Flux document no interval, so they get the default
+// AKS's own Flux documents no interval, so it gets the default, Eno reconciles a resource when its expected state changes or the reconciler restarts, and on eno.azure.io/reconcile-interval when set
+// (https://github.com/Azure/eno/blob/main/docs/reconciliation/reconciliation.md), but it removes its eno.azure.io/ annotations from what it applies (pruneMetadata, internal/resource/resource.go),
+// so the interval isnt on the object read, and a field taken from Eno's apply is asked about, see forcedApplyEdit in provenance.go
 const EditWindow = time.Hour
 
 // the codes of the findings on a change that isnt kept yet
 const (
 	// PlatformEditRecent is on a platform's object changed less than EditWindow before the capture, it stays the platform's until a later capture shows the change lasted
+	// on an object that cant be split by writer and also has a change that lasted, its exported whole, and the finding names every writer and says so
 	PlatformEditRecent = "PLATFORM_EDIT_RECENT"
 	// PlatformEditConflict is on a platform's object the platform and someone else both wrote within EditWindow, the second after the first, like a job re-applying a change the platform puts back
 	PlatformEditConflict = "PLATFORM_EDIT_CONFLICT"
+	// PlatformEditUnknown is on a platform's object with a change the managedFields cant tell from the platform's own write, like an Eno-applied field a person edited, which Eno may or may not apply again
+	PlatformEditUnknown = "PLATFORM_EDIT_UNKNOWN"
 )
 
-// holdRecentEdit takes o, its provenance, and the API server's time at the capture, and keeps only the changes to a platform's object that have lasted
+// holdRecentEdit takes o, its provenance, the API server's time at the capture and whether it was read from a cluster, and keeps only the changes to a platform's object that have lasted
 // managedFields keep one write time per field manager, so each who changed it is judged on its own write, and a recent touch by one doesnt hold back another's older change
 // once the platform puts a change back, its manager owns the fields again, so createdBy no longer finds the change and theres nothing to hold back
 // a change to fields a platform's server-side apply still owns, like Eno's on AKS's coredns, is put back on its next apply whatever its age, so it doesnt count and leaves no finding
+// a change the rule that found it couldnt tell from the platform's own, its PlatformEdit.Unknown, is held back whatever its age, the rule adds the finding that says why
 // before a revert, a write younger than EditWindow isnt kept yet, a later capture at least EditWindow after it, still showing the same write, keeps it, a write made again starts the wait over
 // when the platform wrote the object within EditWindow after creating it, and a change came after, the two are fighting over it, a conflict rather than a change that lasts
-// a write whose time isnt known is held back too, what isnt known is asked about, never exported
+// a write whose time isnt known, or any write on a capture whose server time wasnt read, is held back too, what isnt known is asked about, never exported
 // the changes that lasted are kept, and the fields of the ones held back are pruned with the platform's, when the object is exported as its change
-// an object exported whole cant be split, so a change held back holds the whole object, and with no change left its the platform's again
-// with no time, as in Classify, nothing is held back
-func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time.Time) *snapshotv1alpha1.Provenance {
+// an object exported whole cant be split, so when some changes lasted its exported whole with the newer ones too, and the finding names every writer, otherwise its the platform's again
+// with no time and no cluster, as in Classify, only the unknown changes are held back
+func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time.Time, live bool) *snapshotv1alpha1.Provenance {
 	e := o.Edit
-	// checking if its no platform's object someone changed, or theres no time, if so its left as it is
-	if e == nil || now.IsZero() {
+	// checking if its no platform's object someone changed, if so its left as it is
+	if e == nil {
 		return p
 	}
+	// timed tells if ages can be judged, unclocked if the capture was read from a cluster whose time wasnt read, so none can
+	timed, unclocked := !now.IsZero(), now.IsZero() && live
 	ws := writes(o)
 	var platformWrote time.Time
 	applied := fieldpath.NewSet()
@@ -69,9 +78,9 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 	}
 	created := o.GetCreationTimestamp().Time
 	// rewrote tells if the platform wrote the object again within the window, after creating it
-	rewrote := !platformWrote.IsZero() && !created.IsZero() && platformWrote.Sub(created) > time.Second && now.Sub(platformWrote) < EditWindow
-	var kept, reconciled, recent, conflict []string
-	var newest time.Time
+	rewrote := timed && !platformWrote.IsZero() && !created.IsZero() && platformWrote.Sub(created) > time.Second && now.Sub(platformWrote) < EditWindow
+	var kept, reconciled, recent, conflict, unknown []string
+	var newest, fought time.Time
 	untimed := false
 	// going over who changed it, judging each on its own writes
 	for _, c := range e.Changers {
@@ -95,14 +104,21 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 			owned = owned.Union(fs)
 		}
 		switch {
+		case slices.Contains(e.Unknown, c):
+			unknown = append(unknown, c)
 		case readable && !owned.Empty() && owned.Difference(applied).Empty():
 			// every field it changed is one the platform's apply owns too, so the next apply puts it back
 			reconciled = append(reconciled, c)
-		case noTime:
+		case !timed && !unclocked:
+			kept = append(kept, c)
+		case noTime || unclocked:
 			untimed = true
 			recent = append(recent, c)
 		case rewrote && last.After(platformWrote):
 			conflict = append(conflict, c)
+			if last.After(fought) {
+				fought = last
+			}
 		case now.Sub(last) < EditWindow:
 			recent = append(recent, c)
 			if last.After(newest) {
@@ -112,28 +128,44 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 			kept = append(kept, c)
 		}
 	}
-	held := append(slices.Clone(recent), conflict...)
+	held := slices.Concat(recent, conflict, unknown)
 	// checking if every change lasted, if so its kept as it is
 	if len(kept) == len(e.Changers) {
+		return p
+	}
+	// checking if some changes lasted but the object cant be split by writer, if so its exported whole, newer changes and all, and the finding names every writer
+	if len(kept) > 0 && o.PlatformManagers == nil {
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditRecent,
+			"was changed by %s long enough ago to keep, and by %s more recently, or in a way that can't be told from the platform's own write; "+
+				"the changes can't be split by who made them, so it is exported whole, with the newer changes too. Check %s before you apply it",
+			strings.Join(kept, ", "), strings.Join(slices.Concat(held, reconciled), ", "), text.Choose(len(held)+len(reconciled) == 1, "that change", "those changes"))
+		f.Names = slices.Clone(e.Changers)
+		o.Findings = append(o.Findings, f)
 		return p
 	}
 	var findings []*snapshotv1alpha1.Finding
 	// checking if any change is fought over, if so a finding says so, invoking resource.NewFinding, its defined in pkg/resource/resource.go
 	if len(conflict) > 0 {
 		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditConflict,
-			"was written by the platform %s ago, after it created it, and changed by %s after that; something keeps changing what the platform puts back, so the change isn't kept. "+
-				"Make it through the platform's own settings, or stop what re-applies it", age(now.Sub(platformWrote)), strings.Join(conflict, ", "))
+			"was written by the platform %s ago and changed by %s after that, so something may be re-applying a change the platform puts back, and the change isn't kept yet. "+
+				"If it's still there, export again after %s to keep it; to make it for good, use the platform's own settings",
+			age(now.Sub(platformWrote)), strings.Join(conflict, ", "), lastsAt(fought))
 		f.Names = conflict
 		findings = append(findings, f)
 	}
 	// checking if any change is too recent, if so a finding says when it can be kept
 	if len(recent) > 0 {
 		var f *snapshotv1alpha1.Finding
-		if untimed {
+		switch {
+		case unclocked:
+			f = resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditRecent,
+				"was changed by %s, but the cluster's time wasn't read, so how long the change has lasted isn't known and it isn't kept. "+
+					"Keep it by exporting again, or leave it out", strings.Join(recent, ", "))
+		case untimed:
 			f = resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditRecent,
 				"was changed by %s at a time the cluster didn't record, so the change isn't kept: it can't be told from one the platform puts back. "+
 					"Keep it by making it again and exporting %s later, or leave it out", strings.Join(recent, ", "), age(EditWindow))
-		} else {
+		default:
 			f = resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditRecent,
 				"was changed by %s %s ago, less than the %s a platform can take to put a change back, so the change isn't kept yet. "+
 					"To keep it, export again after %s, when it has lasted; to leave it out, do nothing",
@@ -143,8 +175,8 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 		findings = append(findings, f)
 	}
 	// checking if some changes lasted and the object is exported as its change, if so those are kept and the fields of the rest are pruned with the platform's
-	if len(kept) > 0 && o.PlatformManagers != nil {
-		for _, m := range append(held, reconciled...) {
+	if len(kept) > 0 {
+		for _, m := range slices.Concat(held, reconciled) {
 			o.PlatformManagers[m] = true
 		}
 		o.Edit = &resource.PlatformEdit{Platform: e.Platform, Changers: kept}
@@ -173,27 +205,25 @@ func lastsAt(t time.Time) string {
 	return at.UTC().Format("2006-01-02 15:04 UTC")
 }
 
-// captureNow takes the API server's time, when the capture read it, the capture's own time, and the objects, and gives back the time ages are measured to
-// its the server's clock, from its responses' Date header, and the newest managedFields write if thats later, the server wrote it, so it had that time
-// the capture's own clock, which can be off from the server's, stands in only when no server was read, like for a directory of manifests, and never earlier than the newest write
-// with neither time its zero, and nothing is held back
-func captureNow(server, capture time.Time, objs []*resource.Object) time.Time {
-	now := server
-	// checking if no server time was read, if so the capture's own clock stands in
-	if now.IsZero() {
-		now = capture
+// captureNow takes the API server's time at the end of the capture, whether the capture was read from a cluster, and the capture's own time, and gives back the time ages are measured to
+// on a cluster its the earlier of the server's clock, from its Date header once the lists are done, and the capture's own, either one being ahead makes a change look older than it is
+// managedFields times never move it, any writer can set one, a write time after it only makes that change look new, so its held back
+// with no server time read from a cluster its zero, and every change is held back, the machine's clock alone is never trusted for a live capture
+// for a directory of manifests the capture's own clock is all there is, zero without one, then nothing is judged by time
+func captureNow(server time.Time, live bool, capture time.Time) time.Time {
+	// checking if its not from a cluster, if so the capture's clock stands in
+	if !live {
+		return capture
 	}
-	if now.IsZero() {
-		return now
+	// checking if the server time wasnt read, if so no time is trusted
+	if server.IsZero() {
+		return time.Time{}
 	}
-	for _, o := range objs {
-		for _, m := range o.GetManagedFields() {
-			if m.Time != nil && m.Time.After(now) {
-				now = m.Time.Time
-			}
-		}
+	// checking if the capture's clock is behind the server's, if so its the one used, the earlier never makes a change look older
+	if !capture.IsZero() && capture.Before(server) {
+		return capture
 	}
-	return now
+	return server
 }
 
 // EditWindowWords gives back EditWindow in words, like 1 hour, for the notes that name it

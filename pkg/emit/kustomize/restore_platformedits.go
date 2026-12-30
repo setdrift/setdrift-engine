@@ -95,43 +95,56 @@ func (d *restoreData) istioSharedConfigMaps(p *playbook) {
 	}
 }
 
-// heldEdits writes the note on changes to the platform's objects the export didnt carry, too recent to know they last, or fought over with the platform, each one an ask to keep or leave out
+// heldEdits writes the note on changes to the platform's objects the export didnt carry, too recent to know they last, fought over with the platform,
+// or that cant be told from the platform's own write, each one an ask to keep or leave out, and the objects exported whole with a recent change in them, to check before applying
 func (d *restoreData) heldEdits(p *playbook) {
-	var recent, conflict []string
+	var recent, whole, conflict, unknown []string
 	// going over every resource, a change held back can be on one exported with its other changes, or on the platform's own
 	for _, r := range d.s.GetResources() {
+		ref := r.GetKind() + " " + r.GetName()
+		if r.GetNamespace() != "" {
+			ref = r.GetKind() + " " + r.GetNamespace() + "/" + r.GetName()
+		}
+		// exportedWhole tells if the resource is a changed platform object exported whole, its change wasnt split out by normalize
+		has := func(code string) bool {
+			return slices.ContainsFunc(r.GetFindings(), func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == code })
+		}
+		exportedWhole := has("PLATFORM_OBJECT_CHANGED") && !has(normalize.PlatformEditOnly)
 		for _, f := range r.GetFindings() {
-			ref := r.GetKind() + " " + r.GetName()
-			if r.GetNamespace() != "" {
-				ref = r.GetKind() + " " + r.GetNamespace() + "/" + r.GetName()
-			}
 			// the finding's words name field managers from the cluster, so textCell keeps them from reading as markdown, its defined in internal/shellmd
 			line := fmt.Sprintf("- %s %s.\n", inlineCode(ref), strings.TrimSuffix(textCell(f.GetMessage()), "."))
-			switch f.GetCode() {
-			case provenance.PlatformEditRecent:
+			switch {
+			case f.GetCode() == provenance.PlatformEditRecent && exportedWhole:
+				whole = append(whole, line)
+			case f.GetCode() == provenance.PlatformEditRecent:
 				recent = append(recent, line)
-			case provenance.PlatformEditConflict:
+			case f.GetCode() == provenance.PlatformEditConflict:
 				conflict = append(conflict, line)
+			case f.GetCode() == provenance.PlatformEditUnknown:
+				unknown = append(unknown, line)
 			}
 		}
 	}
-	if len(recent) > 0 {
-		p.printf("**Changes too recent to keep yet.** The export left out %s to the platform's own objects made less than %s before the snapshot, "+
-			"a platform can put a change back in that time. Keep or leave out each:\n\n",
-			text.Choose(len(recent) == 1, "a change", "changes"), editWindowWords)
-		for _, l := range recent {
+	// section writes one group of lines under its heading words
+	section := func(lines []string, format string, args ...any) {
+		if len(lines) == 0 {
+			return
+		}
+		p.printf(format, args...)
+		for _, l := range lines {
 			p.printf("%s", l)
 		}
 		p.printf("\n")
 	}
-	if len(conflict) > 0 {
-		p.printf("**Changes the platform keeps putting back.** On %s, the platform and someone else both wrote the object recently, the change after the platform's own write. "+
-			"Something re-applies a change the platform reverts, so the export left it out:\n\n", text.Plural(len(conflict), "object", "objects"))
-		for _, l := range conflict {
-			p.printf("%s", l)
-		}
-		p.printf("\n")
-	}
+	section(recent, "**Changes too recent to keep yet.** The export left out %s to the platform's own objects made less than %s before the snapshot, "+
+		"a platform can put a change back in that time. Keep or leave out each:\n\n", text.Choose(len(recent) == 1, "a change", "changes"), editWindowWords)
+	section(whole, "**Exported whole with a recent change.** %s can't be split by who changed %s, so %s exported with a change made less than %s before the snapshot. "+
+		"Check it before you apply:\n\n", text.Plural(len(whole), "object", "objects"), text.Choose(len(whole) == 1, "it", "them"),
+		text.Choose(len(whole) == 1, "it is", "they are"), editWindowWords)
+	section(conflict, "**Changes the platform may be putting back.** On %s, the platform and someone else both wrote the object recently, the change after the platform's own write. "+
+		"Something may be re-applying a change the platform reverts, so the export left it out for now:\n\n", text.Plural(len(conflict), "object", "objects"))
+	section(unknown, "**Changes SetDrift can't tell from the platform's own.** The export left out %s the cluster doesn't show as yours or the platform's. Keep or leave out each:\n\n",
+		text.Choose(len(unknown) == 1, "a change", "changes"))
 }
 
 // editWindowWords words provenance.EditWindow for RESTORE.md, invoking provenance.EditWindowWords, its defined in pkg/provenance/lasting.go
