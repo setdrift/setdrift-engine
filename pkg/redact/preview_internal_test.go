@@ -131,8 +131,8 @@ func TestUnshownShape(t *testing.T) {
 		"past maxShown shown, the rest is judged":     {many + `\/`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			u, _ := unescaped(c.s, false)
-			if got := unshownShape(c.s, u) != ""; got != c.want {
+			u, _ := unescapedAll(c.s)
+			if got := unshownShape(c.s, u, unescapeShown) != ""; got != c.want {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})

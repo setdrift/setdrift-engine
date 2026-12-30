@@ -23,15 +23,15 @@ func percentAll(s string) string {
 	return b.String()
 }
 
-// form is one way of writing a credential's line, key = value, that both the gatekeeper and the collector read, or a gap neither reads yet, named in gap
+// form is one way of writing a credential's line, key = value, both the gatekeeper and the collector read
 type form struct {
 	write func(key, value string) string
-	gap   string
 }
 
 // writtenForms are the ways of writing the same credential the property covers: escapes on the value alone and over the whole line, their case and mixes, quoted with escaped quotes, and escapes and encodings layered
-// the gaps are forms neither the gatekeeper nor the collector reads today, so both topologies would send them, each is a contract change, left for the owner, see the round 6 notes
+// \\u, \\x, \\U and HTML references, escaped once or more, percent escapes, and each of those under base64
 var writtenForms = map[string]form{
+	"base64 of the line as \\u with a control character": {write: func(k, v string) string { return b64([]byte(k + " = " + unicodeEscaped(v) + "\x01")) }},
 	"the value as \\u":                         {write: func(k, v string) string { return k + " = " + unicodeEscaped(v) }},
 	"its first character as \\u":               {write: func(k, v string) string { return k + " = " + unicodeEscaped(v[:1]) + v[1:] }},
 	"the value as \\u, upper-case hex":         {write: func(k, v string) string { return k + " = " + upperHex(unicodeEscaped(v)) }},
@@ -39,13 +39,13 @@ var writtenForms = map[string]form{
 	"the value as \\u in escaped quotes":       {write: func(k, v string) string { return k + ` = \"` + unicodeEscaped(v) + `\"` }},
 	"the line as \\u over base64":              {write: func(k, v string) string { return unicodeEscaped(b64([]byte(k + " = " + v))) }},
 	"the line percent-encoded over base64":     {write: func(k, v string) string { return percentAll(b64([]byte(k + " = " + v))) }},
-	"the value as \\u escaped twice":           {write: func(k, v string) string { return k + " = " + strings.ReplaceAll(unicodeEscaped(v), `\u`, `\\u`) }, gap: "an escape escaped again is read one level only"},
-	"the value percent-encoded":                {write: func(k, v string) string { return k + " = " + percentAll(v) }, gap: "a percent-encoded value outside a URL or base64 isnt read"},
-	"the value as \\x":                         {write: func(k, v string) string { return k + " = " + escapeAll(v, `\x%02x`) }, gap: "YAML and C \\x escapes arent read"},
-	"the value as \\U, eight digits":           {write: func(k, v string) string { return k + " = " + escapeAll(v, `\U%08x`) }, gap: "YAML \\U escapes arent read"},
-	"the value as HTML entities":               {write: func(k, v string) string { return k + " = " + escapeAll(v, "&#%d;") }, gap: "HTML character references arent read outside a URL's slashes"},
-	"base64 of the line with the value as \\u": {write: func(k, v string) string { return b64([]byte(k + " = " + unicodeEscaped(v))) }, gap: "escapes under an encoding arent read, decoded text is read as it is"},
-	"base64 of the line percent-encoded":       {write: func(k, v string) string { return b64([]byte(k + " = " + percentAll(v))) }, gap: "escapes under an encoding arent read, decoded text is read as it is"},
+	"the value as \\u escaped twice":           {write: func(k, v string) string { return k + " = " + strings.ReplaceAll(unicodeEscaped(v), `\u`, `\\u`) }},
+	"the value percent-encoded":                {write: func(k, v string) string { return k + " = " + percentAll(v) }},
+	"the value as \\x":                         {write: func(k, v string) string { return k + " = " + escapeAll(v, `\x%02x`) }},
+	"the value as \\U, eight digits":           {write: func(k, v string) string { return k + " = " + escapeAll(v, `\U%08x`) }},
+	"the value as HTML entities":               {write: func(k, v string) string { return k + " = " + escapeAll(v, "&#%d;") }},
+	"base64 of the line with the value as \\u": {write: func(k, v string) string { return b64([]byte(k + " = " + unicodeEscaped(v))) }},
+	"base64 of the line percent-encoded":       {write: func(k, v string) string { return b64([]byte(k + " = " + percentAll(v))) }},
 }
 
 // upperHex writes the hex digits of \u escapes in upper case
@@ -73,7 +73,7 @@ func escapeAll(s, format string) string {
 	return b.String()
 }
 
-// check the property over credential kinds x written forms x shown shapes x orders x places x separators x sizes, 2 x 14 x 5 x 2 x 4 x 2 x 2 = 4,480 cases, the gaps among the forms skipped with why
+// check the property over credential kinds x written forms x shown shapes x orders x places x separators x sizes, 2 x 15 x 5 x 2 x 4 x 2 x 2 = 4,800 cases
 func TestEscapedBesideShownProperty(t *testing.T) {
 	r := rand.New(rand.NewPCG(53, 59))
 	now := time.Now()
@@ -110,9 +110,6 @@ func TestEscapedBesideShownProperty(t *testing.T) {
 								cases++
 								name := fmt.Sprintf("%s/%s/beside %s/first %v/%s/%s/%s", kind, formName, shownName, first, place, sepName, sizeName)
 								t.Run(name, func(t *testing.T) {
-									if f.gap != "" {
-										t.Skip("a gap neither side reads yet: " + f.gap)
-									}
 									t.Parallel()
 									holdsProperty(t, now, place, v, cred[1], written)
 								})

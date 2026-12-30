@@ -634,15 +634,28 @@ func decodeRun(t string) ([]byte, bool) {
 	return nil, false
 }
 
-// unescaped gives back a string with its JSON escapes, \n, \r, \t, \/, \", \\ and \uXXXX, taken out, or with percent its percent escapes, %2F and the like, true when that changed it
+// maxUnescape is how many times unescapedAll takes escapes out, so an escape escaped again, \\u0041 for \u0041, is read as what it writes, three is past what JSON inside JSON inside YAML writes
+const maxUnescape = 3
+
+// unescapedAll gives back a string with its escapes taken out, as unescaped does without percent, again and again until none is left or maxUnescape times, true when that changed it
+func unescapedAll(s string) (string, bool) {
+	changed := false
+	for range maxUnescape {
+		next, ok := unescaped(s, false)
+		if !ok {
+			break
+		}
+		s, changed = next, true
+	}
+	return s, changed
+}
+
+// unescaped gives back a string with its escapes taken out, or with percent its percent escapes, %2F and the like, true when that changed it
+// the escapes are JSON's, \n, \r, \t, \/, \", \\ and \uXXXX, YAML's and C's \xXX and \UXXXXXXXX, and HTML's character references, &#65; and &#x41;, every way a value's text can write a character another way
 // a value can hold JSON text written by hand, base64 wrapped at 76 columns with \n as base64 | jq -Rs writes it, or a slash escaped as \/, which would split it into runs read alone, or base64 percent-encoded for a URL
 // detect reads a string as it is and then these ways too, the collector reads it the same, see unescaped in pkg/redact/preview.go
 func unescaped(s string, percent bool) (string, bool) {
-	mark := `\`
-	if percent {
-		mark = "%"
-	}
-	if !strings.Contains(s, mark) {
+	if percent && !strings.Contains(s, "%") || !percent && !strings.Contains(s, `\`) && !strings.Contains(s, "&#") {
 		return s, false
 	}
 	var b strings.Builder
@@ -680,6 +693,34 @@ func unescaped(s string, percent bool) (string, bool) {
 					changed = true
 					continue
 				}
+			case 'x':
+				// two hex digits, a byte
+				if i+4 <= len(s) {
+					if v, err := strconv.ParseUint(s[i+2:i+4], 16, 8); err == nil {
+						b.WriteByte(byte(v))
+						i += 3
+						changed = true
+						continue
+					}
+				}
+			case 'U':
+				// eight hex digits, a character
+				if i+10 <= len(s) {
+					if v, err := strconv.ParseUint(s[i+2:i+10], 16, 32); err == nil && v <= unicode.MaxRune {
+						b.WriteRune(rune(v))
+						i += 9
+						changed = true
+						continue
+					}
+				}
+			}
+		case !percent && c == '&' && i+3 < len(s) && s[i+1] == '#':
+			// invoking charRef, its defined below
+			if r, n, ok := charRef(s[i+2:]); ok {
+				b.WriteRune(r)
+				i += 1 + n
+				changed = true
+				continue
 			}
 		case percent && c == '%' && i+2 < len(s):
 			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
@@ -692,6 +733,26 @@ func unescaped(s string, percent bool) (string, bool) {
 		b.WriteByte(c)
 	}
 	return b.String(), changed
+}
+
+// charRef reads an HTML character reference after its &#, decimal or x then hex, up to 8 digits, then ;, and gives back the character and how many bytes it took
+func charRef(s string) (rune, int, bool) {
+	base, start := 10, 0
+	if s != "" && (s[0] == 'x' || s[0] == 'X') {
+		base, start = 16, 1
+	}
+	end := start
+	for end < len(s) && end-start < 8 && (s[end] >= '0' && s[end] <= '9' || base == 16 && (s[end]|0x20 >= 'a' && s[end]|0x20 <= 'f')) {
+		end++
+	}
+	if end == start || end >= len(s) || s[end] != ';' {
+		return 0, 0, false
+	}
+	v, err := strconv.ParseUint(s[start:end], base, 32)
+	if err != nil || v > unicode.MaxRune {
+		return 0, 0, false
+	}
+	return rune(v), end + 1, true
 }
 
 // hex4 reads the four hex digits at s[i:], as a \u escape holds them

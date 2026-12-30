@@ -146,17 +146,23 @@ func (g *guess) field(v string, annotation bool) (float64, int) {
 	return cost, depth
 }
 
-// value guesses what checking one string reads, as detect reads it: as it is, with its JSON escapes taken out, then the pieces of that with its percent escapes taken out
+// value guesses what checking one string reads, as detect reads it, invoking text, its defined below
 // it gives back too how many layers deep it looks encoded, the most layers a run in it decodes to text through
-func (g *guess) value(s string) (float64, int) {
-	cost, depth := g.in(s, maxPeel)
-	u, ok := unescaped(s, false)
+func (g *guess) value(s string) (float64, int) { return g.text(s, maxPeel) }
+
+// text guesses what detectText reads of a string with layers left: as it is, with its escapes taken out, then that with its percent escapes taken out
+func (g *guess) text(s string, layers int) (float64, int) {
+	cost, depth := g.in(s, layers)
+	if !textual(s) {
+		return cost, depth
+	}
+	u, ok := unescapedAll(s)
 	if ok {
-		c, d := g.in(u, maxPeel)
+		c, d := g.in(u, layers)
 		cost, depth = cost+c, max(depth, d)
 	}
 	if p, ok := unescaped(u, true); ok {
-		c, d := g.pieces(p, maxPeel)
+		c, d := g.pieces(p, layers)
 		cost, depth = cost+float64(len(p))+c, max(depth, d)
 	}
 	return cost, depth
@@ -193,7 +199,7 @@ func (g *guess) pieces(s string, layers int) (float64, int) {
 				cost += 2 * n
 				continue
 			}
-			sub, d := g.in(string(raw), layers-1)
+			sub, d := g.text(string(raw), layers-1)
 			cost += sub * scale
 			// checking if it decoded to text, if so its a layer
 			if readable(raw) {

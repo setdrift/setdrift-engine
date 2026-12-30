@@ -4,10 +4,12 @@
 package contract
 
 import (
+	"cmp"
 	"math"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // marker is what the collector replaces a detected value with, it never counts as a hit
@@ -308,18 +310,30 @@ func detect(s string) string {
 	return newChecker().detect(s)
 }
 
-// detect is detect with what the checker has left to inflate, a manifest's strings share it
-// the string is read as it is, then with its JSON escapes taken out, so base64 wrapped with \n or holding \/ is read joined, invoking unescaped, its defined in budget.go
-// then the encoded pieces of that with its percent escapes taken out are read, as base64 percent-encoded for a URL, but not the URLs in it, which detectPercent reads encoded
+// detect is detect with what the checker has left to inflate, a manifest's strings share it, invoking detectText, its defined below
 func (c *checker) detect(s string) string {
-	rule := c.detectIn(s, maxPeel)
-	u, ok := unescaped(s, false)
+	return c.detectText(s, maxPeel)
+}
+
+// detectText reads a string with layers left, as it is and every other way it writes the same text, at the top and under each encoding the same
+// the string is read as it is, then with its escapes taken out, as often as they were put in, JSON's, YAML's and HTML's, so base64 wrapped with \n or holding \/ is read joined, and a key written as \u escapes is read as a key, invoking unescapedAll, its defined in budget.go
+// then that with its percent escapes taken out is read for the credential shapes and its encoded pieces, as base64 percent-encoded for a URL, but not for the URLs in it, which detectPercent reads encoded
+func (c *checker) detectText(s string, layers int) string {
+	rule := c.detectIn(s, layers)
+	// checking if its text, bytes that arent UTF-8, like base64 of base32 decoded as base64, write nothing with escapes, a top-level string always is, invoking textual, its defined below
+	if !textual(s) {
+		return cmp.Or(c.stopped(), rule)
+	}
+	u, ok := unescapedAll(s)
 	if ok && rule == "" && c.stopped() == "" {
-		rule = c.detectIn(u, maxPeel)
+		rule = c.detectIn(u, layers)
 	}
 	if p, ok := unescaped(u, true); ok && rule == "" && c.stopped() == "" {
 		if c.spend(len(p)); c.read >= 0 {
-			rule = c.detectPieces(p, maxPeel)
+			// invoking detectShapes, its defined below
+			if rule = detectShapes(p); rule == "" {
+				rule = c.detectPieces(p, layers)
+			}
 		}
 	}
 	// checking if a budget ran out, if so the string wasnt all looked at
@@ -327,6 +341,20 @@ func (c *checker) detect(s string) string {
 		return rule
 	}
 	return rule
+}
+
+// textual tells if s is UTF-8, the only bytes escapes write text in, the collector's lookString judges the same
+func textual(s string) bool { return utf8.ValidString(s) }
+
+// detectShapes is detectPlain for the credential shapes alone, a key or a token, not the URLs, the example credentials are no shape, invoking withoutExamples, its defined below
+func detectShapes(s string) string {
+	s = withoutExamples(s)
+	for _, f := range formats {
+		if f.re.MatchString(s) {
+			return f.rule
+		}
+	}
+	return ""
 }
 
 // detectIn is detect with the layers left to look under
@@ -357,7 +385,8 @@ func (c *checker) detectPieces(s string, layers int) string {
 					return rule
 				}
 			} else {
-				if rule := c.detectIn(string(raw), layers-1); rule != "" {
+				// read as text every way it writes the same, invoking detectText, its defined above
+				if rule := c.detectText(string(raw), layers-1); rule != "" {
 					return rule
 				}
 				// checking if its compressed, if so whats inflated is looked at too, invoking unpack, its defined in budget.go
@@ -381,7 +410,7 @@ func (c *checker) detectPieces(s string, layers int) string {
 // with no layer left, bytes that arent text and still inflate stop the check, invoking deep, its defined in budget.go, the collector's lookInflated is the same
 // it reads on only through gzip, zstd and streams that end cleanly, so the bytes inside a tarball, which seldom read as deflate for long, cost little
 func (c *checker) detectInflated(out []byte, layers int) string {
-	if rule := c.detectIn(string(out), layers); rule != "" || readable(out) || c.stopped() != "" {
+	if rule := c.detectText(string(out), layers); rule != "" || readable(out) || c.stopped() != "" {
 		return rule
 	}
 	if layers <= 0 {
@@ -393,7 +422,7 @@ func (c *checker) detectInflated(out []byte, layers int) string {
 		return ""
 	}
 	if !next.strong && !next.whole {
-		return c.detectIn(string(next.out), layers-1)
+		return c.detectText(string(next.out), layers-1)
 	}
 	return c.detectInflated(next.out, layers-1)
 }

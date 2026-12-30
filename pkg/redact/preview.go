@@ -23,6 +23,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const (
@@ -82,13 +83,13 @@ func previewInflate(obj map[string]any, left int, redact func(path, why string))
 		if out == Placeholder {
 			return out, why
 		}
-		// reading it with its JSON escapes taken out, then the pieces of that with its percent escapes taken out, invoking unescaped, its defined below
-		u, _ := unescaped(out, false)
+		// reading it with its escapes taken out, as often as they were put in, then that with its percent escapes taken out, invoking unescapedAll and unescaped, theyre defined below
+		u, _ := unescapedAll(out)
 		var found string
 		w := read(func() {
-			// each credential shape in it the string as it is doesnt show is judged, one the string shows already was judged where it is, as a CRD's description shows an example key's layout, invoking unshownShape, its defined below
+			// each credential shape in it the string as it is doesnt show is judged, one the string shows already was judged where it is, as a CRD's description shows a key's layout, invoking unshownShape, its defined below
 			if u != out {
-				if why := unshownShape(out, u); why != "" {
+				if why := unshownShape(out, u, unescapeShown); why != "" {
 					found = why + encodedWhy
 				}
 				if found == "" {
@@ -96,7 +97,12 @@ func previewInflate(obj map[string]any, left int, redact func(path, why string))
 				}
 			}
 			if p, ok := unescaped(u, true); ok && found == "" && b.refused == 0 {
-				found = lookPieces(p, previewLayers, b)
+				if why := unshownShape(out, p, percentShown); why != "" {
+					found = why + encodedWhy
+				}
+				if found == "" {
+					found = lookPieces(p, previewLayers, b)
+				}
 			}
 		})
 		if w != "" || found != "" {
@@ -176,7 +182,13 @@ const maxShown = 64
 // unshownShape takes a string and the same string with its escapes taken out, and tells why the second holds a credential shape the first doesnt show, empty when it holds none
 // a shape the string shows as it is, its own escapes taken out, matches one shape of the unescaped string, so a real key written as \u escapes beside an example key, or beside a description showing a key's layout, is still found
 // shapes are told apart by their text, each one the string shows counts once, so a shown example never hides another shape of its kind, and one an escape after it breaks hides nothing
-func unshownShape(s, u string) string {
+// unescapeShown and percentShown write a shown shape's text as the unescaped string holds it, with its escapes taken out, and then its percent escapes too
+func unescapeShown(t string) string { u, _ := unescapedAll(t); return u }
+
+func percentShown(t string) string { p, _ := unescaped(unescapeShown(t), true); return p }
+
+// norm writes a shape the string shows as the unescaped string would hold it, unescapeShown or percentShown
+func unshownShape(s, u string, norm func(string) string) string {
 	// checking if the string shows none, if so every shape in the unescaped one is judged
 	why, start, end := valueSpan(s)
 	if why == "" {
@@ -188,8 +200,7 @@ func unshownShape(s, u string) string {
 		if why == "" {
 			break
 		}
-		t, _ := unescaped(s[start:end], false)
-		shown[t]++
+		shown[norm(s[start:end])]++
 		s = s[:start] + Placeholder + s[end:]
 		why, start, end = valueSpan(s)
 	}
@@ -489,16 +500,37 @@ func lookInflated(out []byte, layers int, b *budget) string {
 	return lookInflated(next.out, layers-1, b)
 }
 
-// lookString reads decoded text as the gatekeeper's detectIn does, with layers left, and tells why it would stop on it
-// a credential in it is found by matchValue, which finds every shape the gatekeeper's detector does, then each piece in it is read
+// lookString reads decoded text as the gatekeeper's detectText does, with layers left, and tells why it would stop on it
+// a credential in it is found by matchValue, which finds every shape the gatekeeper's detector does, then each piece in it is read, then the same with its escapes taken out, as often as they were put in, and then its percent escapes too
 // the gatekeeper stops at the first credential, so this does too, the value is replaced and never sent
 func lookString(s string, layers int, b *budget) string {
-	// invoking matchValue to find a credential in it, its defined in patterns.go
+	// invoking matchValue to find a credential in it, its defined in patterns.go, and lookPieces, its defined below
 	if why := matchValue(s); why != "" {
 		return why + encodedWhy
 	}
-	// invoking lookPieces, its defined below
-	return lookPieces(s, layers, b)
+	if why := lookPieces(s, layers, b); why != "" || b.refused > 0 {
+		return why
+	}
+	// checking if its text, bytes that arent UTF-8 write nothing with escapes, as the gatekeeper's detectText judges
+	if !utf8.ValidString(s) {
+		return ""
+	}
+	u, ok := unescapedAll(s)
+	if ok {
+		if why := matchValue(u); why != "" {
+			return why + encodedWhy
+		}
+		if why := lookPieces(u, layers, b); why != "" || b.refused > 0 {
+			return why
+		}
+	}
+	if p, ok := unescaped(u, true); ok {
+		if why := matchValue(p); why != "" {
+			return why + encodedWhy
+		}
+		return lookPieces(p, layers, b)
+	}
+	return ""
 }
 
 // lookPieces reads each piece of a string with layers left, and tells why the gatekeeper would stop on one
@@ -710,14 +742,28 @@ func notChecked(why string) bool {
 // jsonWrapped takes out the line breaks base64 is wrapped at when theyre written as JSON escapes, \n, \r and \t, and writes \/ as the slash it is, as the gatekeeper's decodeRun does
 var jsonWrapped = strings.NewReplacer(`\n`, "", `\r`, "", `\t`, "", `\/`, "/")
 
-// unescaped gives back a string with its JSON escapes, \n, \r, \t, \/, \", \\ and \uXXXX, taken out, or with percent its percent escapes, %2F and the like, true when that changed it, as the gatekeeper's unescaped does
-// base64 put in JSON text by hand, wrapped at 76 columns with \n as base64 | jq -Rs writes it or with \/ for its slashes, would be split into runs read alone, the gatekeeper reads it joined this way
-func unescaped(s string, percent bool) (string, bool) {
-	mark := `\`
-	if percent {
-		mark = "%"
+// maxUnescape is how many times unescapedAll takes escapes out, so an escape escaped again, \\u0041 for \u0041, is read as what it writes, three is past what JSON inside JSON inside YAML writes
+const maxUnescape = 3
+
+// unescapedAll gives back a string with its escapes taken out, as unescaped does without percent, again and again until none is left or maxUnescape times, true when that changed it
+func unescapedAll(s string) (string, bool) {
+	changed := false
+	for range maxUnescape {
+		next, ok := unescaped(s, false)
+		if !ok {
+			break
+		}
+		s, changed = next, true
 	}
-	if !strings.Contains(s, mark) {
+	return s, changed
+}
+
+// unescaped gives back a string with its escapes taken out, or with percent its percent escapes, %2F and the like, true when that changed it
+// the escapes are JSON's, \n, \r, \t, \/, \", \\ and \uXXXX, YAML's and C's \xXX and \UXXXXXXXX, and HTML's character references, &#65; and &#x41;, every way a value's text can write a character another way
+// a value can hold JSON text written by hand, base64 wrapped at 76 columns with \n as base64 | jq -Rs writes it, or a slash escaped as \/, which would split it into runs read alone, or base64 percent-encoded for a URL
+// as the gatekeeper's unescaped does, see internal/gatekeeper/contract/budget.go
+func unescaped(s string, percent bool) (string, bool) {
+	if percent && !strings.Contains(s, "%") || !percent && !strings.Contains(s, `\`) && !strings.Contains(s, "&#") {
 		return s, false
 	}
 	var b strings.Builder
@@ -755,6 +801,34 @@ func unescaped(s string, percent bool) (string, bool) {
 					changed = true
 					continue
 				}
+			case 'x':
+				// two hex digits, a byte
+				if i+4 <= len(s) {
+					if v, err := strconv.ParseUint(s[i+2:i+4], 16, 8); err == nil {
+						b.WriteByte(byte(v))
+						i += 3
+						changed = true
+						continue
+					}
+				}
+			case 'U':
+				// eight hex digits, a character
+				if i+10 <= len(s) {
+					if v, err := strconv.ParseUint(s[i+2:i+10], 16, 32); err == nil && v <= unicode.MaxRune {
+						b.WriteRune(rune(v))
+						i += 9
+						changed = true
+						continue
+					}
+				}
+			}
+		case !percent && c == '&' && i+3 < len(s) && s[i+1] == '#':
+			// invoking charRef, its defined below
+			if r, n, ok := charRef(s[i+2:]); ok {
+				b.WriteRune(r)
+				i += 1 + n
+				changed = true
+				continue
 			}
 		case percent && c == '%' && i+2 < len(s):
 			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
@@ -767,6 +841,26 @@ func unescaped(s string, percent bool) (string, bool) {
 		b.WriteByte(c)
 	}
 	return b.String(), changed
+}
+
+// charRef reads an HTML character reference after its &#, decimal or x then hex, up to 8 digits, then ;, and gives back the character and how many bytes it took
+func charRef(s string) (rune, int, bool) {
+	base, start := 10, 0
+	if s != "" && (s[0] == 'x' || s[0] == 'X') {
+		base, start = 16, 1
+	}
+	end := start
+	for end < len(s) && end-start < 8 && (s[end] >= '0' && s[end] <= '9' || base == 16 && (s[end]|0x20 >= 'a' && s[end]|0x20 <= 'f')) {
+		end++
+	}
+	if end == start || end >= len(s) || s[end] != ';' {
+		return 0, 0, false
+	}
+	v, err := strconv.ParseUint(s[start:end], base, 32)
+	if err != nil || v > unicode.MaxRune {
+		return 0, 0, false
+	}
+	return rune(v), end + 1, true
 }
 
 // hex4 reads the four hex digits at s[i:], as a \u escape holds them

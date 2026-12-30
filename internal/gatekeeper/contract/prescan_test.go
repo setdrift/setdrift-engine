@@ -5,6 +5,7 @@ package contract
 import (
 	"context"
 	"encoding/base32"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
@@ -51,6 +52,24 @@ func widestCopy(t *testing.T, i int) *snapshotv1alpha1.Resource {
 	return r
 }
 
+// escapedThrice gives back a ConfigMap as large as a manifest may be, its value base64 of base64 of settings text written as \u escapes, so each layer is read again unescaped
+func escapedThrice(t *testing.T, i int) *snapshotv1alpha1.Resource {
+	t.Helper()
+	var b strings.Builder
+	for _, c := range prose((MaxManifest - 1024) * 9 / 16 / 6) {
+		fmt.Fprintf(&b, `\u%04x`, c)
+	}
+	v := b.String()
+	for range 2 {
+		v = base64.StdEncoding.EncodeToString([]byte(v))
+	}
+	r := configMap(t, map[string]any{"blob": v}, nil)
+	name := fmt.Sprintf("web-%02d", i)
+	r.ManifestJson = strings.Replace(r.ManifestJson, `"name":"web"`, `"name":"`+name+`"`, 1)
+	r.Name = name
+	return r
+}
+
 // many gives back a snapshot of as many copies of one manifest as fit the contract
 func many(t *testing.T, make func(*testing.T, int) *snapshotv1alpha1.Resource) *snapshotv1alpha1.Snapshot {
 	t.Helper()
@@ -87,6 +106,7 @@ func TestPrescanGuess(t *testing.T) {
 	}{
 		"the largest real-looking":                                    {widest, true},
 		"the same in annotations, past the 256 KiB Kubernetes allows": {widestCopy, false},
+		"base64 of base64 of \\u escapes":                             {escapedThrice, true},
 		"the costliest crafted":                                       {costliest, false},
 	} {
 		t.Run(name, func(t *testing.T) {
