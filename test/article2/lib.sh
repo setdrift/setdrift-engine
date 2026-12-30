@@ -18,7 +18,9 @@ redact() {
 }
 
 # say takes a message and prints it to stderr with the UTC time, so each phase shows when it ran
-say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | redact >&2; }
+# redact and then mask from e2e-lib.sh take out the subscription, any other id, account number or address a message names, as a backstop,
+# since what the CLIs said never reaches it, only the raw file that keeps it
+say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | redact | mask >&2; }
 
 # sourcing e2e-lib.sh, shared with the engine e2e, for the readiness gate, e2e_wait_until, diag_dump and the cleanup steps
 # its say yields to the one above, so its messages are redacted too
@@ -56,18 +58,37 @@ quote() {
 }
 
 # x takes a command and runs it with --apply, otherwise prints it to fd 3, the stdout of the run, so command substitutions dont swallow it
-# what the command prints goes through redact, az prints the ids it uses
+# with --apply what the command prints goes to a raw file of the run, see quiet, since it holds the cluster's and the cloud's values
 x() {
-  if [[ $apply == 1 ]]; then "$@" > >(redact) 2> >(redact >&2); else quote "$@" >&3; fi
+  if [[ $apply == 1 ]]; then quiet "$@"; else quote "$@" >&3; fi
+}
+
+# quiet takes a command and runs it with its stdout and stderr in a raw file of the run, readable by the user alone, see e2e_raw in e2e-lib.sh
+# the terminal sees only the command's name, its exit code and the file's path when it fails, the file of one that worked is kept when it said anything
+quiet() {
+  local f rc=0 what=${1##*/}
+  f=$(e2e_raw "$what") || { say "FAILED: $what, the raw folder for its output couldnt be made"; return 1; }
+  "$@" >"$f" 2>&1 || rc=$?
+  if ((rc != 0)); then say "$what exited $rc, its output is in $f"; elif [[ ! -s $f ]]; then rm -f "$f"; fi
+  return "$rc"
 }
 
 # xo takes a placeholder name and a command, runs the command and prints its output with --apply
 # in print-only mode it prints the command and gives <name> back, so later commands print with the placeholder
 xo() {
-  local name=$1
+  local name=$1 f rc=0 log
   shift
-  # the output is a value later commands use, so only what the command prints to stderr goes through redact
-  if [[ $apply == 1 ]]; then "$@" 2> >(redact >&2); else quote "$@" >&3; echo "<$name>"; fi
+  if [[ $apply != 1 ]]; then quote "$@" >&3; echo "<$name>"; return 0; fi
+  # the output is a value later commands use, what the command prints to stderr goes to a raw file the terminal only names
+  f=$(e2e_raw "$name") || { say "FAILED: $name, the raw folder for its output couldnt be made"; return 1; }
+  "$@" 2>"$f" || rc=$?
+  if ((rc != 0)); then
+    say "${1##*/} reading $name exited $rc, its stderr is in $f"
+  else
+    if [[ -s $f ]]; then log=$(e2e_raw_log) && cat "$f" >>"$log"; fi
+    rm -f "$f"
+  fi
+  return "$rc"
 }
 
 # note takes a line and prints it as a comment in print-only mode, and through say with --apply, for steps that only read
@@ -86,15 +107,15 @@ render() { perl -pe 's/\$\{(A2_\w+)\}/exists $ENV{$1} ? $ENV{$1} : $&/ge' "$1"; 
 kapply() {
   local err i
   if [[ $apply == 1 ]]; then
-    err=$(mktemp "$work/kapply.XXXXXX")
+    # what kubectl says goes to a raw file of the run, which a failure names, since it holds the cluster's values
+    err=$(e2e_raw kapply) || { say "FAILED: the raw folder for the apply of $(basename "$1") couldnt be made"; return 1; }
     for i in $(seq 20); do
-      render "$1" | k apply -f - 2>"$err" >&2 && { rm -f "$err"; return 0; }
+      render "$1" | k apply -f - >"$err" 2>&1 && { rm -f "$err"; return 0; }
       if ! grep -q 'does not have access to the resource in Azure' "$err" || ((i == 20)); then break; fi
       note "apply of $(basename "$1") refused by Azure RBAC, trying again in 15 seconds"
       sleep 15
     done
-    cat "$err" >&2
-    rm -f "$err"
+    say "FAILED: the apply of $(basename "$1") after $i tries, kubectl's output is in $err"
     return 1
   else
     printf '%s <<EOF\n%s\nEOF\n' "$(quote kubectl --context "$context" apply -f -)" "$(render "$1" | grep -v -e '^# Copyright' -e '^# SPDX')" >&3
@@ -157,8 +178,8 @@ versions() {
   { k version -o json | jq -r '.serverVersion.gitVersion'
     k get nodes -o json | jq -r '.items[] | "\(.metadata.name) \(.status.nodeInfo.kubeletVersion)"' | sort; } >"$keep/versions-$stage.txt"
   # checking if this is the first record, if not the server and kubelet versions must equal it, node names aside, since nodes may be replaced
-  if [[ $stage != create ]] && ! diff <(awk '{print $NF}' "$keep/versions-create.txt" | sort -u) <(awk '{print $NF}' "$keep/versions-$stage.txt" | sort -u) >&2; then
-    say "the Kubernetes version changed during the run, so these results are discarded, run $config again once"
+  if [[ $stage != create ]] && ! diff <(awk '{print $NF}' "$keep/versions-create.txt" | sort -u) <(awk '{print $NF}' "$keep/versions-$stage.txt" | sort -u) >"$keep/versions-$stage.diff"; then
+    say "the Kubernetes version changed during the run, so these results are discarded, run $config again once, the change is in $keep/versions-$stage.diff"
     return 1
   fi
 }
@@ -184,7 +205,7 @@ record() {
   done
   autoscaler_setup >"$keep/autoscaler-cloud.json" 2>&1 || true
   "$tally" nodes -nodes "$keep/nodes.json" -pods "$keep/pods.json" -placeholder a2-placeholder >"$keep/reserved.txt"
-  cat "$keep/reserved.txt" >&2
+  say "reserved and requested CPU and memory are in $keep/reserved.txt"
 }
 
 # defaults records measure 3, the defaults that change behavior, read from the cluster, plus what a LoadBalancer Service with no annotations gets
@@ -202,7 +223,7 @@ defaults() {
     sleep 10
   done
   k -n a2-defaults get service plain-lb -o yaml >"$keep/defaults/plain-lb.yaml"
-  k -n a2-defaults delete service plain-lb --wait >&2
+  quiet kubectl --context "$context" -n a2-defaults delete service plain-lb --wait
 }
 
 # admission applies each fixed manifest of measure 4a unchanged and records accepted, changed with what changed, or rejected with the message
@@ -259,7 +280,8 @@ admission() {
 probe() {
   if [[ $apply != 1 ]]; then x kubectl --context "$context" -n a2-runtime exec "$1" -- sh -c "$2"; return 0; fi
   # checking if the command succeeds in the pod, if so the target is reachable
-  if k -n a2-runtime exec "$1" -- sh -c "$2" >&2; then echo reachable; else echo blocked; fi
+  # what the pod prints goes to the raw folder's stderr.log, it holds the cluster's names and addresses
+  if k -n a2-runtime exec "$1" -- sh -c "$2" >>"$(e2e_raw_log)" 2>&1; then echo reachable; else echo blocked; fi
 }
 
 # kwait takes seconds, a namespace, an object and a condition, and polls until the condition is True, in print-only mode it prints the kubectl wait it stands for
@@ -346,7 +368,7 @@ diff_ab() {
   [[ $apply == 1 ]] || return 0
   local a=("$keep"/export-A/snapshots/*.json) b=("$keep"/export-B/snapshots/*.json)
   "$tally" diff -a "${a[0]}" -b "${b[0]}" >"$keep/features.txt"
-  cat "$keep/features.txt" >&2
+  say "what the features added is in $keep/features.txt"
 }
 
 # translate_sibling runs measure 6 on the automatic configuration of a cloud, translating the Standard sibling's export B with this cluster's target profile

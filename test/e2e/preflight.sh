@@ -13,6 +13,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 # sourcing cloud-run.sh for say and e2e_build, with e2e-lib.sh for e2e_fetch_inputs
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
+# tidy_on_exit tidies the raw folders this run made as it exits, with its status, see e2e_raw_tidy in e2e-lib.sh
+tidy_on_exit() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_raw_tidy "$rc"
+  exit "$rc"
+}
+trap tidy_on_exit EXIT
 which=${1:?say which cloud: aks, gke, eks or all}
 problems=0
 
@@ -33,7 +41,7 @@ wants aks && tools+=(az)
 wants gke && tools+=(gcloud)
 wants eks && tools+=(aws)
 for t in "${tools[@]}"; do
-  command -v "$t" >/dev/null || problem "$t is not installed"
+  type -P "$t" >/dev/null || problem "$t is not installed"
 done
 # checking helm is version 3 or later, the post-renderer flags need it
 [[ $(helm version --template '{{.Version}}' 2>/dev/null) =~ ^v[34]\. ]] || problem "helm is not version 3 or 4"
@@ -63,7 +71,7 @@ aks() {
   local sub=${AZURE_SUBSCRIPTION:-} size=${AKS_VM_SIZE:-Standard_D2as_v7} location=${LOCATION:-eastus} nodes=${AKS_NODE_COUNT:-2}
   local allowed state ns used limit left
   [[ -n $sub ]] || { problem "AZURE_SUBSCRIPTION is not set"; return; }
-  az account show --subscription "$sub" --query id -o tsv >/dev/null 2>&1 || { problem "the az login cant read $sub, run az login with AZURE_CONFIG_DIR=~/.azure-mfs"; return; }
+  az account show --subscription "$sub" --query id -o tsv >/dev/null 2>&1 || { problem "the az login cant read the subscription AZURE_SUBSCRIPTION names, run az login with AZURE_CONFIG_DIR=~/.azure-mfs"; return; }
   az account get-access-token --subscription "$sub" --query expiresOn -o tsv >/dev/null 2>&1 || problem "az cant get a token, run az login"
   [[ $(az group show --subscription "$sub" --name setdrift-e2e-testing-rg --query 'tags."setdrift-e2e-rg"' -o tsv 2>/dev/null) == true ]] ||
     problem "setdrift-e2e-testing-rg is missing or not tagged setdrift-e2e-rg=true"
@@ -75,7 +83,7 @@ aks() {
   # the subscription's policy allows only the sizes in its SetDrift allowed VM sizes assignment, so the run's size must be one of them
   allowed=$(az policy assignment list --subscription "$sub" --query "[?displayName=='SetDrift allowed VM sizes'].parameters.allowedSizes.value[]" -o tsv 2>/dev/null || true)
   if [[ -n $allowed ]] && ! grep -qx "$size" <<<"$allowed"; then
-    problem "$size isnt in the subscription's allowed VM sizes: $(tr '\n' ' ' <<<"$allowed")"
+    problem "$size isnt in the subscription's allowed VM sizes: $(e2e_raw_list "allowed VM sizes" <<<"$allowed")"
   fi
   # the size must be offered in the location without restriction
   [[ $(az vm list-skus --subscription "$sub" -l "$location" --size "$size" --query "length([?restrictions==\`[]\`])" -o tsv 2>/dev/null) -ge 1 ]] ||
@@ -88,9 +96,9 @@ aks() {
   # leftovers from earlier runs, anything tagged with a run in the group, a run's node group or an article MC_ group
   local tagged groups
   tagged=$(az resource list --subscription "$sub" -g setdrift-e2e-testing-rg --query "[?tags.\"setdrift-e2e-run\"].name" -o tsv 2>/dev/null || true)
-  [[ -z $tagged ]] || problem "resources of an earlier run are in setdrift-e2e-testing-rg: $(tr '\n' ' ' <<<"$tagged")"
+  [[ -z $tagged ]] || problem "resources of an earlier run are in setdrift-e2e-testing-rg: $(e2e_raw_list "resources of an earlier run" <<<"$tagged")"
   groups=$(az group list --subscription "$sub" --query "[?starts_with(name, 'setdrift-e2e-node-') || starts_with(name, 'MC_setdrift-e2e-testing-rg')].name" -o tsv 2>/dev/null || true)
-  [[ -z $groups ]] || problem "node resource groups of an earlier run are left: $(tr '\n' ' ' <<<"$groups")"
+  [[ -z $groups ]] || problem "node resource groups of an earlier run are left: $(e2e_raw_list "node resource groups" <<<"$groups")"
   ok "Azure checked"
 }
 
@@ -115,13 +123,13 @@ gke() {
   # leftovers, an e2e cluster, an unattached claim disk, an e2e service account or any forwarding rule in the trial project
   local left_over
   left_over=$(gcloud container clusters list --project "$project" --filter='name~^setdrift-e2e-gke' --format='value(name)' 2>/dev/null || true)
-  [[ -z $left_over ]] || problem "GKE e2e clusters are left: $left_over"
+  [[ -z $left_over ]] || problem "GKE e2e clusters are left: $(e2e_raw_list "GKE e2e clusters" <<<"$left_over")"
   left_over=$(gcloud compute disks list --project "$project" --filter='name~^pvc-' --format='value(name,users.len())' 2>/dev/null | awk '$2 == "" || $2 == 0 {print $1}')
-  [[ -z $left_over ]] || problem "unattached claim disks are left: $(tr '\n' ' ' <<<"$left_over")"
+  [[ -z $left_over ]] || problem "unattached claim disks are left: $(e2e_raw_list "unattached claim disks" <<<"$left_over")"
   left_over=$(gcloud iam service-accounts list --project "$project" --filter='email~^sd-e2e-' --format='value(email)' 2>/dev/null || true)
-  [[ -z $left_over ]] || problem "e2e service accounts are left: $(tr '\n' ' ' <<<"$left_over")"
+  [[ -z $left_over ]] || problem "e2e service accounts are left: $(e2e_raw_list "e2e service accounts" <<<"$left_over")"
   left_over=$(gcloud compute forwarding-rules list --project "$project" --format='value(name)' 2>/dev/null || true)
-  [[ -z $left_over ]] || problem "forwarding rules are left: $(tr '\n' ' ' <<<"$left_over")"
+  [[ -z $left_over ]] || problem "forwarding rules are left: $(e2e_raw_list "forwarding rules" <<<"$left_over")"
   ok "GCP checked"
 }
 
@@ -172,6 +180,7 @@ if ((problems > 0)); then
   exit 1
 fi
 say "preflight passed for $which"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

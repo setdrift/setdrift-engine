@@ -34,7 +34,8 @@ e2e_group=setdrift-e2e-testing-rg
 lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # refuse takes a reason and prints it as a refusal, the caller returns 1 after it
-refuse() { printf '==> REFUSED: %s\n' "$*" >&2; }
+# the ids a refusal names lose their subscription on the way, see e2e_redact_ids in e2e-lib.sh, the raw files it names keep them
+refuse() { printf '==> REFUSED: %s\n' "$*" | e2e_redact_ids >&2; }
 
 # guard_owned takes a resource id and checks its in the e2e group and tagged with the id of this run
 # it prints present when it is, gone when no such resource exists, and returns 1 with a reason for anything else
@@ -43,10 +44,10 @@ guard_owned() {
   prefix=$(lower "/subscriptions/$account/resourceGroups/$e2e_group/providers/")
   # checking the id names something under the providers of the e2e group, so the group itself and every other group fail here
   if [[ $id == *..* || $id == *[[:space:]]* || $(lower "$id") != "$prefix"?* ]]; then
-    refuse "$id is not a resource in $e2e_group of subscription $account"
+    refuse "$id is not a resource in $e2e_group of the run's subscription"
     return 1
   fi
-  err=$(mktemp)
+  err=$(e2e_raw az) || { refuse "the raw folder for az's output couldnt be made"; return 1; }
   # reading the run tag of the resource, a resource that isnt there is gone, any other failure is refused
   if ! tag=$(az resource show --subscription "$account" --ids "$id" --query 'tags."setdrift-e2e-run"' -o tsv 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
@@ -54,8 +55,7 @@ guard_owned() {
       echo gone
       return 0
     fi
-    rm -f "$err"
-    refuse "could not read the tags of $id"
+    refuse "could not read the tags of $id, az's output is in $err"
     return 1
   fi
   rm -f "$err"
@@ -189,15 +189,14 @@ guard_fixture_owned() {
     refuse "$id is not one public IP, disk or snapshot right under the fixture's node resource group, the only kinds a fixture run deletes there"
     return 1
   fi
-  err=$(mktemp)
+  err=$(e2e_raw az) || { refuse "the raw folder for az's output couldnt be made"; return 1; }
   if ! tags=$(az resource show --subscription "$account" --ids "$id" --query tags -o json 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
       rm -f "$err"
       echo gone
       return 0
     fi
-    rm -f "$err"
-    refuse "could not read the tags of $id"
+    refuse "could not read the tags of $id, az's output is in $err"
     return 1
   fi
   rm -f "$err"
@@ -262,11 +261,10 @@ azure_leftovers_check() {
   orphans=$(azure_orphan_parts <(printf '%s\n' "$inv") "$2") || { say "FAILED: couldn't read the inventory $1 and the live Services for leftover parts"; return 1; }
   [[ -n $old || -n $orphans ]] || return 0
   if [[ ${E2E_FIXTURE_ACCEPT_LEFTOVERS:-} == 1 ]]; then
-    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(printf '%s\n%s\n' "$old" "$orphans" | awk 'NF {print $1}' | tr '\n' ' ')"
+    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(printf '%s\n%s\n' "$old" "$orphans" | sed '/^$/d' | e2e_raw_list "leftovers kept")"
     return 0
   fi
-  say "REFUSED: the node resource group holds what looks like an earlier run left, which this run would keep as the fixture's own:"
-  printf '%s\n%s\n' "$old" "$orphans" | sed '/^$/d; s/^/    /' >&2
+  say "REFUSED: the node resource group holds what looks like an earlier run left, which this run would keep as the fixture's own: $(printf '%s\n%s\n' "$old" "$orphans" | sed '/^$/d' | e2e_raw_list "leftovers")"
   keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
   for r in $(awk '{print $2}' <<<"$old" | sed -n 's|^sd-e2e-\([a-z0-9]*\)-.*|\1|p' | sort -u); do
     found=$(grep -lx "ns sd-e2e-$r-.*" "$keep"/fixture-azure-*/made.txt 2>/dev/null | head -1 || true)
@@ -315,7 +313,7 @@ guard_nsg_strip() {
     return 1
   fi
   rule_url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/networkSecurityGroups/$nsgname/securityRules/$name?api-version=2024-05-01"
-  err=$(mktemp)
+  err=$(e2e_raw az) || { refuse "the raw folder for az's output couldnt be made"; return 1; }
   # reading the rule and its etag again just before the change
   if ! out=$(az rest --method get --url "$rule_url" 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
@@ -323,8 +321,7 @@ guard_nsg_strip() {
       echo gone
       return 0
     fi
-    rm -f "$err"
-    "$refuser" "could not read the security rule $name of $nsgname"
+    "$refuser" "could not read the security rule $name of $nsgname, az's output is in $err"
     return 1
   fi
   rm -f "$err"
@@ -355,15 +352,15 @@ guard_nsg_strip() {
       return 1
     fi
     say "deleting security rule $name of $nsgname, its only destinations were the run's ${drop_ips[*]}"
-    az rest --method delete --url "$rule_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --output none ||
-      { "$refuser" "deleting $name of $nsgname failed, or it changed since it was read"; return 1; }
+    az rest --method delete --url "$rule_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --output none 2>>"$(e2e_raw_log)" ||
+      { "$refuser" "deleting $name of $nsgname failed, or it changed since it was read, az's output is in $(e2e_raw_log)"; return 1; }
     echo "deleted ${drop_ips[*]}"
     return 0
   fi
   say "taking the run's ${drop_ips[*]} out of security rule $name of $nsgname, keeping ${keep_ips[*]}"
   body=$(jq -c --args '{properties: (.properties | del(.provisioningState, .destinationAddressPrefix) | .destinationAddressPrefixes = $ARGS.positional)}' "${keep_ips[@]}" <<<"$out")
-  az rest --method put --url "$rule_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
-    { "$refuser" "updating $name of $nsgname failed, or it changed since it was read"; return 1; }
+  az rest --method put --url "$rule_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none 2>>"$(e2e_raw_log)" ||
+    { "$refuser" "updating $name of $nsgname failed, or it changed since it was read, az's output is in $(e2e_raw_log)"; return 1; }
   echo "updated ${drop_ips[*]}|${keep_ips[*]}"
 }
 
@@ -387,7 +384,7 @@ guard_lb_part_strip() {
     return 1
   fi
   lb_url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/loadBalancers/$lbname?api-version=2024-05-01"
-  err=$(mktemp)
+  err=$(e2e_raw az) || { refuse "the raw folder for az's output couldnt be made"; return 1; }
   # reading the load balancer and its etag again just before the change
   if ! out=$(az rest --method get --url "$lb_url" 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
@@ -395,8 +392,7 @@ guard_lb_part_strip() {
       echo gone
       return 0
     fi
-    rm -f "$err"
-    "$refuser" "could not read the load balancer $lbname"
+    "$refuser" "could not read the load balancer $lbname, az's output is in $err"
     return 1
   fi
   rm -f "$err"
@@ -417,8 +413,8 @@ guard_lb_part_strip() {
     return 1
   fi
   say "deleting load balancer $part $pname of $lbname"
-  az rest --method put --url "$lb_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
-    { "$refuser" "taking $part $pname out of $lbname failed, or the load balancer changed since it was read"; return 1; }
+  az rest --method put --url "$lb_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none 2>>"$(e2e_raw_log)" ||
+    { "$refuser" "taking $part $pname out of $lbname failed, or the load balancer changed since it was read, az's output is in $(e2e_raw_log)"; return 1; }
   echo deleted
 }
 
@@ -453,9 +449,10 @@ guard_delete() {
   case $kind in
   resource)
     state=$(guard_owned "$target") || return 1
-    [[ $state == gone ]] && { say "already gone: $target"; return 0; }
-    say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    [[ $state == gone ]] && { say "already gone: ${target##*/}"; return 0; }
+    say "deleting ${target##*/}"
+    az resource delete --subscription "$account" --ids "$target" --output none 2>>"$(e2e_raw_log)" ||
+      { refuse "deleting ${target##*/} failed, az's output is in $(e2e_raw_log)"; return 1; }
     ;;
   role-assignment)
     # an assignment id is the id of its scope followed by /providers/Microsoft.Authorization/roleAssignments/<name>
@@ -472,8 +469,9 @@ guard_delete() {
       refuse "the scope of $target is gone, so it cant be checked as this run's"
       return 1
     fi
-    say "deleting role assignment $target"
-    az role assignment delete --subscription "$account" --ids "$target" --output none
+    say "deleting role assignment ${target##*/}"
+    az role assignment delete --subscription "$account" --ids "$target" --output none 2>>"$(e2e_raw_log)" ||
+      { refuse "deleting role assignment ${target##*/} failed, az's output is in $(e2e_raw_log)"; return 1; }
     ;;
   node-group)
     # checking the group is the one named for this run, which also rules out the e2e group and every other group
@@ -481,7 +479,7 @@ guard_delete() {
       refuse "$target is not this run's node resource group setdrift-e2e-node-$run"
       return 1
     fi
-    err=$(mktemp)
+    err=$(e2e_raw az) || { refuse "the raw folder for az's output couldnt be made"; return 1; }
     # reading what manages the group, a group that isnt there is gone, any other failure is refused
     if ! managed=$(az group show --subscription "$account" --name "$target" --query managedBy -o tsv 2>"$err"); then
       if grep -qiE 'notfound|not found|could not be found' "$err"; then
@@ -489,8 +487,7 @@ guard_delete() {
         say "already gone: $target"
         return 0
       fi
-      rm -f "$err"
-      refuse "could not read $target"
+      refuse "could not read $target, az's output is in $err"
       return 1
     fi
     rm -f "$err"
@@ -501,14 +498,16 @@ guard_delete() {
       return 1
     fi
     say "deleting node resource group $target"
-    az group delete --subscription "$account" --name "$target" --yes --output none
+    az group delete --subscription "$account" --name "$target" --yes --output none 2>>"$(e2e_raw_log)" ||
+      { refuse "deleting node resource group $target failed, az's output is in $(e2e_raw_log)"; return 1; }
     ;;
   fixture-resource)
     guard_fixture_new "resource|$target" || return 1
     state=$(guard_fixture_owned "$target") || return 1
-    [[ $state == gone ]] && { say "already gone: $target"; return 0; }
-    say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    [[ $state == gone ]] && { say "already gone: ${target##*/}"; return 0; }
+    say "deleting ${target##*/}"
+    az resource delete --subscription "$account" --ids "$target" --output none 2>>"$(e2e_raw_log)" ||
+      { refuse "deleting ${target##*/} failed, az's output is in $(e2e_raw_log)"; return 1; }
     ;;
   fixture-lb-part)
     # the target is the load balancer's id, the part, rule, frontend-ip or probe, and its name, joined by |
@@ -715,17 +714,16 @@ guard_gt_resource() {
     snapshot) want=microsoft.compute/snapshots ;;
   esac
   guard_gt_in_group "$id" "$sub" "$rg" || return 1
-  err=$(mktemp)
+  err=$(e2e_raw az) || { refuse "the raw folder for az's output couldnt be made"; return 1; }
   # reading the resource again just before the delete, a resource that isnt there is gone, any other failure is refused
   if ! out=$(az resource show --subscription "$sub" --ids "$id" -o json 2>"$err"); then
     if guard_gt_gone "$err"; then
       rm -f "$err"
       guard_gt_log GONE "$kind $id"
-      say "already gone: $id"
+      say "already gone: ${id##*/}"
       return 0
     fi
-    rm -f "$err"
-    guard_gt_refuse "could not read $id"
+    guard_gt_refuse "could not read $id, az's output is in $err"
     return 1
   fi
   rm -f "$err"
@@ -755,11 +753,12 @@ guard_gt_resource() {
   done <<<"$owners"
   # a Private Link service someone connected to is the owner's to remove, a delete would cut that endpoint off
   if [[ $kind == private-link-service ]] && [[ $(jq '(.properties.privateEndpointConnections // []) | length' <<<"$out") != 0 ]]; then
-    guard_gt_refuse "the Private Link service $id has a private endpoint connection, the owner removes it"
+    guard_gt_refuse "the Private Link service ${id##*/} has a private endpoint connection, the owner removes it"
     return 1
   fi
-  say "deleting $kind $id"
-  az resource delete --subscription "$sub" --ids "$id" --output none || { guard_gt_refuse "deleting $id failed"; return 1; }
+  say "deleting $kind ${id##*/}"
+  az resource delete --subscription "$sub" --ids "$id" --output none 2>>"$(e2e_raw_log)" ||
+    { guard_gt_refuse "deleting $kind ${id##*/} failed, az's output is in $(e2e_raw_log)"; return 1; }
   guard_gt_log DELETED "$kind $id"
 }
 
@@ -817,7 +816,7 @@ guard_gt_lb_part() {
   out=$(guard_lb_part_strip guard_gt_refuse "$sub" "$rg" "$lbname" "$want" "$name") || return 1
   if [[ $out == gone ]]; then
     guard_gt_log GONE "$kind $target"
-    say "already gone: $target"
+    say "already gone: $want $name of $lbname"
     return 0
   fi
   guard_gt_log DELETED "$kind $target"
@@ -850,8 +849,8 @@ guard_gt_nsg_rule() {
   fi
   out=$(guard_nsg_strip guard_gt_refuse guard_gt_services "$sub" "$rg" "$nsgname" "$name" "$(guard_gt_record ip)" "$start_ips" "$before") || return 1
   case $out in
-    gone) guard_gt_log GONE "nsg-rule $target"; say "already gone: $target" ;;
-    clean) guard_gt_log GONE "nsg-rule $target, none of run $gt_run's addresses is left in it"; say "already clean: $target" ;;
+    gone) guard_gt_log GONE "nsg-rule $target"; say "already gone: rule $name of $nsgname" ;;
+    clean) guard_gt_log GONE "nsg-rule $target, none of run $gt_run's addresses is left in it"; say "already clean: rule $name of $nsgname" ;;
     deleted*) guard_gt_log DELETED "nsg-rule $target" ;;
     updated*) out=${out#updated }; guard_gt_log UPDATED "nsg-rule $target, removed ${out%%|*}, kept ${out#*|}" ;;
   esac

@@ -44,6 +44,7 @@ case $E2E_TO in
       say "deleting cluster $E2E_CLUSTER"
       "$here/cluster.sh" down >&2 || say "WARNING: deleting $E2E_CLUSTER failed, run: E2E_CLUSTER=$E2E_CLUSTER make e2e-down"
       say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes"
+      e2e_raw_tidy "$rc"
       exit "$rc"
     }
     # running cleanup on exit, ctrl-c or termination

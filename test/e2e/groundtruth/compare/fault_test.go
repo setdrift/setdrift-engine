@@ -61,6 +61,63 @@ func TestNoOutsideTextInFaults(t *testing.T) {
 	}
 }
 
+// check a compared value a cloud or kubectl sent, like an image tag, never shows in a result's detail, only its field and a short hash
+// the four fields the second review of #558 found printed verbatim, the AWS idle timeout, the AKS network plugin, the LBC image tag and an IngressClass's controller
+func TestNoOutsideValueInDetail(t *testing.T) {
+	const fake = "FAKE VALUE x=1"
+	q, _ := json.Marshal(fake)
+	fact := func(probe, cloud string, raw map[string]string) Fact {
+		f := Fact{Probe: probe, Cloud: cloud, Raw: map[string]json.RawMessage{}}
+		for k, v := range raw {
+			f.Raw[k] = json.RawMessage(v)
+		}
+		return f
+	}
+	judged := func(probe string, want map[string]string, tgt Fact) string {
+		c := &Case{ID: "x/fake", Probe: probe, Meaning: MeaningExpected, Expect: Expect{Target: want, Evidence: []string{"e"}}, Translate: &Translate{Targets: []string{"gke"}}}
+		r := Expand(c, "abcd1234")[0]
+		// the source is judged only against Expect.Source, empty here, so a target fact of the same probe stands in for it
+		return Judge(c, r, tgt, tgt, "").Detail
+	}
+	class := fact("ingress-class", "aws", map[string]string{
+		"ingress":        `{"spec":{"ingressClassName":"shop"}}`,
+		"ingressclasses": `{"items":[{"metadata":{"name":"shop"},"spec":{"controller":` + string(q) + `}}]}`,
+	})
+	lbc := fact("components", "aws", map[string]string{
+		"deployments": `{"items":[{"spec":{"template":{"spec":{"containers":[{"image":"eks/aws-load-balancer-controller:` + strings.ReplaceAll(fake, " ", "_") + `"}]}}}}]}`,
+	})
+	plugin := fact("cluster-platform", "azure", map[string]string{"cluster": `{"networkProfile":{"networkPlugin":` + string(q) + `}}`})
+	outs := map[string]string{
+		"an IngressClass's controller": judged("ingress-class", map[string]string{"controller": "k8s.io/ingress-nginx"}, class),
+		"the LBC image tag":            judged("components", map[string]string{"lbc_version": "v3.8.0"}, lbc),
+		"the AKS network plugin":       judged("cluster-platform", map[string]string{"variant": "azure/overlay"}, plugin),
+		"the AWS idle timeout":         differ(nil, map[string]string{"idle_timeout": "350"}, map[string]string{"idle_timeout": fake}),
+	}
+	for site, out := range outs {
+		if !strings.Contains(out, "a value hashed ") {
+			t.Errorf("%s gave no hashed value, so the test proves nothing: %s", site, out)
+		}
+		if strings.Contains(out, "FAKE") {
+			t.Errorf("%s printed the fake value: %s", site, out)
+		}
+	}
+	// the suite's own words and the case's expected values still show as they are, so a detail stays useful
+	if got := differ(nil, map[string]string{"exposure": "internal", "idle_timeout": "350"}, map[string]string{"exposure": "public", "idle_timeout": "4000"}); got != "exposure=public where internal was expected, idle_timeout=4000 where 350 was expected" {
+		t.Errorf("the suite's words were hidden: %s", got)
+	}
+}
+
+// check an error about a fact read from a file names that file, which holds what the error leaves out
+func TestFactErrorNamesItsFile(t *testing.T) {
+	f := Fact{Probe: "kind-served", Cloud: "azure", Error: "deadline passed", File: "/run/facts/lb-x.source.json"}
+	if got := whyErr(second(Normalize(f))); !strings.Contains(got, "/run/facts/lb-x.source.json") {
+		t.Errorf("the error doesnt name its fact file: %s", got)
+	}
+}
+
+// second gives back a call's error
+func second[T any](_ T, err error) error { return err }
+
 // why gives back the words Why gives for a call's error, failing the call that gave none
 func why[T any](_ T, err error) string { return whyErr(err) }
 

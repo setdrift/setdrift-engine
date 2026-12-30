@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
 # it checks retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
+# and that no stderr a command writes through retry reaches the terminal, only the 0600 raw file that keeps it, redacted,
+# that no raw or diagnostic file keeps a credential, an AWS access key or a cloud account a CLI said, and that a failed bare call is named on exit
 #
 #   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
 set -euo pipefail
@@ -11,6 +13,8 @@ say() { printf '==> %s\n' "$*" >&2; }
 source "$here/e2e-lib.sh"
 export E2E_RETRY_FIRST_PAUSE=0
 scratch=$(mktemp -d)
+# the raw folder of a run with no e2e_keep goes under TMPDIR, so the tests keep theirs in scratch
+export TMPDIR=$scratch
 # cleanup deletes the scratch folder however the test ends
 cleanup() {
   local rc=$?
@@ -86,6 +90,193 @@ expect "e2e_reads_stdin finds --filename=-" e2e_reads_stdin kubectl apply --file
 # not takes a command and succeeds when it fails
 not() { ! "$@"; }
 expect "e2e_reads_stdin skips a file" not e2e_reads_stdin kubectl apply -f x.yaml
+
+# what a failed command writes to stderr, here a fake secret, never reaches the terminal, retry prints the file that keeps it instead
+# leaky takes an exit code and writes a fake secret to stderr, then exits with it, its first try fails with a transient error when TRANSIENT is set
+leaky() {
+  local try
+  try=$(( $(cat "$scratch/tries" 2>/dev/null || echo 0) + 1 ))
+  echo "$try" >"$scratch/tries"
+  echo "Error from server: token=sd-fake-secret-4f1c in the object" >&2
+  if [[ -n ${TRANSIENT:-} ]] && ((try == 1)); then echo 'TLS handshake timeout' >&2; return 1; fi
+  return "$1"
+}
+e2e_keep=$scratch/keep
+mkdir -p "$e2e_keep"
+leak_out=$scratch/leak.out
+# kept takes nothing and succeeds when the error, its fake secret redacted, is in a raw file of the run, readable by the user alone, and the secret in none
+kept() {
+  local f
+  f=$(grep -l 'Error from server: token=SETDRIFT_REDACTED' "$e2e_keep"/raw/* 2>/dev/null | head -1)
+  [[ -n $f ]] && test "$(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")" = 600 && ! grep -rq sd-fake-secret-4f1c "$e2e_keep/raw"
+}
+# raw_private takes nothing and succeeds when the raw folder is readable by the user alone
+raw_private() { test "$(stat -f %Lp "$e2e_keep/raw" 2>/dev/null || stat -c %a "$e2e_keep/raw")" = 700; }
+rc=0
+retry kube 30 -- leaky 3 >"$leak_out" 2>&1 || rc=$?
+tries >/dev/null
+expect "retry fails with the command's exit code" test "$rc" = 3
+expect "the fake secret of a failed command isnt printed" not grep -q sd-fake-secret "$leak_out"
+expect "the failure names the command, its exit code and the raw file" grep -qE "leaky at e2e-lib-test.sh:[0-9]+ exited 3 on try 1, its output is in $e2e_keep/raw/leaky\." "$leak_out"
+expect "and the raw file keeps the error for debugging, at 0600, its secret redacted" kept
+expect "in a raw folder at 0700" raw_private
+rm -f "$e2e_keep"/raw/*
+rc=0
+TRANSIENT=1 retry kube 30 -- leaky 0 >"$leak_out" 2>&1 || rc=$?
+tries >/dev/null
+expect "a transient error then success passes" test "$rc" = 0
+expect "the fake secret of a retried command isnt printed" not grep -q sd-fake-secret "$leak_out"
+expect "the transient try names the raw file" grep -q "a transient kube error (try 1) from leaky" "$leak_out"
+expect "which keeps the error, its secret redacted" kept
+rm -f "$e2e_keep"/raw/*
+retry kube 30 -- leaky 0 >"$leak_out" 2>&1
+tries >/dev/null
+expect "the warnings of a command that worked arent printed" not grep -q sd-fake-secret "$leak_out"
+expect "and go to stderr.log" grep -q 'Error from server: token=SETDRIFT_REDACTED' "$e2e_keep/raw/stderr.log"
+expect "with the secret redacted" not grep -q sd-fake-secret-4f1c "$e2e_keep/raw/stderr.log"
+rm -f "$e2e_keep"/raw/*
+retry az 30 -- leaky 1 AuthorizationFailed >"$leak_out" 2>&1 || true
+tries >/dev/null
+expect "the command's arguments arent printed either" not grep -q AuthorizationFailed "$leak_out"
+unset e2e_keep
+
+# a run whose whole stderr goes to a file, as under nohup, a CI step or an agent's background run, keeps a CLI's words out of that file too
+# the CLI is a program on PATH, called through retry, through gt_cli and bare, and its fake secret lands in the 0700 raw folder alone
+mkdir -p "$scratch/leakbin" "$scratch/logged"
+printf '#!/usr/bin/env bash\necho "Error from server: password=sd-fake-secret-9b2e" >&2\nexit 1\n' >"$scratch/leakbin/kubectl"
+chmod +x "$scratch/leakbin/kubectl"
+logged=$scratch/logged
+PATH="$scratch/leakbin:$PATH" TMPDIR=$scratch "$BASH" -c '
+  say() { printf "==> %s\n" "$*" >&2; }
+  source "$1/e2e-lib.sh"
+  source "$1/groundtruth/lib/kube.sh"
+  gt_work=$2 e2e_keep=$2
+  retry kube 5 -- kubectl get secret shop || true
+  gt_cli kubectl get secret shop || true
+  kubectl get secret shop || true
+  echo done >&2
+' _ "$here" "$logged" >"$scratch/nohup.log" 2>&1 || true
+expect "a retry under a run logged to a file keeps the fake secret out of the log" not grep -q sd-fake-secret "$scratch/nohup.log"
+expect "and the log names the command, where it ran and its raw file" grep -qE "kubectl at shell:[0-9]+ exited 1 on try 1, its output is in $logged/raw/kubectl\." "$scratch/nohup.log"
+expect "a gt_cli call keeps it out of the log too, the log names cli.log" grep -q "kubectl exited 1, its output is in $logged/raw/cli.log" "$scratch/nohup.log"
+expect "a bare kubectl call keeps it out of the log too" grep -q '^done$' "$scratch/nohup.log"
+expect "retry's raw file keeps the error" grep -q 'Error from server: password=SETDRIFT_REDACTED' "$logged"/raw/kubectl.*
+expect "cli.log keeps gt_cli's" grep -q 'Error from server: password=SETDRIFT_REDACTED' "$logged/raw/cli.log"
+expect "stderr.log keeps the bare call's, under a line naming it" grep -qE -A1 '^--- kubectl at shell:[0-9]+$' "$logged/raw/stderr.log"
+expect "with the error" grep -q 'Error from server: password=SETDRIFT_REDACTED' "$logged/raw/stderr.log"
+expect "and no raw file keeps the secret" not grep -rq sd-fake-secret-9b2e "$logged"
+# a caller that points stderr at a file of its own gets the CLI's words there, as it asked
+PATH="$scratch/leakbin:$PATH" TMPDIR=$scratch "$BASH" -c 'source "$1/e2e-lib.sh"; e2e_keep=$2; kubectl get secret shop 2>"$2/own.err" || true' _ "$here" "$logged" 2>/dev/null
+expect "a bare call whose caller sent stderr to its own file writes there" grep -q 'Error from server: password=SETDRIFT_REDACTED' "$logged/own.err"
+expect "redacted" not grep -q sd-fake-secret-9b2e "$logged/own.err"
+# E2E_RETRY_STDERR gives a caller that reads the error the last try's words, on the stderr it sent to a variable
+retry_words() {
+  PATH="$scratch/leakbin:$PATH" TMPDIR=$scratch "$BASH" -c 'say() { :; }; source "$1/e2e-lib.sh"; e2e_keep=$2; out=$(E2E_RETRY_STDERR=1 retry kube 5 -- kubectl get secret shop 2>&1); [[ $out == *"Error from server: password=SETDRIFT_REDACTED"* && $out != *sd-fake-secret* ]]' _ "$here" "$logged"
+}
+expect "E2E_RETRY_STDERR=1 gives the caller the last try's stderr, redacted" retry_words
+
+# no file of a run keeps a credential, an AWS access key or a cloud account a CLI said, however the call was made, and the error stays readable
+# the fake aws says them on stderr, and a step writes them from stdout into a raw and a diagnostic file, which the run's end redacts
+# the key is built in two parts, so secret scanners dont flag this file
+fake_key="AKIA""QZ7XW2LM4N5P6R8T"
+mkdir -p "$scratch/keybin" "$scratch/keyrun" "$scratch/keyscript"
+cat >"$scratch/keybin/aws" <<SH
+#!/usr/bin/env bash
+echo "An error occurred (AccessDenied) when calling the ListClusters operation: client_secret=sd-fake-secret-7d3a" >&2
+echo "access key $fake_key of arn:aws:iam::123456789012:role/shop" >&2
+echo '{"clusters": []}'
+exit 254
+SH
+chmod +x "$scratch/keybin/aws"
+cat >"$scratch/keyscript/keys.sh" <<'SCRIPT'
+set -euo pipefail
+source "$1/e2e-lib.sh"
+source "$1/groundtruth/lib/kube.sh"
+e2e_keep_dir keys
+gt_work=$e2e_keep
+cleanup() { local rc=$?; rc=$(e2e_rc "$rc"); e2e_raw_tidy "$rc"; exit "$rc"; }
+trap cleanup EXIT
+aws eks list-clusters >/dev/null 2>>"$(e2e_raw_log)" || true
+out=$(aws eks list-clusters 2>&1) || true
+printf '%s\n' "$out" >"$(e2e_raw captured)"
+retry aws 5 -- aws eks list-clusters >/dev/null || true
+gt_cli aws eks list-clusters >/dev/null || true
+e2e_quiet listing aws eks list-clusters || true
+aws eks list-clusters >/dev/null 2>/dev/null || true
+aws eks list-clusters >/dev/null || true
+mkdir -p "$e2e_keep/diag/keys"
+printf 'password: sd-fake-secret-7d3a\nkey %s\n' "$2" >"$e2e_keep/diag/keys/stdout.txt"
+printf 'token=sd-fake-secret-7d3a %s\n' "$2" >"$(e2e_raw stdout)"
+aws eks list-clusters >/dev/null
+echo "not reached"
+SCRIPT
+rc=0
+PATH="$scratch/keybin:$PATH" E2E_KEEP_DIR=$scratch/keyrun/keep TMPDIR=$scratch/keyrun "$BASH" "$scratch/keyscript/keys.sh" "$here" "$fake_key" >"$scratch/keyrun.log" 2>&1 || rc=$?
+expect "a bare call that fails stops the run with its exit code" test "$rc" = 254
+expect "the run's log keeps no credential, key or account" not grep -qE "sd-fake-secret|$fake_key|123456789012" "$scratch/keyrun.log"
+expect "no file of the run keeps them either" not grep -rqE "sd-fake-secret|$fake_key|123456789012" "$scratch/keyrun"
+expect "the error stays readable in the raw files" grep -rq 'An error occurred (AccessDenied) when calling the ListClusters operation: client_secret=SETDRIFT_REDACTED' "$scratch/keyrun/keep"
+expect "the key and the account are taken out" grep -rq 'arn:aws:iam::<account>:role/shop' "$scratch/keyrun/keep"
+expect "a file written from stdout is redacted at the run's end" grep -q 'password: SETDRIFT_REDACTED' "$scratch/keyrun/keep"/keys-*/diag/keys/stdout.txt
+expect "the call dropped to /dev/null isnt logged" test "$(grep -c '^--- aws at' "$scratch/keyrun/keep"/keys-*/raw/stderr.log)" = 2
+last=$(grep -n '^aws eks list-clusters >/dev/null$' "$scratch/keyscript/keys.sh" | cut -d: -f1)
+first=$(grep -n '^aws eks list-clusters >/dev/null 2>>' "$scratch/keyscript/keys.sh" | cut -d: -f1)
+expect "the failed bare call is named on exit, by name and line" grep -qE "the last CLI call that failed: aws at keys.sh:$last, exit 254, what it said is in $scratch/keyrun/keep/keys-[^/]+/raw/stderr.log under --- aws at keys.sh:$last\$" "$scratch/keyrun.log"
+expect "with the bare calls that failed before it" grep -q "the calls that failed before it, the latest last: aws at keys.sh:[0-9]*, exit 254" "$scratch/keyrun.log"
+expect "but not a call whose caller kept its stderr" not grep -q "keys.sh:$first," "$scratch/keyrun.log"
+expect "and without its arguments" not grep -q list-clusters "$scratch/keyrun.log"
+expect "the run stops there" not grep -q 'not reached' "$scratch/keyrun.log"
+expect "every raw file is readable by the user alone" test -z "$(find "$scratch/keyrun/keep" -type f ! -perm 600 ! -name '*.sh')"
+# without a redactor a CLI's words are dropped, never kept as they are
+nored=$(E2E_REDACTOR=/nonexistent PATH="$scratch/keybin:/usr/bin:/bin" TMPDIR=$scratch/keyrun "$BASH" -c 'source "$1/e2e-lib.sh"; e2e_keep=$2; aws eks list-clusters >/dev/null || true; cat "$2/raw/stderr.log"' _ "$here" "$scratch/keyrun/nored" 2>&1)
+expect "with no redactor a CLI's words are dropped and the run says so" grep -q 'the redactor couldnt be built' <<<"$nored"
+expect "never kept" not grep -qE "sd-fake-secret|$fake_key|AccessDenied" <<<"$nored"
+
+# no script calls a CLI past its wrapper, with command, env, exec, xargs or timeout before it or by its path, only e2e-lib.sh's wrappers do
+# bypasses takes folders and prints each such line in their scripts
+bypasses() {
+  grep -rnE '(^|[;&|({]|\$\(|\s)(command|env|exec|xargs|nohup|timeout|gtimeout|builtin|sudo)\s+(-[^ ]+\s+|[A-Za-z_][A-Za-z0-9_]*=[^ ]*\s+)*(kubectl|helm|az|aws|gcloud|gsutil|eksctl|kind)(\s|$|;)|(^|[;&|({]|\$\(|&&\s|\|\|\s)\s*"?[^ #"]*/(kubectl|helm|az|aws|gcloud|gsutil|eksctl|kind)"?(\s|$)' "$@" --include='*.sh' |
+    grep -v "^$here/e2e-lib.sh:" | grep -vE '^[^:]+:[0-9]+:\s*#' || true
+}
+mkdir -p "$scratch/bypass"
+# the planted calls are printed from parts, so the check doesnt find this line
+printf 'split_upgrade() {\n  %s aws --region us-east-2 eks wait cluster-active\n  %s/kubectl get pods\n  %s KUBECONFIG=x kubectl get pods\n}\n' command /usr/local/bin env >"$scratch/bypass/steps.sh"
+expect "the bypass check finds command, a path and env" test "$(bypasses "$scratch/bypass" | wc -l | tr -d ' ')" = 3
+expect "no e2e or article script calls a CLI past its wrapper" test -z "$(bypasses "$here" "$here/../article2")"
+
+# e2e_raw_tidy removes the raw folders of a run that passed, keeps those of a failed one at 0700 and says where, and prunes old ones
+# tidy_run takes a status and runs a script that writes a raw file before any e2e_keep, then tidies with that status, printing its TMPDIR folder
+tidy_run() {
+  mkdir -p "$scratch/tidy"
+  TMPDIR=$scratch/tidy "$BASH" -c 'say() { printf "%s\n" "$*" >&2; }; source "$1/e2e-lib.sh"; f=$(e2e_raw probe) && echo x >"$f"; dirname "$(dirname "$f")"; e2e_raw_tidy "$2"' _ "$here" "$1" 2>"$scratch/tidy.err"
+}
+d=$(tidy_run 0)
+expect "a run that passed removes its raw folder in TMPDIR" test -n "$d" -a ! -e "$d"
+d=$(tidy_run 1)
+expect "a failed run keeps it" test -d "$d/raw"
+expect "readable by the user alone" test "$(stat -f %Lp "$d" 2>/dev/null || stat -c %a "$d")" = 700
+expect "and says where it is" grep -q "kept in $d," "$scratch/tidy.err"
+# keep_run takes a status and whether the run made its folder, writes a raw file in it and tidies, printing the folder
+keep_run() {
+  E2E_KEEP_DIR=$scratch/keeproot TMPDIR=$scratch/tidy "$BASH" -c 'say() { :; }; source "$1/e2e-lib.sh"
+    if [[ $3 == own ]]; then e2e_keep_dir shop; else e2e_keep=$4; mkdir -p "$e2e_keep"; fi
+    f=$(e2e_raw probe) && echo x >"$f"; echo "$e2e_keep"; e2e_raw_tidy "$2"' _ "$here" "$1" "$2" "$scratch/keeproot/parent"
+}
+d=$(keep_run 0 own)
+expect "a run that passed removes the raw folder of its own keep folder" test -d "$d" -a ! -e "$d/raw"
+d=$(keep_run 1 own)
+expect "a failed run keeps it" test -d "$d/raw"
+d=$(keep_run 0 child)
+expect "a step that writes into a folder another run made leaves its raw folder to that run" test -d "$d/raw"
+mkdir -p "$scratch/keeproot/old-run/raw"
+touch -t 202001010000 "$scratch/keeproot/old-run/raw"
+keep_run 0 own >/dev/null
+expect "a raw folder older than E2E_RAW_DAYS goes" test ! -e "$scratch/keeproot/old-run/raw"
+expect "a newer one stays" test -d "$scratch/keeproot/parent/raw"
+
+# e2e_redact_ids takes the account out of an Azure id and an ARN, and keeps the name at the end
+expect "an Azure id loses its subscription" test "$(e2e_redact_ids <<<'/subscriptions/0000-1111/resourceGroups/shop/providers/Microsoft.Network/publicIPAddresses/shop-ip')" = '/subscriptions/<subscription>/resourceGroups/shop/providers/Microsoft.Network/publicIPAddresses/shop-ip'
+expect "an ARN loses its account" test "$(e2e_redact_ids <<<'arn:aws:ec2:us-east-2:123456789012:volume/vol-0abc')" = 'arn:aws:ec2:us-east-2:<account>:volume/vol-0abc'
 
 # a pinned input whose download meets a GitHub 503 is fetched again until it lands, and a 404 fails at once with nothing left behind
 # curl here is a stand-in that fails its first $FAILS tries with $ERR, then writes the file named after -o

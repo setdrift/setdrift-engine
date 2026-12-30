@@ -14,6 +14,7 @@ cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   rm -rf "$tmp"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT

@@ -33,27 +33,31 @@ restore_blocks() {
 
 # restore_apply runs the playbook's apply, tried up to five times 20 seconds apart, as a webhook not serving yet refuses some objects and the apply is idempotent
 restore_apply() {
-  local try
+  local try log
   for try in 1 2 3 4 5; do
-    kubectl --context "$DST" apply --server-side -k . >"$work/restore-apply.log" 2>&1 && return 0
-    say "apply try $try failed, again in 20s: $(grep -v '^[a-z].* serverside-applied$' "$work/restore-apply.log" | head -1 | cut -c1-160)"
+    # kubectl's output names the cluster's objects, so it goes to a raw file the terminal only names
+    log=$(e2e_raw restore-apply) || return 1
+    kubectl --context "$DST" apply --server-side -k . >"$log" 2>&1 && return 0
+    say "apply try $try failed, again in 20s, kubectl's output is in $log"
     sleep 20
   done
-  cat "$work/restore-apply.log" >&2
+  say "the apply failed five times, kubectl's output is in $log"
   return 1
 }
 
 # restore_follow takes the export's cluster folder and runs each block of its RESTORE.md the steps dont skip, one line at a time, in that folder
-# a line that fails is printed and counted, so one bad command doesnt hide the rest of the playbook
+# a line that fails is counted, and kept with its output in a raw file the terminal names, so one bad command doesnt hide the rest of the playbook
+# a line comes from RESTORE.md, which names the cluster's objects, so the terminal shows only its command and block numbers
 restore_follow() {
-  local root=$1 block line why rc
+  local root=$1 block line why rc n=0 log what
   helm create "$work/chart" >/dev/null
   sed -i.bak 's#repository: nginx#repository: public.ecr.aws/nginx/nginx#; s#tag: ""#tag: "1.27"#' "$work/chart/values.yaml"
   restore_failed=0
   while IFS= read -r -d '' block; do
+    n=$((n + 1))
     # checking if the block is skipped, if so its first line says why
     if why=$(restore_skip "$block") && [[ -n $why ]]; then
-      say "skipped ($why): $(head -1 <<<"$block" | cut -c1-100)"
+      say "skipped block $n ($why)"
       continue
     fi
     # checking if its the apply, if so its retried as a whole
@@ -68,13 +72,15 @@ restore_follow() {
       [[ -z $line || $line == \#* ]] && continue
       # the fixture's local chart has no repository, so its generated again as populate.sh made it
       line=${line//<repo>\/chart/$work/chart}
-      printf '$ %s\n' "$(cut -c1-160 <<<"$line")" >&2
+      what=$(e2e_cmd_name "$line")
+      log=$(e2e_raw "restore-${what%%=*}") || { restore_failed=$((restore_failed + 1)); continue; }
+      printf '$ %s\n' "$line" >"$log"
+      say "block $n: $what, in $log"
       rc=0
       # TMPDIR is the work folder, so the Helm values the playbook reads from the source are removed with it
-      (cd "$root" && TMPDIR=$work && eval "$line") </dev/null >/dev/null 2>"$work/restore-line.err" || rc=$?
+      (cd "$root" && TMPDIR=$work && eval "$line") </dev/null >/dev/null 2>>"$log" || rc=$?
       if ((rc != 0)); then
-        cat "$work/restore-line.err" >&2
-        say "FAILED ($rc): $(cut -c1-160 <<<"$line")"
+        say "FAILED: block $n's $what exited $rc, the line and its output are in $log"
         restore_failed=$((restore_failed + 1))
       fi
     done <<<"$block"
@@ -103,17 +109,21 @@ restore_settled() {
   [[ -z $out ]]
 }
 
-# restore_dump prints the target's Pods, a describe of each Pod not Running and Ready with its events, and the recent events, into the job's log
-# a describe shows which Secret an env var reads, never its value
+# restore_dump writes the target's Pods, a describe of each Pod not Running and Ready with its events, and the recent events, into a raw file it names
+# a describe shows which Secret an env var reads, never its value, but it names the cluster's objects, so the job's log only names the file
 restore_dump() {
-  local k="kubectl --context $DST --request-timeout=20s"
-  say "the target's Pods"
-  $k get pods -A -o wide >&2 || true
-  say "the target's Pods not Ready"
-  $k get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
-    while read -r ns pod; do $k -n "$ns" describe pod "$pod"; done >&2 || true
-  say "the target's last 40 events"
-  $k get events -A --sort-by=.lastTimestamp 2>&1 | tail -40 >&2 || true
+  local k="kubectl --context $DST --request-timeout=20s" dump
+  dump=$(e2e_raw restore-dump) || return 0
+  {
+    echo "--- the target's Pods"
+    $k get pods -A -o wide || true
+    echo "--- the target's Pods not Ready"
+    $k get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
+      while read -r ns pod; do $k -n "$ns" describe pod "$pod"; done || true
+    echo "--- the target's last 40 events"
+    $k get events -A --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+  } >"$dump" 2>&1
+  say "the target's Pods, the describe of those not Ready and its last 40 events are in $dump"
 }
 
 # restore_same_secret takes a namespace and a Secret and succeeds when the target's holds the source's values, compared by hash, never printed
@@ -136,7 +146,7 @@ kind_restore() {
 
   say "waiting for the restored workloads"
   e2e_wait_until 300 "every restored Deployment and StatefulSet ready" restore_settled || {
-    say "not ready: $(restore_pending 2>/dev/null | tr '\n' ' ')"
+    say "not ready: $(restore_pending 2>/dev/null | e2e_raw_list "workloads not ready")"
     restore_dump
   }
   check "every restored Deployment and StatefulSet is ready" restore_settled
@@ -149,8 +159,8 @@ kind_restore() {
   local verify=$e2e_keep/verify-restore
   check "verify passes on the restored cluster" "$setdrift" verify --context "$DST" -o "$verify" "$exp"
   check "verify knows the cluster isnt the export's" grep -q '^| Same cluster as the export | no |$' "$(first_of "$verify/*.md")"
-  # printing the report's summary, its count of objects that would not change is the result of the run
-  sed -n '/^| Result/,/^$/p' "$(first_of "$verify/*.md")" >&2
+  # the report's summary, its count of objects that would not change, is the result of the run, its rows name the cluster's objects
+  say "verify's report is in $(first_of "$verify/*.md")"
 }
 
 # Copyright The SetDrift Authors

@@ -40,6 +40,7 @@ cleanup() {
   rc=$(e2e_rc "$rc")
   [[ -n ${KEEP:-} ]] || kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -60,7 +61,10 @@ k() { kubectl --context "$context" "$@"; }
 # hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
 source "$here/inject-helm3.sh"
 
-mkdir -p "$out"
+# readable by the user alone, since its logs name the cluster's objects
+(umask 077 && mkdir -p "$out") && chmod 700 "$out"
+# every file the run writes is readable by the user alone too, its output names the cluster's objects
+umask 077
 say "building setdrift"
 make -C "$root" -s build
 setdrift=$root/bin/setdrift
@@ -284,7 +288,7 @@ jq -r '.items[] | [.metadata.name, "labels=\(.metadata.labels | keys | join(",")
   "containers=\([.spec.initContainers[]?.name, .spec.containers[].name] | join(","))",
   "env=\([.spec.containers[] | select(.name == "app") | .env[]?.name] | join(","))",
   "volumes=\([.spec.volumes[]?.name] | join(","))"] | join("\t")' "$out/pods.json" >"$out/live.txt"
-sed 's/^/  /' "$out/managers.txt"
+echo "   in $out/managers.txt"
 
 # checking the webhooks injected, so the export check below means something
 inj() { jq -r --arg p "$1" ".items[] | select(.metadata.name==\$p) | $2" "$out/pods.json"; }
@@ -304,7 +308,7 @@ done
 say "exporting"
 "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
-  cat "$out/export.log" >&2
+  echo "the export failed, its log is in $out/export.log" >&2
   exit 1
 }
 

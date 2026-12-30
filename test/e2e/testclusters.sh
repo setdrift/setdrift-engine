@@ -49,6 +49,14 @@ source "$here/fixture-lib.sh"
 source "$here/fixture-cloud.sh"
 # shellcheck source=azure-guard.sh
 source "$here/azure-guard.sh"
+# tidy_on_exit tidies the raw folders this run made as it exits, with its status, see e2e_raw_tidy in e2e-lib.sh, empty_fixture's own trap tidies them too
+tidy_on_exit() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_raw_tidy "$rc"
+  exit "$rc"
+}
+trap tidy_on_exit EXIT
 
 export AZURE_CONFIG_DIR=${AZURE_CONFIG_DIR:-$HOME/.azure-mfs}
 sub=setdrift-mfs-sub
@@ -195,7 +203,7 @@ read_state() {
 # on azure its power state and provisioning state, on aws and gcp its state and how many nodes its node group or pool has
 show() {
   local out err a b
-  err=$(mktemp)
+  err=$(e2e_raw read-state) || return 1
   if out=$(read_state "$1" 2>"$err"); then
     rm -f "$err"
     # on azure the fields as az gives them, so a missing power state leaves only the provisioning state, as before
@@ -214,8 +222,8 @@ show() {
     echo "missing missing"
     return 0
   fi
-  cat "$err" >&2
-  rm -f "$err"
+  # what the cloud's CLI said stays in its raw file, which the terminal only names
+  say "couldn't read the state of $1, the $cloud CLI's output is in $err"
   return 1
 }
 
@@ -311,10 +319,15 @@ up_since() {
 
 # auto_cap prints the vCPU cap of the auto NodePool, nothing when it doesnt exist, and ? when the cluster cant be read
 auto_cap() {
-  local out
-  if out=$(kc get nodepool "$pool" -o jsonpath='{.spec.limits.cpu}' 2>&1); then
+  local out err rc=0
+  # what kubectl says goes to a raw file, kept only when the read failed for another reason than NotFound
+  err=$(e2e_raw nodepool) || { echo "?"; return 0; }
+  out=$(E2E_RETRY_STDERR=1 kc get nodepool "$pool" -o jsonpath='{.spec.limits.cpu}' 2>"$err") || rc=$?
+  if ((rc == 0)); then
+    rm -f "$err"
     echo "$out"
-  elif grep -q NotFound <<<"$out"; then
+  elif grep -q NotFound "$err"; then
+    rm -f "$err"
     echo ""
   else
     echo "?"
@@ -558,17 +571,16 @@ empty() {
     retry kube 120 -- kc delete -n default "$s" --wait=false >/dev/null
   done
   e2e_wait_until 900 "the test namespaces of $name gone" ns_gone ||
-    say "still here: $(kc get namespaces --no-headers | awk '{print $1}' | while read -r n; do kept "$n" || printf '%s ' "$n"; done)"
+    say "still here: $(kc get namespaces --no-headers | awk '{print $1}' | while read -r n; do kept "$n" || printf '%s\n' "$n"; done | e2e_raw_list "test namespaces")"
   # a Retain volume outlives its claim and keeps its disk billing, so any volume left fails the check
   if ! e2e_wait_until 600 "no load balancer, claim or volume left in $name" no_leftovers; then
     left=$(leftovers)
-    say "LEFT in $name, still billing:"
-    printf '%s\n' "$left" | sed 's/^/    /' >&2
+    say "LEFT in $name, still billing: $(e2e_raw_list "load balancers, claims and volumes left" <<<"$left")"
     exit 1
   fi
   disks=$(loose_disks "$name")
   if [[ -n ${disks//[[:space:]]/} ]]; then
-    say "LEFT by $name, unattached disks still billing: $(echo "$disks" | tr '\n\t' '  ')"
+    say "LEFT by $name, unattached disks still billing: $(e2e_raw_list "unattached disks" <<<"$disks")"
     exit 1
   fi
   say "$name is empty: no test namespace, load balancer, claim, volume or loose disk left"
@@ -579,6 +591,7 @@ empty_fixture_done() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   e2e_unlock
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 
@@ -641,14 +654,12 @@ empty_fixture() {
   e2e_wait_until 300 "the cloud resources of run $E2E_FIXTURE_RUN gone" fx_cloud_clean "$rec" || fx_cloud_sweep "$rec" || true
   if ! e2e_wait_until 600 "nothing of run $E2E_FIXTURE_RUN left in $name" fx_cluster_clean "$rec"; then
     left=$(fx_cluster_left "$rec" 2>&1 || true)
-    say "LEFT in $name by run $E2E_FIXTURE_RUN:"
-    printf '%s\n' "$left" | sed 's/^/    /' >&2
+    say "LEFT in $name by run $E2E_FIXTURE_RUN: $(e2e_raw_list "objects left" <<<"$left")"
     exit 1
   fi
   if ! e2e_wait_until 600 "no cloud resource of run $E2E_FIXTURE_RUN left" fx_cloud_clean "$rec"; then
     left=$(fx_cloud_left "$rec" 2>&1 || true)
-    say "LEFT in $cloud by run $E2E_FIXTURE_RUN, still billing:"
-    printf '%s\n' "$left" | sed 's/^/    /' >&2
+    say "LEFT in $cloud by run $E2E_FIXTURE_RUN, still billing: $(e2e_raw_list "cloud resources left" <<<"$left")"
     exit 1
   fi
   # on Azure the fixture's node resource group must match what the run found at its start, nothing gone, changed or left over

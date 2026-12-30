@@ -41,7 +41,7 @@ preflight() {
     --flatten channels --filter channels.channel=REGULAR --format 'value(channels.validVersions)')
   # checking if the run is real and the minor isnt offered, if so it stops before creating anything
   if [[ $apply == 1 && $offered != *"$A2_MINOR".* ]]; then
-    say "GKE's regular channel doesn't offer $A2_MINOR in $region: $offered"
+    say "GKE's regular channel doesn't offer $A2_MINOR in $region, it offers $(printf '%s\n' "$offered" | tr ';' '\n' | e2e_raw_list "GKE versions")"
     exit 1
   fi
 }

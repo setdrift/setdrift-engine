@@ -14,6 +14,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 # shellcheck source=../../e2e-lib.sh
 source "$here/../../e2e-lib.sh"
+# kube.sh for gt_cli and gt_raw, which the clouds' wrappers below keep what a CLI said with
+# shellcheck source=../lib/kube.sh
+source "$here/../lib/kube.sh"
 # shellcheck source=../lib/probe-aws.sh
 source "$here/../lib/probe-aws.sh"
 # shellcheck source=../lib/probe-azure.sh
@@ -32,7 +35,18 @@ case $cloud in all | aws | azure | gcp) ;; *) say "the cloud is all, aws, azure 
 [[ ${GT_OWNER_OK:-} == 1 ]] || { say "REFUSED: the catalog checks call the clouds, set GT_OWNER_OK=1 once the owner has said yes"; exit 1; }
 
 work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-catalog-$(date -u +%Y%m%dT%H%M%SZ)}
-mkdir -p "$work"
+(umask 077 && mkdir -p "$work") && chmod 700 "$work"
+# what a CLI says goes to raw/ of the run's folder, gt_raw's and e2e-lib.sh's alike
+# shellcheck disable=SC2034 # read by kube.sh and e2e-lib.sh
+gt_work=$work e2e_keep=$work e2e_keep_owner=$$
+# tidy_on_exit tidies the raw folders this run made as it exits, with its status, see e2e_raw_tidy in e2e-lib.sh
+tidy_on_exit() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_raw_tidy "$rc"
+  exit "$rc"
+}
+trap tidy_on_exit EXIT
 gt=$work/gt
 (cd "$root" && go build -o "$gt" ./test/e2e/groundtruth/compare/cmd/gt)
 
@@ -90,7 +104,11 @@ say "reading the CLIs' help for the flags setdrift's READMEs name"
 while read -r command; do
   [[ -n $command ]] || continue
   # shellcheck disable=SC2086 # the command is its words
-  help=$($command --help 2>&1) || { say "FAILED: couldnt read $command --help: $(tail -1 <<<"$help")"; exit 1; }
+  help=$($command --help 2>&1) || {
+    keep=$(gt_raw help) && printf '%s\n' "$help" >"$keep"
+    say "FAILED: couldnt read $command --help, its output is in ${keep:-no file}"
+    exit 1
+  }
   answers=$(jq -c --arg c "$command" --arg h "$help" '.help[$c] = $h' <<<"$answers")
 done < <(jq -r '.flags[].command' "$claims" | sort -u)
 
@@ -99,6 +117,7 @@ rc=0
 "$gt" catalog --claims "$claims" --answers "$work/answers.json" >"$work/catalog.tsv" || rc=$?
 awk -F'\t' 'NR > 1 { n[$3]++ } END { for (s in n) printf "%s %d\n", s, n[s] }' "$work/catalog.tsv"
 say "results in $work/catalog.tsv"
+e2e_done=1
 exit "$rc"
 
 # Copyright The SetDrift Authors

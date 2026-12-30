@@ -86,6 +86,9 @@ else
   gt_work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$gt_run}
 fi
 mkdir -p "$gt_work"
+# e2e-lib.sh keeps what a CLI said in raw/ of e2e_keep, so its raw files sit in the run folder's raw/ beside gt_raw's
+# shellcheck disable=SC2034 # read by e2e-lib.sh
+e2e_keep=$gt_work
 cases=$here/cases
 gt=$gt_work/gt
 setdrift=$root/bin/setdrift
@@ -266,7 +269,9 @@ cleanup() {
   for c in ${gt_locks[@]+"${gt_locks[@]}"}; do
     [[ $(cat "$c/pid" 2>/dev/null || true) == "$$" ]] && rm -rf "$c"
   done
-  rm -rf "$gt_work/tmp"
+  # the run folder isnt this process's to tidy, its raw/ stays for the facts that name it, so what a step wrote there is redacted here
+  e2e_redact_dir "$gt_work/raw"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 
@@ -336,10 +341,11 @@ gt_translate() {
     break
   done
   if ((!ok)); then
-    [[ -f $tdir/translate-decisions.yaml ]] || { echo "translate failed, $(tail -1 "$out/translate.log")"; return 1; }
+    # what translate said names the case's objects and values, so the fact names its log, never quotes it
+    [[ -f $tdir/translate-decisions.yaml ]] || { echo "translate failed, its output is in $out/translate.log"; return 1; }
     left=$("$gt" pending --file "$tdir/translate-decisions.yaml" | tr '\n' ' ')
     [[ -z $left ]] || { echo "translate asked ${left% }, which the case doesnt answer"; return 1; }
-    echo "translate failed with the decisions made, $(tail -1 "$out/translate.log")"
+    echo "translate failed with the decisions made, its output is in $out/translate.log"
     return 1
   fi
   while IFS=$'\t' read -r f o; do

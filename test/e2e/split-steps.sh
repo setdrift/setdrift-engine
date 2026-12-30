@@ -150,9 +150,10 @@ split_upgrade() {
       ;;
     gke) gcloud container clusters upgrade "$name" --project "$project" --zone "$zone" --master --cluster-version "$to" --quiet >/dev/null ;;
     eks)
-      command aws --region "${E2E_REGION:-us-east-2}" eks update-cluster-version --name "$E2E_CLUSTER" --kubernetes-version "$to" >/dev/null
+      # e2e_cli, not the aws of the script that sourced this file, which may give a --region of its own, see e2e-lib.sh
+      e2e_cli aws --region "${E2E_REGION:-us-east-2}" eks update-cluster-version --name "$E2E_CLUSTER" --kubernetes-version "$to" >/dev/null
       sleep 60
-      command aws --region "${E2E_REGION:-us-east-2}" eks wait cluster-active --name "$E2E_CLUSTER"
+      e2e_cli aws --region "${E2E_REGION:-us-east-2}" eks wait cluster-active --name "$E2E_CLUSTER"
       ;;
   esac
 }
@@ -284,7 +285,8 @@ YAML
   # shellcheck disable=SC2046 # one address per word
   probes=$(split_crafted probe "$api_svc:443" $(sed "s/\$/:$api_port/" <<<"$api_eps") "$split_gate_ip:8080" "$split_gate_ip:8081" "$dns_ip:53" \
     "$split_ingest_ip:8443" "$split_ingest_svc:8443" "$public:443")
-  say "split: $(tr '\n' ' ' <<<"$probes")"
+  # the probes name the cluster's addresses, so they go to a raw file the terminal only names
+  say "split: the collector's probes: $(e2e_raw_list "probes" <<<"$probes")"
   check "split: the API server's Service address connects" grep -q "PROBE $api_svc:443 connects" <<<"$probes"
   check "split: each API server endpoint connects" split_all_connect "$probes" "$api_port" $api_eps
   check "split: the gatekeeper's submit port connects" grep -q "PROBE $split_gate_ip:8080 connects" <<<"$probes"

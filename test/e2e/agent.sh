@@ -32,7 +32,7 @@ agent_images() {
   [[ -n $agent_ingest && -f $agent_ingest/Dockerfile && -f $agent_ingest/deploy/chart/Chart.yaml ]] ||
     { say "set E2E_AGENT_INGEST to the stand-in ingest's directory, with its Dockerfile and deploy/chart"; return 1; }
   [[ -d $e2e_root/cmd/agent && -f $e2e_root/deploy/agent/Dockerfile ]] || { say "this checkout has no agent to test"; return 1; }
-  command -v helm >/dev/null || { say "install helm"; return 1; }
+  type -P helm >/dev/null || { say "install helm"; return 1; }
   # checking if gcloud's docker helper is missing from PATH, if so the bin folder of the SDK is added
   if ! command -v docker-credential-gcloud >/dev/null; then
     PATH=$(gcloud info --format='value(installation.sdk_root)')/bin:$PATH
@@ -113,14 +113,24 @@ agent_admin_up() {
   curl -fs "$agent_admin/healthz"
 }
 
-# agent_explain prints the stand-in's pods, its last log lines and the port-forward's errors, when the admin API doesn't answer
+# agent_explain keeps the stand-in's pods and its last log lines in a raw file, when the admin API doesn't answer, and names it
+# and the port-forward's log, since what kubectl says can hold the cluster's values, which no terminal shows
 agent_explain() {
+  local f
+  f=$(e2e_raw agent-explain) || return 0
   {
     kubectl --context "$context" -n "$agent_fns" get pods -o wide || true
     kubectl --context "$context" -n "$agent_fns" logs deploy/setdrift-facade --tail 20 || true
-    echo "port-forward, last lines of $work/agent/port-forward.log:"
-    tail -n 10 "$work/agent/port-forward.log" 2>/dev/null || true
-  } 2>&1 | sed 's/^/    /' >&2
+  } >"$f" 2>&1
+  say "agent: the stand-in's pods and logs are in $f, the port-forward's in $work/agent/port-forward.log"
+}
+
+# agent_logs keeps the agent's last 30 log lines in a raw file and names it
+agent_logs() {
+  local f
+  f=$(e2e_raw agent-logs) || return 0
+  kubectl --context "$context" -n "$agent_ans" logs deploy/setdrift-agent --tail 30 >"$f" 2>&1 || true
+  say "agent: its last log lines are in $f"
 }
 
 # agent_down uninstalls the agent and the stand-in and deletes their namespaces, the agent's key Secret with them
@@ -138,7 +148,7 @@ agent_down() {
 # agent_run takes the settings of the run, installs the stand-in and the agent, checks them and uninstalls both
 # gke.sh calls it as agent_run || true, so a broken step is counted as a failed check and the rest of the run goes on
 agent_run() {
-  local values=$work/agent/values.yaml port fp
+  local values=$work/agent/values.yaml port fp tamper
   mkdir -p "$work/agent"
   say "agent: installing the stand-in ingest"
   helm --kube-context "$context" install setdrift-facade "$agent_ingest/deploy/chart" -n "$agent_fns" --create-namespace \
@@ -179,7 +189,7 @@ agent_run() {
   } >"$values"
   say "agent: installing the agent chart from this checkout"
   helm --kube-context "$context" install setdrift-agent "$e2e_root/charts/setdrift-agent" -n "$agent_ans" -f "$values" --set destination.type=ingest --wait --timeout 4m >/dev/null ||
-    { check "agent: the agent runs" false; kubectl --context "$context" -n "$agent_ans" logs deploy/setdrift-agent --tail 30 >&2 || true; agent_down; return 1; }
+    { check "agent: the agent runs" false; agent_logs; agent_down; return 1; }
 
   # the cluster's fingerprint, the UID of kube-system, as the agent reports it when it enrolls
   fp=$(kubectl --context "$context" get namespace kube-system -o jsonpath='{.metadata.uid}')
@@ -189,7 +199,7 @@ agent_run() {
   agent_wait 240 agent_enrolled
   check "agent: enrolled with the one-time token" agent_enrolled
   if ! agent_enrolled >/dev/null 2>&1; then
-    kubectl --context "$context" -n "$agent_ans" logs deploy/setdrift-agent --tail 30 >&2 || true
+    agent_logs
     agent_down
     return 0
   fi
@@ -241,7 +251,7 @@ spec:
           secret: {secretName: setdrift-facade-tamper-token}
 EOF
   check "agent: a tampered body and a wrong signature are refused" agent_tamper_done
-  kubectl --context "$context" -n "$agent_fns" logs job/setdrift-facade-tamper 2>/dev/null | sed 's/^/    /' >&2 || true
+  tamper=$(e2e_raw agent-tamper) && { kubectl --context "$context" -n "$agent_fns" logs job/setdrift-facade-tamper >"$tamper" 2>&1 || true; say "agent: the tamper Job's log is in $tamper"; }
 
   agent_down
 }

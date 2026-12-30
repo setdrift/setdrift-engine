@@ -19,11 +19,12 @@ echo "kubectl $*" >>"$FAKE_LOG"
 [[ -n ${KUBECTL_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }
 case "$*" in
   *"delete ns"*) [[ -n ${DELETE_FAIL:-} ]] && { echo "Error from server ${KUBECTL_SAY:-}" >&2; exit 1; } ;;
-  *"get ns -l"*"-o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
+  *"get ns -l"*"-o name"*) [[ -n ${LIST2_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }; [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
   *"get ns -l"*) if [[ -n ${NS_ONLY_RUN:-} ]]; then echo "sd-gt-abcd1234-lb-x"; else echo "sd-gt-abcd1234-lb-x default"; fi ;;
-  *"--ignore-not-found -o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
+  *"--ignore-not-found -o name"*) [[ -n ${GONE_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }; [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
   *"get services,ingresses"*) [[ -n ${RECORD_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }; echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
-  *"get configmap"*) echo "configmap/shop" ;;
+  *"get configmap"*) [[ -n ${CM_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }; echo "configmap/shop" ;;
+  *"patch configmap/shop"*) [[ -n ${PATCH_FAIL:-} ]] && { echo "Error from server ${KUBECTL_SAY:-}" >&2; exit 1; }; echo "configmap/shop patched ${KUBECTL_SAY:-}" ;;
 esac
 exit 0
 `
@@ -156,15 +157,21 @@ func TestCleanupFailsOnAFailedRead(t *testing.T) {
 // fakeSecret stands for a value kubectl can echo from an object, no output of the suite may carry it
 const fakeSecret = "FAKEVALUE-sd-gt-7f3a"
 
-// check what kubectl says on a failed cleanup read, record or delete stays in a raw file only the user can read, which the output names, never prints
+// check what kubectl says on a failed cleanup read, record or delete stays in a raw file only the user can read, redacted, which the output names, never prints
 func TestCleanupKeepsKubectlTextInRawFiles(t *testing.T) {
 	for name, env := range map[string][]string{
 		"a failed list":   {"KUBECTL_FAIL=1"},
 		"a failed record": {"RECORD_FAIL=1", "NS_ONLY_RUN=1"},
 		"a failed delete": {"DELETE_FAIL=1", "NS_ONLY_RUN=1"},
+		// the finalizer patch, the ConfigMap read, the read of whether the namespace is gone and the second list of the run's namespaces
+		"a failed finalizer patch": {"PATCH_FAIL=1", "NS_ONLY_RUN=1"},
+		"a failed ConfigMap read":  {"CM_FAIL=1", "NS_ONLY_RUN=1"},
+		"a failed read of gone":    {"GONE_FAIL=1", "NS_ONLY_RUN=1"},
+		"a failed second list":     {"LIST2_FAIL=1", "NS_ONLY_RUN=1"},
 	} {
 		out, _, _ := runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC
-for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSecret+` "$f" && echo "KEPT $(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")"; done`, append(env, "KUBECTL_SAY=password="+fakeSecret)...)
+for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSaidRedacted+` "$f" && echo "KEPT $(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")"; done
+grep -rq `+fakeSecret+` "$gt_work"/raw && echo LEAKED`, append(env, "KUBECTL_SAY=password="+fakeSecret)...)
 		printed, _, _ := strings.Cut(out, "KEPT")
 		if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "output is in ") {
 			t.Errorf("%s didnt fail naming the raw file:\n%s", name, out)
@@ -173,7 +180,10 @@ for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSecret+` "$f" && echo
 			t.Errorf("%s printed what kubectl said:\n%s", name, out)
 		}
 		if !strings.Contains(out, "KEPT 600") {
-			t.Errorf("%s kept kubectl's output in no file only the user can read:\n%s", name, out)
+			t.Errorf("%s kept kubectl's output, redacted, in no file only the user can read:\n%s", name, out)
+		}
+		if strings.Contains(out, "LEAKED") {
+			t.Errorf("%s kept the secret kubectl said in a raw file:\n%s", name, out)
 		}
 	}
 }
@@ -253,8 +263,10 @@ func TestSweepRefuses(t *testing.T) {
 		t.Errorf("an unknown kind was deleted:\n%s", out)
 	}
 	ip := "/subscriptions/s/resourceGroups/MC_x/providers/Microsoft.Network/publicIPAddresses/ip"
-	out, _, log := runLib(t, `gt_az_kubeconfig=kc gt_sweep_delete azure address `+ip+` && echo DELETED || echo STOPPED-RC; cat "$gt_work/azure-guard.log"`)
-	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "the guard refused address "+ip) || !strings.Contains(out, "REFUSED run abcd1234 doesnt hold the lock") || strings.Contains(log, "az ") {
+	out, _, log := runLib(t, `gt_az_kubeconfig=kc gt_sweep_delete azure address `+ip+` && echo DELETED || echo STOPPED-RC; echo GUARD-LOG; cat "$gt_work/azure-guard.log"`)
+	said, _, _ := strings.Cut(out, "GUARD-LOG")
+	// the stop names the address by its line in the raw folder's ids.log, never the id, which holds the subscription
+	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(said, "the guard refused the address at line") || strings.Contains(said, ip) || !strings.Contains(out, "REFUSED run abcd1234 doesnt hold the lock") || strings.Contains(log, "az ") {
 		t.Errorf("an Azure leftover without the fixture's lock wasnt refused before any az call, logged and stopped:\n%s\n%s", out, log)
 	}
 	out, _, log = runLib(t, `gt_sweep azure && echo SWEPT || echo STOPPED-RC`)
@@ -332,12 +344,18 @@ func TestAzStartRefusesLeftovers(t *testing.T) {
 	// the fixture's live Service has the uid the frontend a1111... is named for, the rule a9999... is of a Service that is gone
 	stub := "gt_az_inventory() { printf '%s\\n' '" + inv + "'; }\n" +
 		`guard_gt_services() { echo '{"items": [{"metadata": {"namespace": "shop", "name": "internal", "uid": "11112222-3333-4444-5555-666677778888"}}]}'; }` + "\n"
-	out, _, _ := runLib(t, stub+`gt_az_start && echo STARTED || echo REFUSED-RC; ls "$gt_work"`)
-	for _, w := range []string{"REFUSED-RC", "publicipaddresses/old sd-gt-0000beef-lb-x/shop", "disks/olddisk sd-e2e-0101abcd-apps", "ground-truth run 0000beef left these",
-		"E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=", "testclusters.sh empty azure fixture", "E2E_FIXTURE_ACCEPT_LEFTOVERS=1",
-		"a9999888877776666555544443333222-TCP-81 orphan"} {
-		if !strings.Contains(out, w) {
-			t.Errorf("the start on leftovers missed %q:\n%s", w, out)
+	out, _, _ := runLib(t, stub+`e2e_keep=$gt_work; gt_az_start && echo STARTED || echo REFUSED-RC; ls "$gt_work"; echo LISTED; cat "$gt_work"/raw/leftovers.*`)
+	said, listed, _ := strings.Cut(out, "LISTED")
+	for _, w := range []string{"REFUSED-RC", "3 leftovers, listed in", "ground-truth run 0000beef left these",
+		"E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=", "testclusters.sh empty azure fixture", "E2E_FIXTURE_ACCEPT_LEFTOVERS=1"} {
+		if !strings.Contains(said, w) {
+			t.Errorf("the start on leftovers missed %q:\n%s", w, said)
+		}
+	}
+	// the leftovers are the cloud's ids, kept in the raw file the refusal names, never printed
+	for _, w := range []string{"publicipaddresses/old sd-gt-0000beef-lb-x/shop", "disks/olddisk sd-e2e-0101abcd-apps", "a9999888877776666555544443333222-TCP-81 orphan"} {
+		if !strings.Contains(listed, w) || strings.Contains(said, w) {
+			t.Errorf("the leftover %q wasnt kept in the raw file alone:\n%s", w, out)
 		}
 	}
 	if strings.Contains(out, "azure-start.jsonl") || strings.Contains(out, "publicipaddresses/shop ") || strings.Contains(out, "a1111") {

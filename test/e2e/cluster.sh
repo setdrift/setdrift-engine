@@ -33,12 +33,21 @@ pidfile=$state/$cluster.pid
 param=/setdrift-e2e/$cluster/last-used
 
 # aws takes the arguments of an aws command and runs it in the region of the cluster
-aws() { command aws --region "$region" "$@"; }
+aws() { e2e_cli aws --region "$region" "$@"; }
 # say takes a message and prints it to stderr, so stdout carries only output like the context name
-say() { printf '%s\n' "$*" >&2; }
+# a cloud id in it loses its account on the way, see e2e_redact_ids in e2e-lib.sh
+say() { printf '%s\n' "$*" | e2e_redact_ids >&2; }
 # sourcing e2e-lib.sh for the readiness gate and e2e_wait_until
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# tidy_on_exit tidies the raw folders this run made as it exits, with its status, see e2e_raw_tidy in e2e-lib.sh
+tidy_on_exit() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_raw_tidy "$rc"
+  exit "$rc"
+}
+trap tidy_on_exit EXIT
 
 # stack_status takes a stack name and prints its CloudFormation status, NONE when the stack doesnt exist
 stack_status() {
@@ -139,7 +148,7 @@ wait_ready() {
       *)  # NONE, DELETE_COMPLETE, ROLLBACK_COMPLETE and *_FAILED are fine only while up is still working
         # checking if the background deploy has stopped, if so the cluster isnt coming and the end of its log is printed
         if ! kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
-          say "$cluster is $status"; [[ -f $log ]] && tail -20 "$log" >&2; exit 1
+          say "$cluster is $status, the deploy's log is in $log"; exit 1
         fi ;;
     esac
     say "$(date +%H:%M:%S) $cluster: $status ($(((SECONDS - start) / 60)) min)"
@@ -150,8 +159,8 @@ wait_ready() {
   [[ -n ${AWS_PROFILE:-} ]] && profile=(--profile "$AWS_PROFILE")
   aws eks update-kubeconfig --name "$cluster" --alias "$context" ${profile[@]+"${profile[@]}"} >/dev/null
   # invoking gate_cluster_ready, its defined in e2e-lib.sh, with the probes kept beside the log of the cluster
-  e2e_keep=$state/$cluster-gate
-  mkdir -p "$e2e_keep"
+  e2e_keep=$state/$cluster-gate e2e_keep_owner=$$
+  (umask 077 && mkdir -p "$e2e_keep") && chmod 700 "$e2e_keep"
   gate_cluster_ready "$context" 0
   touch_cluster
   say "$cluster is ready; kubectl context: $context"
@@ -229,6 +238,7 @@ case ${1:-} in
   context) echo "$context" ;;
   *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

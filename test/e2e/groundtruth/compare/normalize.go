@@ -24,6 +24,8 @@ type Fact struct {
 	Cloud string `json:"cloud"`
 	// Probe is the probe that read it
 	Probe string `json:"probe"`
+	// File is the path the fact was read from, set by its reader, so an error about the fact names the file that holds it
+	File string `json:"-"`
 	// Raw are the API answers by name, as the cloud's CLI printed them
 	Raw map[string]json.RawMessage `json:"raw"`
 	// Versions are the cluster's and controllers' versions when it was read, recorded with every result
@@ -105,7 +107,7 @@ func mean(table, cloud, field, raw string) (string, error) {
 			return r.Meaning, nil
 		}
 	}
-	return "", Faultf("%s %s %s has a value no row maps, the fact file holds it", table, cloud, field)
+	return "", Faultf("%s %s %s has a value no row maps, the fact holds it", table, cloud, field)
 }
 
 // must takes the table, cloud, field and value of a mapping the code itself names and gives back its meaning, a missing row is a bug of this file
@@ -118,9 +120,19 @@ func must(table, cloud, field, raw string) string {
 }
 
 // Normalize takes a fact and gives back its plain fields, failing when the API answers dont hold what the probe needs
+// its error names the fact's file, when the fact came from one, since the file holds the answer the error leaves out
 func Normalize(f Fact) (map[string]string, error) {
+	m, err := normalize(f)
+	if err != nil && f.File != "" {
+		return m, Within(err, "the fact in %s", f.File)
+	}
+	return m, err
+}
+
+// normalize is Normalize without the file named
+func normalize(f Fact) (map[string]string, error) {
 	if f.Error != "" {
-		return nil, Faultf("the %s probe read no fact, the fact file says why", NameOf(f.Probe))
+		return nil, Faultf("the %s probe read no fact, its error says why", NameOf(f.Probe))
 	}
 	switch f.Probe {
 	case "lb-exposure", "idle-timeout", "private-link":
@@ -783,7 +795,7 @@ func normalizeKindServed(f Fact) (map[string]string, error) {
 	if strings.Contains(output, "admission webhook") && strings.Contains(output, "denied the request") {
 		return map[string]string{"served": "true"}, nil
 	}
-	return nil, Faultf("the dry-run failed for another reason than an unserved kind, dry_run_output in the fact file says why")
+	return nil, Faultf("the dry-run failed for another reason than an unserved kind, its dry_run_output says why")
 }
 
 // normalizeFinalizer takes a fact about a delete and says whether the object stayed, held by its finalizer

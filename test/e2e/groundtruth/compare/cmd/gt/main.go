@@ -31,7 +31,7 @@ gt skip         --case ID [--key RUNKEY] --why TEXT --out RESULTS.jsonl
 gt report       --cases DIR --results RESULTS.jsonl --tsv FILE [--release]
 gt sweep-select --cloud C --run ID [--node-rg MC_GROUP] < listing.json
 gt deadline     --probe P | --delete KIND
-gt renamespace  --from NS --to NS --run ID < overlay.yaml
+gt renamespace  --from NS --to NS --run ID [--of DIR] < overlay.yaml
 gt catalog      --claims FILE --answers FILE`
 
 // run takes the arguments and streams and runs one command, giving back the exit status
@@ -143,7 +143,7 @@ func plan(args []string, stdout, stderr io.Writer) error {
 			return compare.Within(err, "reading %s", *capsFile)
 		}
 		if caps, err = compare.ReadCapabilities(b); err != nil {
-			return err
+			return compare.Within(err, "reading %s", *capsFile)
 		}
 	}
 	items, perr := compare.Plan(sel, *runID, caps, *release)
@@ -214,7 +214,7 @@ func pending(args []string, stdout io.Writer) error {
 	for _, p := range ps {
 		fmt.Fprintln(stdout, p)
 	}
-	return err
+	return compare.Within(err, "reading %s", *file)
 }
 
 // choose writes one choice into a decisions file, as a user does
@@ -379,7 +379,7 @@ func sweepSelect(args []string, stdin io.Reader, stdout io.Writer) error {
 			return compare.Within(err, "reading %s", *record)
 		}
 		if err := compare.ParseRecord(&in, b); err != nil {
-			return err
+			return compare.Within(err, "reading %s", *record)
 		}
 	}
 	b, err := io.ReadAll(stdin)
@@ -453,6 +453,8 @@ func renamespace(args []string, stdin io.Reader, stdout io.Writer) error {
 	from := fs.String("from", "", "")
 	to := fs.String("to", "", "")
 	runID := fs.String("run", "", "")
+	// of names where the overlay on stdin was rendered from, like the overlay's folder, for an error to name
+	of := fs.String("of", "stdin", "")
 	if err := fs.Parse(args); err != nil {
 		return compare.Within(err, "reading the flags")
 	}
@@ -462,7 +464,7 @@ func renamespace(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	out, err := compare.Renamespace(b, *from, *to, *runID)
 	if err != nil {
-		return err
+		return compare.Within(err, "the overlay of %s", *of)
 	}
 	_, err = stdout.Write(out)
 	return compare.Within(err, "writing the overlay")
@@ -472,6 +474,7 @@ func renamespace(args []string, stdin io.Reader, stdout io.Writer) error {
 func readFact(p string) (compare.Fact, error) {
 	var f compare.Fact
 	err := readJSON(p, &f)
+	f.File = p
 	return f, err
 }
 

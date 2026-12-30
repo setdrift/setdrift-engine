@@ -11,14 +11,14 @@ gt_az_cluster=${FIXTURE_AZURE_CLUSTER:-setdrift-fixture}
 gt_az_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
 
 # gt_az takes az arguments and runs them in the fixture's subscription
-gt_az() { e2e_deadline az "$@" --subscription "$gt_az_sub" -o json; }
+gt_az() { gt_cli e2e_deadline az "$@" --subscription "$gt_az_sub" -o json; }
 
 # gt_az_node_rg prints the fixture's node resource group, the MC_ group AKS builds its load balancers in, refusing any other
 gt_az_node_rg() {
   local g
   g=$(gt_read "the node resource group of $gt_az_cluster" gt_az aks show -g "$gt_az_rg" -n "$gt_az_cluster" --query nodeResourceGroup) || return 1
   g=$(jq -r . <<<"$g") || return 1
-  [[ $g == MC_* ]] || { say "REFUSED: the fixture's node resource group $g isnt an MC_ group"; return 1; }
+  [[ $g == MC_* ]] || { say "REFUSED: the fixture's node resource group, $(gt_ref "$g"), isnt an MC_ group"; return 1; }
   echo "$g"
 }
 

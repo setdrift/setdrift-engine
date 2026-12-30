@@ -155,8 +155,7 @@ cleanup() {
   node_rg_gone || left="$left"$'\n'"$node_rg"
   # checking if anything of the run is left, if so the run warns with each id, the reaper deletes them once their 3-hour time to live is up
   if [[ -n ${left//[[:space:]]/} ]]; then
-    say "WARNING: still left from run $run, the reaper deletes these once their 3-hour time to live is up:"
-    printf '%s\n' "$left" | sed '/^$/d; s/^/    /' >&2
+    say "WARNING: still left from run $run, the reaper deletes these once their 3-hour time to live is up: $(printf '%s\n' "$left" | sed '/^$/d' | e2e_raw_list "ids left")"
     ((rc != 0)) || rc=1
   else
     say "deleted; nothing of run $run is left, and $rg stays"
@@ -164,6 +163,7 @@ cleanup() {
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
   e2e_unlock
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 # running cleanup on exit, ctrl-c or termination

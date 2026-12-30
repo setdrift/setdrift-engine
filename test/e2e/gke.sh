@@ -133,12 +133,12 @@ cleanup() {
     # deleting the claim disks the cluster named and any labeled with the run, never another run's
     disks=$(printf '%s\n%s\n' "$disks" "$(run_disks)" | sort -u | sed '/^$/d')
     if [[ -n $disks ]]; then
-      say "deleting the claims' disks: $(echo "$disks" | tr '\n' ' ')"
+      say "deleting the claims' disks: $(printf '%s\n' "$disks" | e2e_raw_list "claim disks")"
       while IFS= read -r d; do
         # checking if the drain already deleted the disk, if not its deleted here
         disk_gone "$d" && continue
         retry gcloud 300 -- gcloud compute disks delete "$d" --project "$project" --zone "$zone" --quiet >/dev/null ||
-          say "WARNING: disk $d was not deleted"
+          say "WARNING: a claim disk was not deleted, gcloud's output is named above"
       done <<<"$disks"
     fi
     [[ -z $(run_disks) ]] || left="$left"$'\n'"disks $(run_disks | tr '\n' ' ')"
@@ -163,8 +163,7 @@ cleanup() {
   fi
   # checking if anything of the run is left, if so the run warns with it and fails
   if [[ -n ${left//[[:space:]]/} ]]; then
-    say "WARNING: still left from run $run, delete it:"
-    printf '%s\n' "$left" | sed '/^$/d; s/^/    /' >&2
+    say "WARNING: still left from run $run, delete it: $(printf '%s\n' "$left" | sed '/^$/d' | e2e_raw_list "things left")"
     ((rc != 0)) || rc=1
   else
     say "deleted; nothing of run $run is left"
@@ -172,6 +171,7 @@ cleanup() {
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
   e2e_unlock
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 # gsa_gone succeeds when IAM no longer lists the test account

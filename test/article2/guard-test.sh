@@ -16,6 +16,10 @@ note() { :; }
 redact() { cat; }
 x() { "$@"; }
 xo() { shift; "$@"; }
+# e2e-lib.sh gives aks.sh the raw folder its az errors go to, here in work, its say yields to the one above
+e2e_keep=$work
+# shellcheck source=../e2e/e2e-lib.sh
+source "$here/../e2e/e2e-lib.sh"
 # shellcheck source=aks.sh
 source "$here/aks.sh"
 account=00000000-0000-0000-0000-000000000001 cloud_ready=1 location=eastus

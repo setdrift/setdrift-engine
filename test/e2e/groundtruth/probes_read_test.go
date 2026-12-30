@@ -202,7 +202,10 @@ func TestKindServedKeepsKubectlText(t *testing.T) {
 	checkRaw(t, strings.TrimSpace(raw), "")
 }
 
-// checkRaw takes a raw file and words it holds, and checks it holds them and the fake value, readable by the user alone
+// fakeSaidRedacted is what the fakes say, FAKE_SAY or KUBECTL_SAY, once the redactor has taken out the fake secret, see test/e2e/redact
+const fakeSaidRedacted = "password=SETDRIFT_REDACTED"
+
+// checkRaw takes a raw file and words it holds, and checks it holds them and what kubectl said, redacted, readable by the user alone
 func checkRaw(t *testing.T, p, words string) {
 	t.Helper()
 	st, err := os.Stat(p)
@@ -216,8 +219,11 @@ func checkRaw(t *testing.T, p, words string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), words) || !strings.Contains(string(b), fakeSecret) {
+	if !strings.Contains(string(b), words) || !strings.Contains(string(b), fakeSaidRedacted) {
 		t.Errorf("%s doesnt hold %q and what kubectl said:\n%s", p, words, b)
+	}
+	if strings.Contains(string(b), fakeSecret) {
+		t.Errorf("%s keeps the secret kubectl said:\n%s", p, b)
 	}
 }
 
