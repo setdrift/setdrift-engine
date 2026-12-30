@@ -270,7 +270,7 @@ gt_profile() {
     gke/autopilot) platform=gke variant=autopilot region=${gt_gcp_zone%-*} ;;
     *) return 0 ;;
   esac
-  printf 'apiVersion: setdrift.io/v1alpha1\nkind: TargetProfile\ntarget:\n  platform: %s\n  variant: %s\n  region: %s\n' "$platform" "$variant" "$region" >"$dir/target-profile.yaml"
+  printf 'apiVersion: setdrift.io/v1alpha1\nkind: TargetProfile\nmetadata:\n  name: sd-gt-%s\ntarget:\n  platform: %s\n  variant: %s\n  region: %s\n' "$variant" "$platform" "$variant" "$region" >"$dir/target-profile.yaml"
   echo "$dir/target-profile.yaml"
 }
 
