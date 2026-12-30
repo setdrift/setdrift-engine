@@ -61,6 +61,202 @@ type IngressReader struct {
 	Classless string `json:"classless,omitempty"`
 	// Addon is the cloud add-on the controller runs as, as the cloud inventory names it, with it off the controller serves nothing, empty for one that isn't an add-on
 	Addon string `json:"addon,omitempty"`
+	// Access are its keys that narrow who can reach the Ingress, read in access.go
+	Access []AccessKey `json:"access,omitempty"`
+	// Family is the prefix of every Ingress annotation it reads, ExposureKeys those it reads for exposure, Settings those that only configure its load balancer, a key ending in . or - a prefix
+	// an annotation of the family it doesn't read by any list is one SetDrift doesn't know, which may narrow who connects, so its asked about
+	Family       string   `json:"family,omitempty"`
+	ExposureKeys []string `json:"exposureKeys,omitempty"`
+	Settings     []string `json:"settings,omitempty"`
+	// Like is the controller whose keys it reads too, less Ignores and with its params fields renamed, as EKS Auto Mode reads the AWS Load Balancer Controller's, filled in by Load
+	Like    string            `json:"like,omitempty"`
+	Ignores *ReaderIgnores    `json:"ignores,omitempty"`
+	Renames map[string]string `json:"renames,omitempty"`
+	// HTTPS are its keys that make an Ingress refuse or redirect plain HTTP, the first that's on decides
+	HTTPS []HTTPSKey `json:"https,omitempty"`
+	// ParamsRead are the IngressClassParams spec fields read for its exposure, ParamsSettings those that only configure its load balancer, which are listed as dropped
+	// any other field is one SetDrift doesn't model, so it counts as an access control, never deleted unread
+	ParamsRead     []string `json:"paramsRead,omitempty"`
+	ParamsSettings []string `json:"paramsSettings,omitempty"`
+	// FrontendConfig is the object an Ingress names that can redirect its plain HTTP, like GKE's FrontendConfig
+	FrontendConfig *FrontendConfig `json:"frontendConfig,omitempty"`
+	// BackendProtocol is where it reads the protocol it speaks to backends, HealthCheckPath the annotation holding its health check path
+	BackendProtocol *BackendProtocol `json:"backendProtocol,omitempty"`
+	HealthCheckPath string           `json:"healthCheckPath,omitempty"`
+}
+
+// ReaderIgnores are the annotations and params fields of the reader it's like that a reader doesn't read
+type ReaderIgnores struct {
+	Annotations []string `json:"annotations,omitempty"`
+	Params      []string `json:"params,omitempty"`
+}
+
+// keyIn tells if an annotation is one of the keys, a key ending in . or - a prefix
+func keyIn(keys []string, k string) bool {
+	return slices.ContainsFunc(keys, func(s string) bool {
+		if strings.HasSuffix(s, ".") || strings.HasSuffix(s, "-") {
+			return strings.HasPrefix(k, s)
+		}
+		return s == k
+	})
+}
+
+// ReadsAnnotation tells if the reader reads an Ingress annotation by any of its lists, or ignores it knowingly
+func (r *IngressReader) ReadsAnnotation(k string) bool {
+	if IsAccessKey(r.Access, k) || keyIn(r.ExposureKeys, k) || keyIn(r.Settings, k) || k == r.HealthCheckPath {
+		return true
+	}
+	if r.Ignores != nil && keyIn(r.Ignores.Annotations, k) {
+		return true
+	}
+	if r.BackendProtocol != nil && r.BackendProtocol.Annotation == k {
+		return true
+	}
+	return slices.ContainsFunc(r.HTTPS, func(h HTTPSKey) bool { return h.Key == k })
+}
+
+// Unread tells if an Ingress annotation is of the reader's family and read by none of its lists
+func (r *IngressReader) Unread(k string) bool {
+	return r.Family != "" && strings.HasPrefix(k, r.Family) && !r.ReadsAnnotation(k)
+}
+
+// Lost gives back the annotations and params fields set that the reader it's like reads and it doesn't, an old name of a renamed field too, each with what it did
+func (r *IngressReader) Lost(base *IngressReader, ann map[string]string, params map[string]any) []AccessHit {
+	if r.Ignores == nil && len(r.Renames) == 0 {
+		return nil
+	}
+	var out []AccessHit
+	for _, k := range sortedKeys(ann) {
+		if r.Ignores == nil || !keyIn(r.Ignores.Annotations, k) || !base.ReadsAnnotation(k) || !base.setsAnnotation(k, ann[k]) {
+			continue
+		}
+		out = append(out, AccessHit{Key: k, What: base.what(k)})
+	}
+	// a renamed field may sit below another, like subnets.tags, or in each item of a list, like listeners' listenerAttributes
+	for _, f := range slices.Sorted(maps.Keys(r.Renames)) {
+		if setPath(params, strings.Split(f, ".")) {
+			out = append(out, AccessHit{Key: "params." + f, What: "is a field its params call " + r.Renames[f]})
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(params)) {
+		if _, renamed := r.Renames[f]; renamed || !setField(params, f) {
+			continue
+		}
+		if r.Ignores != nil && slices.Contains(r.Ignores.Params, f) {
+			if i := slices.IndexFunc(base.Access, func(a AccessKey) bool { return a.Params == f }); i >= 0 && !ReadParamsSet(params, f, base.Access[i].Open) {
+				continue
+			}
+			out = append(out, AccessHit{Key: "params." + f, What: "is a field its params don't have"})
+		}
+	}
+	return out
+}
+
+// setPath tells if a field is set at a path below a params spec, any item of a list on the way counting
+func setPath(spec map[string]any, path []string) bool {
+	if len(path) == 1 {
+		return setField(spec, path[0])
+	}
+	switch v := spec[path[0]].(type) {
+	case map[string]any:
+		return setPath(v, path[1:])
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok && setPath(m, path[1:]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// setsAnnotation tells if an annotation's value turns on what the reader reads it for, an open value or a false bool doesn't
+func (r *IngressReader) setsAnnotation(k, v string) bool {
+	for _, a := range r.Access {
+		if a.matches(k) {
+			return !slices.Contains(a.Open, v) && strings.TrimSpace(v) != ""
+		}
+	}
+	for _, h := range r.HTTPS {
+		if h.Key == k && h.Bool != "" {
+			want, _ := strconv.ParseBool(h.Bool)
+			got, err := strconv.ParseBool(v)
+			return err == nil && got == want
+		}
+	}
+	return strings.TrimSpace(v) != ""
+}
+
+// what says what an annotation does, for a decision
+func (r *IngressReader) what(k string) string {
+	for _, a := range r.Access {
+		if a.matches(k) {
+			return a.What
+		}
+	}
+	return "is read by " + r.Controller
+}
+
+// derive fills in a reader like another from that one's lists, less what it ignores and with its params fields renamed
+func (r *IngressReader) derive(base *IngressReader) {
+	ignored := func(key, params string) bool {
+		if r.Ignores == nil {
+			return false
+		}
+		return (key != "" && keyIn(r.Ignores.Annotations, key)) || (params != "" && slices.Contains(r.Ignores.Params, params))
+	}
+	rename := func(f string) string {
+		if to, ok := r.Renames[f]; ok {
+			return to
+		}
+		return f
+	}
+	var access []AccessKey
+	for _, a := range base.Access {
+		if ignored(a.Key, a.Params) {
+			continue
+		}
+		a.Params = rename(a.Params)
+		if a.Params != "" && slices.ContainsFunc(access, func(b AccessKey) bool { return b.Params == a.Params }) {
+			continue
+		}
+		access = append(access, a)
+	}
+	var https []HTTPSKey
+	for _, h := range base.HTTPS {
+		if ignored(h.Key, h.Params) {
+			continue
+		}
+		h.Params = rename(h.Params)
+		https = append(https, h)
+	}
+	keep := func(keys []string) []string {
+		var out []string
+		for _, k := range keys {
+			if !ignored(k, "") {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	r.Access, r.HTTPS = access, https
+	r.Family, r.ExposureKeys, r.Settings = base.Family, keep(base.ExposureKeys), keep(base.Settings)
+	r.HealthCheckPath, r.BackendProtocol = base.HealthCheckPath, base.BackendProtocol
+	r.ParamsRead = base.ParamsRead
+	for _, f := range base.ParamsSettings {
+		r.ParamsSettings = append(r.ParamsSettings, rename(f))
+	}
+}
+
+// FrontendConfig is an object in the Ingress's namespace, named in an annotation, that configures its frontend, as GKE's FrontendConfig
+type FrontendConfig struct {
+	Annotation string `json:"annotation"`
+	Group      string `json:"group"`
+	Kind       string `json:"kind"`
+	// Redirect is the dotted spec field that, true, redirects plain HTTP to HTTPS
+	Redirect string `json:"redirect"`
+	// Settings are its other spec fields, by name, what each does, for a note, any field not here or in Redirect is one SetDrift doesn't model
+	Settings map[string]string `json:"settings,omitempty"`
 }
 
 // serves tells if the reader is the controller an IngressClass names
@@ -402,25 +598,8 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 			where, key = "IngressGroup "+group+" of "+s.Reader.Controller, IngressGroupFeature+s.Reader.Controller+"/"+group
 		}
 	}
-	members := []map[string]any{ing}
-	if group != "" {
-		members = nil
-		for _, o := range f.Ingresses {
-			ms := m.IngressServedBy(o, "", f)
-			// only the same controller's Ingresses share a group, the LBC's and Auto Mode's are apart
-			if ms == nil || ms.Reader == nil || ms.Reader.Reads != ReadsLBC || ms.Reader.Controller != s.Reader.Controller {
-				continue
-			}
-			if g, _ := m.lbcGroup(ms, o, f); g == group {
-				members = append(members, o)
-			}
-		}
-		// the Ingress itself is a member, whether or not the export's list holds it
-		if !slices.ContainsFunc(members, func(o map[string]any) bool { return sameObject(o, ing) }) {
-			members = append(members, ing)
-		}
-		slices.SortFunc(members, func(a, b map[string]any) int { return strings.Compare(objectRef(a), objectRef(b)) })
-	}
+	// invoking groupMembers for the group's Ingresses, its defined below
+	members := m.groupMembers(s, ing, f, group)
 	r := IngressReading{Key: key, Subject: where}
 	// params that set a group name the controller rejects, an empty one too, build nothing for the Ingress, the CRD itself takes any name
 	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L271-L278
@@ -509,6 +688,64 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 	}
 	r.Exposure, r.By = "internal", "no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)"
 	return r
+}
+
+// groupMembers gives back the Ingresses of an IngressGroup of the controller serving an Ingress, sorted, the Ingress alone for no group
+func (m *Map) groupMembers(s *IngressServed, ing map[string]any, f *IngressFacts, group string) []map[string]any {
+	if group == "" {
+		return []map[string]any{ing}
+	}
+	var members []map[string]any
+	for _, o := range f.Ingresses {
+		ms := m.IngressServedBy(o, "", f)
+		// only the same controller's Ingresses share a group, the LBC's and Auto Mode's are apart
+		if ms == nil || ms.Reader == nil || ms.Reader.Reads != ReadsLBC || ms.Reader.Controller != s.Reader.Controller {
+			continue
+		}
+		if g, _ := m.lbcGroup(ms, o, f); g == group {
+			members = append(members, o)
+		}
+	}
+	// the Ingress itself is a member, whether or not the export's list holds it
+	if !slices.ContainsFunc(members, func(o map[string]any) bool { return sameObject(o, ing) }) {
+		members = append(members, ing)
+	}
+	slices.SortFunc(members, func(a, b map[string]any) int { return strings.Compare(objectRef(a), objectRef(b)) })
+	return members
+}
+
+// IngressGroupMembers takes the controller serving an Ingress, the Ingress and the facts, and gives back the other Ingresses sharing its load balancer, an AWS Load Balancer Controller IngressGroup's, none for another controller
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L232-L284
+func (m *Map) IngressGroupMembers(s *IngressServed, ing map[string]any, f *IngressFacts) []map[string]any {
+	if s == nil || s.Reader == nil || s.Reader.Reads != ReadsLBC || f == nil {
+		return nil
+	}
+	group, _ := m.lbcGroup(s, ing, f)
+	var out []map[string]any
+	for _, o := range m.groupMembers(s, ing, f, group) {
+		if !sameObject(o, ing) {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// IngressGroupOf takes the controller serving an Ingress, the Ingress and the facts, and gives back its explicit AWS Load Balancer Controller IngressGroup, empty for none or another controller
+func (m *Map) IngressGroupOf(s *IngressServed, ing map[string]any, f *IngressFacts) string {
+	if s == nil || s.Reader == nil || s.Reader.Reads != ReadsLBC || f == nil {
+		return ""
+	}
+	g, _ := m.lbcGroup(s, ing, f)
+	return g
+}
+
+// IngressParams takes the controller serving an Ingress and the facts, and gives back the IngressClassParams its class loads, nil for none, whether the export shows that, and why not
+// a controller that reads no params has none, for certain
+func (m *Map) IngressParams(s *IngressServed, f *IngressFacts) (map[string]any, bool, string) {
+	if s == nil || s.Reader == nil || s.Reader.Reads != ReadsLBC || f == nil {
+		return nil, true, ""
+	}
+	return m.lbcParams(s, f)
 }
 
 // lbcMemberScheme reads one IngressGroup member's explicit scheme, its IngressClassParams' first

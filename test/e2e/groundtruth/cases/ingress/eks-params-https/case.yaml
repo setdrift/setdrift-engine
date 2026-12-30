@@ -1,0 +1,45 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/eks-params-https
+covers: [IN1, IN7]
+finding: review of setdrift-engine#522, item 1, an ALB Ingress HTTPS only through its IngressClassParams certificate serves plain HTTP on GKE (medium)
+source:
+  cloud: aws
+  # a certificate in ACM for the test's host, made and deleted by the probe
+  needs: [lbc, public-subnets, acm-certificate]
+  manifest: source.yaml
+probe: ingress-listeners
+reads:
+  source:
+    - aws elbv2 describe-listeners for the Ingress's ALB, HTTPS:443 and no HTTP listener
+  target:
+    - 'gke: gcloud compute forwarding-rules list --filter="description~<ns>/web", the HTTPS rule only'
+expect:
+  source: {listeners: ["HTTPS:443"]}
+  target: {gke: {listeners: ["HTTPS:443"]}}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_listener.go:127-145
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_listener.go:187-195
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_listener.go:231-238
+    - kubernetes/ingress-gce@v1.44.3 pkg/annotations/ingress.go:126-138
+translate:
+  targets: [gke]
+  args: [--mode, match]
+meaning: same
+variants:
+  # the params' sslRedirectPort with HTTP and HTTPS listeners redirects plain HTTP, GKE's Ingress has no redirect annotation, so it refuses it
+  - id: params-redirect
+    patch: {IngressClassParams/shop-https: {spec: {sslRedirectPort: "443"}}, Ingress/web: {metadata: {annotations: {alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'}}}}
+    expect: {source: {http: redirect-to-https}, target: {gke: {listeners: ["HTTPS:443"]}}}
+    evidence: ["kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_builder.go:519-528"]
+    # GKE refuses plain HTTP rather than redirect it, so the redirect is lost and declared
+    meaning: declared-loss
+  # create-acm-cert needs the controller's ACM flag, read as on, the safe reading
+  - id: create-acm-cert
+    patch: {IngressClassParams/shop-https: {spec: {certificateArn: null}}, Ingress/web: {metadata: {annotations: {alb.ingress.kubernetes.io/create-acm-cert: "true"}}}}
+    needs: [lbc-acm-flag, public-subnets]
+    expect: {source: {listeners: ["HTTPS:443"]}, target: {gke: {listeners: ["HTTPS:443"]}}}
+    evidence: ["kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_builder.go:325-337"]
+    meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    # the probe fills in the ID of the WAF Classic web ACL it made
+    alb.ingress.kubernetes.io/waf-acl-id: <web acl id>
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web, port: {number: 80}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

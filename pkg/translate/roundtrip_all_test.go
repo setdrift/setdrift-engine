@@ -44,7 +44,8 @@ func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]stri
 	// the away cluster's export holds its own controller's IngressClasses, which its install made, so they come from its representative cluster
 	m := load(t)
 	for _, o := range cluster(t, away) {
-		if ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controller"); o.GetKind() == "IngressClass" && slices.Contains(m.IngressControllerPlatforms(ctl), away) {
+		if ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controller"); o.GetKind() == "IngressClass" && slices.Contains(m.IngressControllerPlatforms(ctl), away) && find(there, "IngressClass", o.GetName()) == nil {
+			// a class the trip there wrote itself, like Auto Mode's, is the cluster's one already
 			there = append(there, o)
 		}
 	}

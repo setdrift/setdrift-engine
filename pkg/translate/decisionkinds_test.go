@@ -43,6 +43,12 @@ var decisionKinds = []struct {
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
+	{"service-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}}},
+	{"ingress-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}, {LeaveOut, AcceptUnenforced}}},
+	{"source-ranges/shop/web", [][]string{{RangesOnly, WithNetwork}}},
+	{"https-only/Service/shop/web", [][]string{{LeaveOut, AllowPlain}}},
+	{"https-only/Ingress/shop/web", [][]string{{LeaveOut, AllowPlain}, {Equivalent, AllowPlain}}},
+	{"default-deny/Deployment/shop/web", [][]string{{Equivalent, AcceptUnenforced}}},
 	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
 }
 
