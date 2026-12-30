@@ -89,7 +89,16 @@ fi
 case "$*" in
   "get --raw /apis/metrics.k8s.io/v1beta1") [[ -f $FAKE_DIR/metrics ]] && echo '{}' || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
   "get --raw /readyz") [[ ! -f $FAKE_DIR/down ]] || { echo 'connection refused' >&2; exit 1; } ;;
-  "get --raw /api/v1/nodes/node-1/proxy/metrics/cadvisor") [[ ! -f $FAKE_DIR/cadvisor-fail ]] || exit 1; cat "$FAKE_DIR/cadvisor.txt" ;;
+  # the usage lines: each running container's CPU seconds grow with the clock, at the rates in cadvisor-usage.txt, <container> <millicores> <working set MiB> <kernel peak MiB>,
+  # unless cadvisor-nousage is there; a cadvisor-fail file fails the read
+  "get --raw /api/v1/nodes/node-1/proxy/metrics/cadvisor")
+    [[ ! -f $FAKE_DIR/cadvisor-fail ]] || exit 1
+    cat "$FAKE_DIR/cadvisor.txt"
+    [[ -f $FAKE_DIR/cadvisor-nousage || ! -f $FAKE_DIR/cadvisor-usage.txt ]] ||
+      awk -v now="$(date +%s)" '{l = "container=\"" $1 "\",id=\"/kubepods/" $1 "\",namespace=\"setdrift\",pod=\"acme-7d9\""
+        printf "container_cpu_usage_seconds_total{%s,cpu=\"total\"} %.3f %d000\n", l, now * $2 / 1000, now
+        printf "container_memory_working_set_bytes{%s} %d %d000\n", l, $3 * 1048576, now
+        printf "container_memory_max_usage_bytes{%s} %d %d000\n", l, $4 * 1048576, now}' "$FAKE_DIR/cadvisor-usage.txt" ;;
   # with api-res-partial, a group that isn't a cloud operator's can't be read, as with a metrics-server not up; with api-res-fail, none can
   "api-resources --namespaced -o name")
     [[ ! -f $FAKE_DIR/api-res-fail ]] || { echo 'Unable to connect to the server: EOF' >&2; exit 1; }
@@ -309,10 +318,21 @@ TXT
 cat >"$fake/nodes.json" <<'JSON'
 {"items": [{"metadata": {"name": "node-1", "labels": {"kubernetes.io/arch": "amd64"}}}]}
 JSON
+# the long-running containers' use as cAdvisor gives it: <container> <millicores> <working set MiB> <kernel peak MiB>
+printf 'agent 12 40 50\ngatekeeper 3 20 25\nproxy 1 5 6\n' >"$fake/cadvisor-usage.txt"
 echo 11111111-aaaa-bbbb-cccc-000000000001 >"$fake/uid"
 touch "$fake/metrics"
 
 fp() { "$here/footprint.sh" "$@"; }
+# no_proc takes strings and succeeds when no running process has every one of them in its command line; the strings reach awk through
+# the environment, never its arguments, since GNU pgrep -f, unlike BSD's, matches the sh -c or pgrep that names the pattern
+no_proc() {
+  local found
+  found=$(ps -eo args= | P1=$1 P2=${2:-} awk 'index($0, ENVIRON["P1"]) && index($0, ENVIRON["P2"]) {n++} END {print n + 0}')
+  test "$found" = 0
+}
+# no_group takes a sampler's pid, which leads its own process group, and succeeds when nothing in that group still runs
+no_group() { ! pgrep -g "$1" >/dev/null; }
 budget=$tmp/budget.yaml
 # bud takes budget lines and writes them, with each core item the budget must set and they don't, at 100000
 bud() {
@@ -370,8 +390,13 @@ expect "CronJob runs an hour count over at least an hour" t '.totals.cronjob_run
 expect "the CronJob kept 2 Jobs, within the 5 its default history limits keep" t '.totals.jobs_retained_max == 2 and (.cronjob_history.over_limits | length) == 0 and .cronjob_history.most.keeps == 5'
 expect "its clean leftovers check counts 0 left" t '.leftovers.checked and .totals.leftovers == 0'
 expect "nothing was unreadable" t '.unreadable == []'
-expect "usage is sampled, peak 15m and 60 MiB" t '.usage.measured and .usage.samples >= 1 and .totals.usage_cpu_peak_m == 15 and .totals.usage_memory_peak_mib == 60 and .totals.usage_memory_p95_mib == 60'
-expect "each container's peak, p95 and median" t '.totals["container.agent.usage_memory_peak_mib"] == 40 and .totals["container.agent.usage_memory_p50_mib"] == 40 and .totals["container.gatekeeper.usage_cpu_p95_m"] == 3'
+expect "usage comes from cAdvisor, the working sets' total 65 MiB and the CPU rates' 16m" t '.usage.measured and .usage.source == "cadvisor" and .usage.samples >= 2 and .totals.usage_memory_peak_mib == 65 and .totals.usage_cpu_peak_m == 16'
+expect "each container's kernel peak, p95 and median" t '.totals["container.agent.usage_memory_peak_mib"] == 50 and .totals["container.agent.usage_memory_p50_mib"] == 40 and .totals["container.gatekeeper.usage_cpu_p95_m"] == 3 and .totals["container.agent.usage_cpu_p99_m"] == 12'
+expect "peaks per container: p50 to max, the kernel's peak, the limit and its percent" t '.peaks.measured and .peaks.cloud == "kind" and .peaks.containers["setdrift/gatekeeper"] == {"kind": "long-running", "pods": 1, "samples": .peaks.containers["setdrift/gatekeeper"].samples, "cpu_m": {"p50": 3, "p90": 3, "p95": 3, "p99": 3, "max": 3}, "memory_mib": {"p50": 20, "p90": 20, "p95": 20, "p99": 20, "max": 20}, "memory_peak_mib": 25, "memory_peak_source": "kernel peak", "limits": {"cpu_m": 1000, "memory_mib": 512}, "cpu_pct_of_limit": 0, "memory_pct_of_limit": 5}'
+expect "the sidecar's peak against its own limit, and a container with no CPU limit has no percent" t '.peaks.containers["setdrift/proxy"].memory_pct_of_limit == 38 and .peaks.containers["setdrift/agent"].cpu_pct_of_limit == null'
+expect "the init container and the finished Job pod's, which ran with no reading, are named, not failed" t '.peaks.unsampled == ["setdrift/init (init)", "setdrift/sync (finished)"] and .unreadable == []'
+expect "and the report has the peaks table" sh -c "grep -q '^| setdrift/gatekeeper | long-running | 3 / 3 / 3 / 3 / 3 | 1000 | 0% | 20 / 20 / 20 / 20 / 20 | 25 (kernel peak) | 512 | 5% |' '$tmp/runs/$run/report.md' && grep -q 'setdrift/init (init) ran with no cAdvisor reading' '$tmp/end.err'"
+expect "the final cAdvisor read came after the sampler stopped" sh -c "test \"\$(tail -1 '$tmp/runs/$run/footprint/cadvisor-samples.txt' | cut -d' ' -f1)\" -ge \"\$(stat -c %Y '$tmp/runs/$run/footprint/stop' 2>/dev/null || stat -f %m '$tmp/runs/$run/footprint/stop')\""
 expect "CPU throttling from cAdvisor, the most of any container, only SetDrift's namespaces" t '.totals.cpu_throttled_pct_max == 25 and (.throttling | keys) == ["setdrift/acme-7d9/agent", "setdrift/acme-7d9/gatekeeper"]'
 expect "Secrets are counted, never read, Helm's history apart" t '.totals.secrets == 1 and .totals.helm_release_secrets == 1 and (.objects.secrets | keys) == ["count", "names", "types"]'
 expect "kubectl was never asked for a Secret" sh -c "! grep -i secret '$fake/calls'"
@@ -395,7 +420,9 @@ expect "report.md has the table" grep -q '^| Pods | 1 | 3 | - |' "$tmp/runs/$run
 expect "no earlier run to diff with" jq -e '.previous == null' "$tmp/runs/$run/footprint-diff.json"
 expect "the raw lists are gone" sh -c "! ls -d '$tmp'/runs/$run/footprint/raw-* 2>/dev/null"
 expect "the sampler stopped" sh -c "! kill -0 \$(cat '$tmp/runs/$run/footprint/sampler.pid') 2>/dev/null"
-expect "and its watches with it" sh -c "! pgrep -f 'footprint.sh sample --keep $tmp/runs/$run' && ! pgrep -f '$fake/bin/kubectl .*--watch'"
+expect "and its watches with it" no_proc "footprint.sh sample --keep $tmp/runs/$run"
+expect "and no kubectl watch is left" no_proc "$fake/bin/kubectl" "--watch"
+expect "and nothing else of the sampler's process group, grandchildren too" no_group "$(cat "$tmp/runs/$run/footprint/sampler.pid")"
 
 say "a breach, a warning at 80%, cloud blocks and the budget file's errors"
 bud 'pods: 0\nrequests_cpu_m: 100\nrbac_rules: 7\ncontainers: 3\n'
@@ -414,11 +441,11 @@ jq '.cloud = "eks"' "$tmp/runs/$r1/footprint.json" >"$tmp/runs/eks-unit-$(stamp 
 bud 'usage_memory_peak_mib: 10\ncontainer.agent.usage_memory_peak_mib: 10\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/eks-unit-$(stamp 9)" 2>"$tmp/check.err" || rc=$?
-expect "usage over budget off kind only warns, until a cloud run calibrates it" sh -c "test $rc = 0 && grep -q 'WARNING: usage_memory_peak_mib is 60, over its budget of 10, not yet calibrated on eks' '$tmp/check.err' && ! grep -q 'OVER BUDGET' '$tmp/check.err'"
+expect "usage over budget off kind only warns, until a cloud run calibrates it" sh -c "test $rc = 0 && grep -q 'WARNING: usage_memory_peak_mib is 65, over its budget of 10, not yet calibrated on eks' '$tmp/check.err' && ! grep -q 'OVER BUDGET' '$tmp/check.err'"
 bud 'eks:\n  usage_memory_peak_mib: 10\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/eks-unit-$(stamp 9)" 2>"$tmp/check.err" || rc=$?
-expect "and fails once the cloud's block sets it" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: usage_memory_peak_mib is 60' '$tmp/check.err'"
+expect "and fails once the cloud's block sets it" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: usage_memory_peak_mib is 65' '$tmp/check.err'"
 bud 'pods: 3\nnot_measured_here: 1\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/$r1" 2>"$tmp/check.err" || rc=$?
@@ -527,6 +554,7 @@ for broken in no_inventory corrupt_inventory empty_inventory corrupt_run_json co
   rc=0
   broken_end "kind-broken-$(stamp "$n")" "$broken" || rc=$?
   expect "an end on $broken fails with the reason, not OVER BUDGET ($rc)" sh -c "test $rc != 0 && grep -q 'FAILED' '$tmp/end.err' && ! grep -q 'OVER BUDGET' '$tmp/end.err'"
+  expect "and stops the sampler with all of its process group" no_group "$(cat "$tmp/runs/kind-broken-$(stamp "$n")/footprint/sampler.pid")"
 done
 cut_short() { printf '{"uid": "x' >>"$1/pods.jsonl"; printf '1 setdrift acme-7d9 agent 1' >>"$1/samples.txt"; }
 cut_last_line() {
@@ -580,6 +608,7 @@ run_once "$run" "$budget" || true
 expect "a run of another kind has no earlier run to diff with" jq -e '.previous == null' "$tmp/runs/$run/footprint-diff.json"
 sleep 1
 jq '.items[0].spec.containers += [{"name": "sync", "image": "ghcr.io/setdrift/agent:v0.6.1", "resources": {"requests": {"cpu": "10m"}, "limits": {"memory": "64Mi"}}}]' "$fake/ns-pods.json" >"$fake/p" && mv "$fake/p" "$fake/ns-pods.json"
+echo 'sync 2 10 12' >>"$fake/cadvisor-usage.txt"
 run=kind-unit-$(stamp 3)
 r3=$run
 rc=0
@@ -659,12 +688,13 @@ rc=0
 run_once "$run" "$budget" || rc=$?
 mv "$fake/wp.keep" "$fake/watch-pods.json"
 expect "so does one only the pod watch saw" sh -c "test $rc = 1 && grep -q 'OOMKilled: setdrift/acme-hook-q8 hook' '$tmp/end.err'"
-printf 'acme-7d9   agent   12m   480Mi\nacme-7d9   gatekeeper   3m   70Mi\n' >"$fake/top.txt"
+cp "$fake/cadvisor-usage.txt" "$fake/cadvisor-usage.ok"
+printf 'agent 12 400 480\ngatekeeper 3 70 70\nproxy 1 5 6\nsync 2 10 12\n' >"$fake/cadvisor-usage.txt"
 run=kind-size-$(stamp 16)
 rc=0
 run_once "$run" "$budget" || rc=$?
-cp "$fake/top.ok" "$fake/top.txt"
-expect "a peak over 80% of the limit and a request under the median use warn, until load tests size them" sh -c "test $rc = 0 && grep -q \"WARNING: sizing: agent's memory peak of 480 is over 80% of its limit of 512\" '$tmp/end.err' && grep -q \"WARNING: sizing: gatekeeper's memory request of 64 is under its median use of 70\" '$tmp/end.err'"
+cp "$fake/cadvisor-usage.ok" "$fake/cadvisor-usage.txt"
+expect "a kernel peak over 80% of the limit and a request under the median use warn, until load tests size them" sh -c "test $rc = 0 && grep -q \"WARNING: sizing: setdrift/agent's memory peak of 480 is 94% of its limit of 512, over 80%\" '$tmp/end.err' && grep -q \"WARNING: sizing: gatekeeper's memory request of 64 is under its median use of 70\" '$tmp/end.err'"
 
 say "a CronJob that keeps more than its history limits"
 jq '.items[0].spec += {"successfulJobsHistoryLimit": 0, "failedJobsHistoryLimit": 0}' "$fake/ns-cronjobs.json" >"$fake/cj" && cp "$fake/ns-cronjobs.json" "$fake/cj.keep" && mv "$fake/cj" "$fake/ns-cronjobs.json"
@@ -1054,10 +1084,14 @@ expect "a proxy folder line removes only a folder mktemp named, never one with .
 run=kind-gone-$(stamp 53)
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
 sampler=$(cat "$tmp/runs/$run/footprint/sampler.pid")
+expect "the sampler leads a process group of its own, so end can stop all of it" test "$(ps -o pgid= -p "$sampler" | tr -d ' ')" = "$sampler"
 # the folder goes only once the sampler has sampled, so it's in its loop, not still starting, where a missing folder ends it anyway
 for _ in $(seq 40); do [[ ! -s $tmp/runs/$run/footprint/samples.txt ]] || break; sleep 0.25; done
 rm -rf "$tmp/runs/$run"
-expect "a sampler whose footprint folder is gone stops, with its watches" sh -c "sleep 4; ! kill -0 $sampler 2>/dev/null && ! pgrep -f 'footprint.sh sample --keep $tmp/runs/$run'"
+sleep 4
+expect "a sampler whose footprint folder is gone stops" sh -c "! kill -0 $sampler 2>/dev/null"
+expect "with its watches" no_proc "footprint.sh sample --keep $tmp/runs/$run"
+expect "and nothing else of its process group" no_group "$sampler"
 
 say "no metrics API, and a LoadBalancer"
 rm -f "$fake/metrics"
@@ -1067,7 +1101,15 @@ rc=0
 run_once "$run" "$budget" || rc=$?
 expect "a cloud resource fails the run even with no budget line for it" test "$rc" = 1
 expect "it names the LoadBalancer" grep -q 'SetDrift made cloud resources: Service setdrift/acme (LoadBalancer)' "$tmp/end.err"
-expect "usage isn't measured, with the reason" t '(.usage.measured | not) and (.usage.note | test("no metrics API")) and (.totals | has("usage_cpu_peak_m") | not)'
+expect "with no metrics API, usage still comes from cAdvisor" t '.usage.measured and .usage.source == "cadvisor" and .peaks.measured'
+touch "$fake/cadvisor-nousage"
+printf '{"items": [{"metadata": {"namespace": "setdrift", "name": "acme"}, "spec": {"type": "LoadBalancer"}}]}\n' >"$fake/ns-services.json"
+run=kind-unit-$(stamp 8)
+rc=0
+run_once "$run" "$budget" || rc=$?
+expect "with neither, usage isn't measured, with the reason" t '(.usage.measured | not) and (.usage.note | test("no metrics API")) and (.totals | has("usage_cpu_peak_m") | not)'
+expect "and the peaks unread fail the run, with the reason" sh -c "test $rc = 1 && grep -q \"every SetDrift container's cAdvisor peaks, no reading of any\" '$tmp/end.err'"
+rm -f "$fake/cadvisor-nousage"
 rm -f "$fake/ns-services.json"
 
 say "an API that's down at the end"
@@ -1103,7 +1145,10 @@ for wait in 1 37; do
   expect "and leaves no raw folder or half an inventory" sh -c "! ls '$tmp/runs/$run/footprint/' | grep -Eq '^raw-|\.part$|inventory-end'"
   expect "and no proxy socket folder is left in /tmp" proxy_dirs_gone "$tmp/runs/$run/footprint/proxy-dirs.txt"
   expect "a sampler stuck in a call is stopped" sh -c "! kill -0 $sampler 2>/dev/null"
-  expect "and no call it started is left running" sh -c "sleep 1; test -s '$fake/hang.pids' && ! ps -o pid= -p \"\$(tr ' ' '\\n' <'$fake/hang.pids' | paste -sd, -)\" >/dev/null"
+  sleep 1
+  expect "and no call it started is left running" sh -c "test -s '$fake/hang.pids' && ! ps -o pid= -p \"\$(tr ' ' '\\n' <'$fake/hang.pids' | paste -sd, -)\" >/dev/null"
+  # what's left, if anything, named for the log
+  ps -o pid=,ppid=,pgid=,args= -p "$(tr ' ' '\n' <"$fake/hang.pids" | paste -sd, -)" 2>/dev/null | sed 's/^/    left running: /' >&2 || true
   rm -f "$fake/hang.pids"
 done
 
@@ -1125,7 +1170,9 @@ rc=0
 fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-broken 2>/dev/null || rc=$?
 mv "$fake/namespaces.ok" "$fake/namespaces.json"
 expect "begin fails" test "$rc" != 0
-expect "and remembers no folder" test ! -f "$tmp/runs/footprint-current-setdrift-e2e-broken"
+broken=$(sed -n 1p "$tmp/runs/footprint-current-setdrift-e2e-broken" 2>/dev/null || true)
+expect "and remembers only its own folder, which records the failure" sh -c "test -n '$broken' && grep -q 'the begin inventory or the cluster.s baseline, which stopped with an error' '$broken/footprint/failed.txt'"
+rm -f "$tmp/runs/footprint-current-setdrift-e2e-broken"
 expect "and leaves no raw folder" sh -c "! ls -d '$tmp'/runs/eks-footprint-*/footprint/raw-* 2>/dev/null"
 rm -rf "$tmp"/runs/eks-footprint-*
 run=kind-markfail-$(stamp 64)
@@ -1183,23 +1230,24 @@ rc=0
 make_target e2e-down E2E_FOOTPRINT=1 2>"$tmp/mk.err" || rc=$?
 expect "make e2e-down fails a session that installs SetDrift with no footprint begun, and still tears down" sh -c "test $rc = 1 && grep -qx down '$fake/cluster-calls' && grep -q 'no footprint was begun' '$tmp/mk.err'"
 : >"$fake/cluster-calls"
-make_target e2e-ready E2E_FOOTPRINT=1 2>/dev/null
-mk=$(cat "$tmp/runs/footprint-current-setdrift-e2e-mk" 2>/dev/null || true)
-expect "make e2e-ready begins one for a session that installs SetDrift" test -n "$mk" -a -d "$mk/footprint"
+rc=0
+make_target e2e-ready E2E_FOOTPRINT=1 2>/dev/null || rc=$?
+mk=$(sed -n 1p "$tmp/runs/footprint-current-setdrift-e2e-mk" 2>/dev/null || true)
+expect "make e2e-ready begins one for a session that installs SetDrift, with status 0 ($rc)" test "$rc" = 0 -a -n "$mk" -a -d "$mk/footprint"
 echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$mk/footprint/leftovers.jsonl"
 rc=0
 FOOTPRINT_BUDGET=$budget make_target e2e-down E2E_FOOTPRINT=1 2>"$tmp/mk.err" || rc=$?
-expect "and make e2e-down ends it, writes footprint.json and tears down" sh -c "test -s '$mk/footprint.json' && grep -qx down '$fake/cluster-calls' && grep -q 'footprint: within budget' '$tmp/mk.err'"
-expect "with end's status ($rc)" test "$rc" = 0
+expect "and make e2e-down ends it within budget with status 0 ($rc), writes footprint.json and tears down" \
+  sh -c "test $rc = 0 && test -s '$mk/footprint.json' && grep -qx down '$fake/cluster-calls' && grep -q 'footprint: within budget' '$tmp/mk.err'"
 fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-137 2>/dev/null
-auto=$(cat "$tmp/runs/footprint-current-setdrift-e2e-137")
+auto=$(sed -n 1p "$tmp/runs/footprint-current-setdrift-e2e-137")
 expect "begin --keep auto makes an eks-footprint folder, remembered by the cluster's name" test -d "$auto/footprint"
 expect "a second begin on the same cluster goes on with the first" sh -c "'$here/footprint.sh' begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-137 2>&1 | grep -q 'already measuring setdrift-e2e-137'"
-expect "and keeps its folder" test "$(cat "$tmp/runs/footprint-current-setdrift-e2e-137")" = "$auto"
+expect "and keeps its folder" test "$(sed -n 1p "$tmp/runs/footprint-current-setdrift-e2e-137")" = "$auto"
 : >"$fake/uid"
 calls_before=$(wc -l <"$fake/calls")
 fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-137 2>"$tmp/begin.err" || true
-expect "a UID that can't be read keeps the measurement going on" sh -c "grep -q \"can't read setdrift-e2e-137's UID, going on\" '$tmp/begin.err' && test \"\$(cat '$tmp/runs/footprint-current-setdrift-e2e-137')\" = '$auto'"
+expect "a UID that can't be read keeps the measurement going on" sh -c "grep -q \"can't read setdrift-e2e-137's UID, going on\" '$tmp/begin.err' && test \"\$(sed -n 1p '$tmp/runs/footprint-current-setdrift-e2e-137')\" = '$auto'"
 expect "after three tries" test "$(tail -n +$((calls_before + 1)) "$fake/calls" | grep -c '^get namespace kube-system')" = 3
 expect "and the sampler still runs" sh -c "kill -0 \$(cat '$auto/footprint/sampler.pid')"
 echo 11111111-aaaa-bbbb-cccc-000000000002 >"$fake/uid"
@@ -1207,7 +1255,7 @@ sleep 1
 # the output goes to a file first, a grep -q on a pipe would stop footprint.sh at its next line
 fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-137 2>"$tmp/begin.err" || true
 expect "a begin on a new cluster of the same name doesn't join the old one" grep -q 'measured another cluster' "$tmp/begin.err"
-auto2=$(cat "$tmp/runs/footprint-current-setdrift-e2e-137")
+auto2=$(sed -n 1p "$tmp/runs/footprint-current-setdrift-e2e-137")
 expect "it starts a folder of its own" test "$auto2" != "$auto"
 expect "with the new cluster's UID" jq -e '.cluster_uid == "11111111-aaaa-bbbb-cccc-000000000002"' "$auto2/footprint/run.json"
 expect "and the old sampler stops" sh -c "sleep 3; ! kill -0 \$(cat '$auto/footprint/sampler.pid') 2>/dev/null"
@@ -1215,15 +1263,64 @@ expect "and the old sampler stops" sh -c "sleep 3; ! kill -0 \$(cat '$auto/footp
 cp "$auto2/footprint/sampler.pid" "$auto/footprint/sampler.pid"
 expect "a live sampler of another run folder doesn't read as this folder's" bash -c "! (source '$here/e2e-lib.sh'; eval \"\$(sed -n '/^fp_sampler_alive()/,/^}/p' '$here/footprint.sh')\"; fp_sampler_alive '$auto/footprint')"
 expect "while the new folder's own does" bash -c "source '$here/e2e-lib.sh'; eval \"\$(sed -n '/^fp_sampler_alive()/,/^}/p' '$here/footprint.sh')\"; fp_sampler_alive '$auto2/footprint'"
-FOOTPRINT_BUDGET=$budget fp end --cluster setdrift-e2e-137 2>/dev/null || true
-expect "end --cluster finds it and writes footprint.json" test -s "$auto2/footprint.json"
+echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$auto2/footprint/leftovers.jsonl"
+rc=0
+FOOTPRINT_BUDGET=$budget fp end --cluster setdrift-e2e-137 2>"$tmp/end.err" || rc=$?
+[[ $rc == 0 ]] || grep -E 'FAILED|OVER BUDGET' "$tmp/end.err" | sed 's/^/    end: /' >&2
+expect "end --cluster finds it, passes ($rc) and writes footprint.json" test "$rc" = 0 -a -s "$auto2/footprint.json"
 expect "and forgets it" test ! -f "$tmp/runs/footprint-current-setdrift-e2e-137"
 printf '0\n' >"$auto/footprint/sampler.pid"
-echo "$auto" >"$tmp/runs/footprint-current-setdrift-e2e-137"
+printf '%s\n%s\n' "$auto" "$(sed -n 's/^fp_session=//p' "$auto/footprint/run.env")" >"$tmp/runs/footprint-current-setdrift-e2e-137"
 echo 11111111-aaaa-bbbb-cccc-000000000001 >"$fake/uid"
 fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-137 2>"$tmp/begin.err" || true
 expect "a sampler pid of 0 never reads as alive, so begin starts again" sh -c "! grep -q 'already measuring' '$tmp/begin.err' && grep -q 'measuring SetDrift' '$tmp/begin.err'"
 FOOTPRINT_BUDGET=$budget fp end --cluster setdrift-e2e-137 2>/dev/null || true
+
+say "a pointer is its session's, and an end refuses one that isn't"
+ptr=$tmp/runs/footprint-current-setdrift-e2e-138
+# begin_auto begins a --keep auto footprint of setdrift-e2e-138 and prints its folder
+begin_auto() { fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-138 2>/dev/null; sed -n 1p "$ptr"; }
+a1=$(begin_auto)
+expect "the pointer names the folder and the session in its run.env" test "$(sed -n 2p "$ptr")" = "$(sed -n 's/^fp_session=//p' "$a1/footprint/run.env")"
+expect "and the session id is a real one" grep -Eq '^fp_session=[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+$' "$a1/footprint/run.env"
+# end_138 ends by the cluster as make e2e-down does, in a session that installs SetDrift, giving back its status
+end_138() { local rc=0; E2E_FOOTPRINT=1 FOOTPRINT_BUDGET=$budget fp end --cluster setdrift-e2e-138 --cloud eks 2>"$tmp/end.err" || rc=$?; return "$rc"; }
+good=$(cat "$ptr")
+printf '%s\n%s\n' "$a1" other-session >"$ptr"
+rc=0; end_138 || rc=$?
+expect "a pointer whose session isn't its folder's fails the end, with the reason" sh -c "test $rc = 1 && grep -q \"is session other-session's, but .* holds session\" '$tmp/end.err' && test ! -e '$a1/footprint.json'"
+echo "$a1" >"$ptr"
+rc=0; end_138 || rc=$?
+expect "so does a pointer from before session ids" sh -c "test $rc = 1 && grep -q 'names no session' '$tmp/end.err'"
+FOOTPRINT_BUDGET=$budget fp check --cluster setdrift-e2e-138 2>"$tmp/end.err" && rc=0 || rc=$?
+expect "and check refuses it too" sh -c "test $rc = 1 && grep -q 'names no session' '$tmp/end.err'"
+printf '%s\n' "$good" >"$ptr"
+echo 11111111-aaaa-bbbb-cccc-000000000009 >"$fake/uid"
+rc=0; end_138 || rc=$?
+expect "a pointer to another cluster of the same name fails the end" sh -c "test $rc = 1 && grep -q 'measured another cluster named setdrift-e2e-138' '$tmp/end.err'"
+: >"$fake/uid"
+rc=0; end_138 || rc=$?
+expect "and one whose cluster UID can't be read fails closed" sh -c "test $rc = 1 && grep -q \"UID can't be read\" '$tmp/end.err'"
+echo 11111111-aaaa-bbbb-cccc-000000000001 >"$fake/uid"
+rc=0
+FOOTPRINT_BUDGET=$budget fp end --cluster setdrift-e2e-138 --cloud eks 2>"$tmp/end.err" || rc=$?
+expect "a session that installs no SetDrift doesn't check another session's pointer, and says so" sh -c "test $rc = 0 && grep -q \"installs no SetDrift, so it doesn't check $a1\" '$tmp/end.err' && test ! -e '$a1/footprint.json'"
+expect "it stops that sampler and forgets the pointer, as the cluster goes down" sh -c "test ! -f '$ptr' && ! kill -0 \$(cat '$a1/footprint/sampler.pid') 2>/dev/null"
+expect "and writes nothing in that folder but the stop file" test ! -e "$a1/footprint/failed.txt"
+# a begin that fails after its folder is made, its first inventory crashing, with an earlier session's pointer left behind
+a2=$(begin_auto)
+touch "$a2/footprint/stop"
+sleep 2
+cp "$fake/namespaces.json" "$fake/namespaces.ok"
+echo '{"items": [' >"$fake/namespaces.json"
+rc=0
+fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-138 2>"$tmp/begin.err" || rc=$?
+mv "$fake/namespaces.ok" "$fake/namespaces.json"
+a3=$(sed -n 1p "$ptr" 2>/dev/null || true)
+expect "a begin that fails forgets the earlier session's pointer" sh -c "test $rc != 0 && grep -q 'forgetting $a2' '$tmp/begin.err' && test -n '$a3' && test '$a3' != '$a2'"
+rc=0; end_138 || rc=$?
+expect "and its end fails on its own folder, never passing on the earlier session's data" sh -c "test $rc = 1 && grep -q 'no run.json or begin inventory' '$tmp/end.err' && ! grep -q 'within budget' '$tmp/end.err' && test ! -e '$a2/footprint.json'"
+rm -f "$ptr"
 
 ((fails == 0)) || { say "$fails failed"; exit 1; }
 say "all passed"

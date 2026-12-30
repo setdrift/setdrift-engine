@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # measures SetDrift's footprint on a one-node kind cluster, for free, and checks footprint.json: the Guarded install (topology=split), a collector
-# and a gatekeeper from the released images by digest, against a stand-in ingest, with metrics-server so usage is sampled
+# and a gatekeeper from the released images by digest, against a stand-in ingest, with metrics-server as the usage fallback; usage and peaks come from the kubelet's cAdvisor
 # the footprint begins before the install, as in a cloud run, and the agent snapshots a small shop namespace that changes every 30 seconds
 #
 #   test/e2e/footprint-test.sh            create, measure, check, delete
@@ -215,7 +215,10 @@ check "it found the collector and the gatekeeper, two pods" fj '.totals.pods == 
 check "it names the kind of run and the cluster" jq -e --arg name "$name" '.run_kind == "kind-footprint" and .cluster == $name and (.cluster_uid | length) > 0' "$e2e_keep/footprint.json"
 check "it measured from the inventory after install" fj '.measured_at != "begin"'
 check "it summed requests and limits" fj '.totals.requests_cpu_m > 0 and .totals.requests_memory_mib > 0 and .totals.limits_memory_mib > 0'
-check "it sampled usage through metrics-server" fj '.usage.measured and .usage.samples >= 3 and .totals.usage_memory_peak_mib > 0'
+check "it read usage from the kubelet's cAdvisor, not the metrics API's average" fj '.usage.measured and .usage.source == "cadvisor" and .usage.samples >= 3 and .totals.usage_memory_peak_mib > 0'
+check "every long-running container has its p50 to max, its memory peak and its limit's percent" fj '.peaks.measured and ([.peaks.containers[] | select(.kind == "long-running")] | length) >= 2 and ([.peaks.containers[] | select(.kind == "long-running") | (.memory_peak_mib > 0 and .memory_mib.p99 > 0 and (.cpu_m | has("p90")))] | all)'
+check "no long-running container went unread" fj '[.peaks.unsampled[] | select(endswith("(long-running)"))] | length == 0'
+check "the report has the peaks table" grep -q '^### Peaks per container on kind' "$e2e_keep/report.md"
 check "it read both images' sizes from the registry" fj '.totals.images == 2 and ([.images[] | select(.readable and .bytes > 1000000)] | length) == 2'
 check "it found the agent's ClusterRole, binding and rules" fj '.totals.cluster_roles >= 1 and .totals.bindings >= 1 and .totals.rbac_rules >= 1 and .totals.rbac_resources > 10'
 check "it found the NetworkPolicies, ServiceAccounts besides the default one, and the buffer claim" fj '.totals.network_policies >= 2 and .totals.service_accounts >= 1 and .totals.pvcs >= 1 and (.objects.serviceAccounts | map(endswith("/default")) | any | not)'
@@ -237,6 +240,7 @@ check "no proxy socket folder was left in /tmp" sh -c "while read -r d; do test 
 check "no binding to an aggregated or missing role" fj '.totals.rbac_unresolved == 0 and .totals.rbac_aggregated == 0'
 check "no CronJob kept more than its history limits" fj '(.cronjob_history.over_limits | length) == 0'
 check "the sampler stopped" sh -c "! kill -0 \$(cat '$e2e_keep/footprint/sampler.pid') 2>/dev/null"
+check "and nothing of its process group is left" sh -c "! pgrep -g \$(cat '$e2e_keep/footprint/sampler.pid') >/dev/null"
 
 say "$checks_ok passed, $checks_failed failed, footprint.json in $e2e_keep"
 [ "$checks_failed" = 0 ]

@@ -15,7 +15,9 @@
 #   footprint.sh leftovers [--stage cluster] --keep <run folder> --namespaces <ns,ns>   once the namespaces are deleted too, finds them, and anything
 #                                                    of SetDrift's tied to them, still anywhere on the cluster
 #
-# begin with --keep auto makes a run folder named <cloud>-footprint-<time> and remembers it by cluster, so a later mark or end needs only --cluster, as the EKS make targets do
+# begin with --keep auto makes a run folder named <cloud>-footprint-<time> and remembers it by cluster with a session id, so a later mark or end needs only --cluster,
+# as the EKS make targets do; a command that finds its folder that way fails unless the folder holds that session's settings and begin's data and the cluster's UID
+# matches, and an end in a session that installs no SetDrift stops another session's sampler and forgets its pointer, without checking it
 # end writes footprint.json and footprint-diff.json, the diff with the last footprint.json kept for the same cloud, kind of run and cluster, into the run folder,
 # and adds a short table to report.md there; it exits 1 when an item is over its budget, a SetDrift container was OOMKilled or the budget file is wrong,
 # and warns at 80%; a measurement that fails or a check that crashes exits non-zero too, with the reason, since a check passes only on what it measured,
@@ -24,7 +26,10 @@
 #
 # the namespaces are the release namespaces, setdrift and setdrift-agent in the e2e runs; cluster-scoped objects count when SetDrift's labels,
 # a Helm release in one of those namespaces, a setdrift name or a binding to a SetDrift ServiceAccount mark them
-# usage comes from the metrics API (metrics-server) every FOOTPRINT_INTERVAL seconds (30); without it the run notes that and goes on
+# usage comes from the kubelet's cAdvisor, read-only through the API server's node proxy, every FOOTPRINT_CADVISOR_INTERVAL seconds (5) and once more
+# just before the teardown: every container in the namespaces, init and Job containers too, at p50, p90, p95, p99 and max, the kernel's memory peak,
+# and its percent of the container's limit, a warning over 80%; a run with SetDrift running and no reading, or a long-running container with none, fails;
+# the metrics API's windowed average (metrics-server) every FOOTPRINT_INTERVAL seconds (30) is kept only as a fallback
 # a Secret is only ever listed as a Table with includeObject=None, through kubectl proxy on a private socket and curl, so no value or annotation
 # crosses the wire; every listing of names alone in the leftovers checks is read the same way
 # end's inventory and the registry reads are best effort, one try per call, and stop at FOOTPRINT_END_SECONDS (120), so a sick cluster never holds up its teardown
@@ -65,6 +70,8 @@ fp_cleanup() {
   if [[ ${cmd:-} == end || ${cmd:-} == check ]] && ((rc != 0)) && [[ -z $fp_breach ]]; then
     say "footprint: FAILED: the measurement stopped with an error (status $rc), so the footprint wasn't checked"
   fi
+  # an end that stops with an error still stops its own sampler, with all of its process group, so nothing of the run outlives it
+  if [[ ${cmd:-} == end && -n ${fp_end_owns:-} && -d ${fp_dir:-} ]] && ((rc != 0)); then fp_stop_sampler || true; fi
   exit "$rc"
 }
 trap fp_cleanup EXIT
@@ -110,10 +117,18 @@ fp_k() {
 fp_retry_kube() { E2E_RETRY_FIRST_PAUSE=${E2E_RETRY_FIRST_PAUSE:-5} retry kube 60 -- fp_timeout 70 kubectl --context "$fp_context" --request-timeout=60s "$@"; }
 
 # fp_tree takes a pid and holds it and every process under it still, so none starts another, and prints them
+# a STOP is delivered in its own time, on Linux often after kill returns, so its children are listed only once it shows stopped, T, or is gone,
+# else a child it forks in between is missed
 fp_tree() {
-  local child
+  local child st n=0
   kill -STOP "$1" 2>/dev/null || return 0
   echo "$1"
+  while ((n < 50)); do
+    st=$(ps -o stat= -p "$1" 2>/dev/null) || break
+    [[ $st != T* && $st != Z* ]] || break
+    sleep 0.02
+    n=$((n + 1))
+  done
   for child in $(pgrep -P "$1" 2>/dev/null); do fp_tree "$child"; done
 }
 
@@ -579,7 +594,8 @@ fp_pod_filter='select(.metadata.uid) | {uid: .metadata.uid, name: (.metadata.nam
     reason: (.state.terminated.reason // ""), exitCode: (.state.terminated.exitCode // null), lastReason: (.lastState.terminated.reason // ""),
     started: (.state.terminated.startedAt // null | if . then (try fromdateiso8601 catch null) else null end),
     finished: (.state.terminated.finishedAt // null | if . then (try fromdateiso8601 catch null) else null end),
-    lastFinished: (.lastState.terminated.finishedAt // null | if . then (try fromdateiso8601 catch null) else null end)}]}'
+    lastFinished: (.lastState.terminated.finishedAt // null | if . then (try fromdateiso8601 catch null) else null end)}],
+  limits: [((.spec.initContainers // []) + (.spec.containers // []))[] | {name, cpu: (.resources.limits.cpu // null), memory: (.resources.limits.memory // null)}]}'
 
 # fp_watch takes a kind, a namespace, a file and a jq filter, and writes a record of each change the API server sends until the stop file
 # each watch ends after 5 minutes and starts again, so a dropped connection is picked up
@@ -609,10 +625,58 @@ fp_watch() {
   done
 }
 
+# fp_cadvisor_lines takes a sample's time and a namespace pattern and reads the kubelet's cAdvisor text on stdin, printing
+# <time> <cAdvisor ms or -> <metric> <namespace> <pod> <container> <cgroup id> <value> for each SetDrift container's CPU seconds, memory working set
+# and the kernel's memory peak (container_memory_max_usage_bytes, from memory.peak on cgroup v2 where the kernel has it), and nothing else
+# shellcheck disable=SC2016 # awk's own $ stays in single quotes
+fp_cadvisor_awk='
+function lv(s, k,   p, r) { p = index(s, "," k "=\""); if (!p) return ""; r = substr(s, p + length(k) + 3); return substr(r, 1, index(r, "\"") - 1) }
+/^container_(cpu_usage_seconds_total|memory_working_set_bytes|memory_max_usage_bytes)\{/ {
+  i = index($0, "{"); j = index($0, "}"); m = substr($0, 1, i - 1); lab = "," substr($0, i + 1, j - i - 1)
+  ns = lv(lab, "namespace"); pod = lv(lab, "pod"); c = lv(lab, "container"); id = lv(lab, "id"); cpu = lv(lab, "cpu")
+  if (c == "" || c == "POD" || pod == "" || ns !~ nsre || (cpu != "" && cpu != "total")) next
+  if (id == "") id = "-"
+  n = split(substr($0, j + 1), f, " "); if (n < 1) next
+  print t, (n >= 2 ? f[2] : "-"), m, ns, pod, c, id, f[1]
+}'
+fp_cadvisor_lines() { awk -v t="$1" -v nsre="^($2)\$" "$fp_cadvisor_awk"; }
+
+# fp_cadvisor_read takes a sample's time and adds each SetDrift container's cAdvisor reading on every node running a SetDrift pod to cadvisor-samples.txt,
+# read-only, through the API server's node proxy; it fails when the pods or a node can't be read, writing nothing for that node, so no reading is cut short
+# fp_cad_deadline, when set, is the Unix time its calls stop at, as end's deadline; a call it leaves no time for fails
+fp_cad_deadline=""
+fp_cad_secs() {
+  local left
+  [[ -n $fp_cad_deadline ]] || { echo 25; return 0; }
+  left=$((fp_cad_deadline - $(date +%s)))
+  ((left > 0)) || return 1
+  echo $((left < 25 ? left : 25))
+}
+fp_cadvisor_read() {
+  local t=$1 nsre nodes="" ns node rc=0 tmp=$fp_dir/cadvisor-node.tmp secs
+  nsre=$(tr ',' '|' <<<"$fp_namespaces")
+  for ns in ${fp_namespaces//,/ }; do
+    nodes+=$'\n'$(secs=$(fp_cad_secs) && fp_timeout "$secs" kubectl --context "$fp_context" --request-timeout=20s -n "$ns" get pods -o json 2>/dev/null |
+      jq -r '.items[].spec.nodeName // empty') || { echo "footprint: the pods of $ns at $t couldn't be read for cAdvisor" >>"$fp_dir/sampler.log"; rc=1; }
+  done
+  for node in $(sort -u <<<"$nodes"); do
+    if secs=$(fp_cad_secs) && fp_timeout "$secs" kubectl --context "$fp_context" --request-timeout=20s get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$tmp" 2>/dev/null; then
+      fp_cadvisor_lines "$t" "$nsre" <"$tmp" >>"$fp_dir/cadvisor-samples.txt" || rc=1
+    else
+      echo "footprint: node $node's cAdvisor at $t couldn't be read" >>"$fp_dir/sampler.log"
+      echo "$t $node" >>"$fp_dir/cadvisor-failed.txt"
+      rc=1
+    fi
+  done
+  rm -f "$tmp"
+  return "$rc"
+}
+
 # fp_sample runs until end touches the stop file, FOOTPRINT_MAX_HOURS pass or the cluster hasn't answered for FOOTPRINT_UNREACHABLE_SECONDS,
-# writing each SetDrift container's usage, and, through watches, every Job and pod change
+# writing each SetDrift container's cAdvisor reading every FOOTPRINT_CADVISOR_INTERVAL seconds (5), the metrics API's windowed average every
+# FOOTPRINT_INTERVAL (30) as a fallback, and, through watches, every Job and pod change
 fp_sample() {
-  local deadline t ns slept last_ok watchers=() w
+  local deadline t ns slept last_ok watchers=() w next_top=0 tick=${FOOTPRINT_CADVISOR_INTERVAL:-5}
   deadline=$(($(date +%s) + ${FOOTPRINT_MAX_HOURS:-6} * 3600))
   last_ok=$(date +%s)
   for ns in ${fp_namespaces//,/ }; do
@@ -632,13 +696,18 @@ fp_sample() {
     fi
     # a sample that fails is one point fewer, logged with its time in sampler.log; usage a budget sets with no sample at all fails the check,
     # and the sampler stops, which fails it too, once the cluster hasn't answered for FOOTPRINT_UNREACHABLE_SECONDS
-    for ns in ${fp_namespaces//,/ }; do
-      fp_timeout 40 kubectl --context "$fp_context" --request-timeout=30s top pod -n "$ns" --containers --no-headers 2>/dev/null |
-        awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" ||
-        echo "footprint: the usage sample of $ns at $t failed" >>"$fp_dir/sampler.log"
-    done
-    slept=0
-    while ((slept < ${FOOTPRINT_INTERVAL:-30})) && [[ -d $fp_dir && ! -f $fp_dir/stop ]]; do
+    # a cAdvisor read that fails is logged and counted in cadvisor-failed.txt; a container with no reading at all is named in the report
+    fp_cadvisor_read "$t" || true
+    if ((t >= next_top)); then
+      next_top=$((t + ${FOOTPRINT_INTERVAL:-30}))
+      for ns in ${fp_namespaces//,/ }; do
+        fp_timeout 40 kubectl --context "$fp_context" --request-timeout=30s top pod -n "$ns" --containers --no-headers 2>/dev/null |
+          awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" ||
+          echo "footprint: the usage sample of $ns at $t failed" >>"$fp_dir/sampler.log"
+      done
+    fi
+    slept=$(($(date +%s) - t))
+    while ((slept < tick)) && [[ -d $fp_dir && ! -f $fp_dir/stop ]]; do
       sleep 1
       slept=$((slept + 1))
     done
@@ -648,6 +717,12 @@ fp_sample() {
     echo "the sampler, stopped after FOOTPRINT_MAX_HOURS (${FOOTPRINT_MAX_HOURS:-6})" >>"$fp_dir/sampler-stopped.txt"
   fi
   for w in "${watchers[@]}"; do fp_kill_tree "$w"; done
+  # then anything left in the sampler's own process group, a call whose parent already went, but the sampler itself
+  local p pids
+  if [[ $(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ') == "$$" ]]; then
+    pids=$(pgrep -g $$ 2>/dev/null || true)
+    for p in $pids; do [[ $p == "$$" || $p == "$BASHPID" ]] || kill -KILL "$p" 2>/dev/null || true; done
+  fi
 }
 
 # fp_load_at takes a run folder and reads the settings begin wrote into its footprint folder
@@ -657,8 +732,10 @@ fp_load_at() {
 }
 
 # fp_load reads the settings begin wrote into the footprint folder
+# a file that doesn't parse is refused before it's sourced, since bash 3.2 ends the whole script on a syntax error in a sourced file
 fp_load() {
   [[ -f $fp_dir/run.env ]] || return 1
+  bash -n "$fp_dir/run.env" 2>/dev/null || return 1
   # shellcheck source=/dev/null
   source "$fp_dir/run.env"
 }
@@ -673,18 +750,62 @@ fp_sampler_alive() {
   [[ $command == *"footprint.sh sample --keep $(dirname "$1")" ]]
 }
 
-# a sampler that isn't running when end stops it, with no record of why it stopped, died mid-run and measured less, so it's recorded in failed.txt
+# fp_group_alive takes a process group and succeeds when a process in it still runs, a zombie counts as gone
+fp_group_alive() {
+  local pids
+  pids=$(pgrep -g "$1" 2>/dev/null || true)
+  # shellcheck disable=SC2086 # one pid per word
+  [[ -n $pids ]] && fp_any_alive $pids
+}
+
+# fp_kill_group takes a sampler's pid, which leads its own process group, and stops everything in that group: TERM, then FP_KILL_GRACE seconds (3),
+# then KILL; it succeeds only once nothing in the group runs
+fp_kill_group() {
+  local left
+  fp_group_alive "$1" || return 0
+  kill -TERM -- "-$1" 2>/dev/null || true
+  kill -CONT -- "-$1" 2>/dev/null || true
+  left=$((${FP_KILL_GRACE:-3} * 10))
+  while ((left > 0)) && fp_group_alive "$1"; do
+    sleep 0.1
+    left=$((left - 1))
+  done
+  kill -KILL -- "-$1" 2>/dev/null || true
+  for left in 1 2 3 4 5 6 7 8 9 10; do
+    fp_group_alive "$1" || return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+# fp_stop_sampler stops the sampler and every process under it, grandchildren too, by its process group
+# a sampler that isn't running when end stops it, with no record of why it stopped, died mid-run and measured less, so it's recorded in failed.txt;
+# anything of its group still running once it's stopped is recorded too, since it could still write to the footprint folder
+# with quiet, for another session's folder, it records nothing there but the stop file
 fp_stop_sampler() {
-  local pid
-  if ! fp_sampler_alive "$fp_dir" && [[ ! -f $fp_dir/stop && ! -s $fp_dir/sampler-stopped.txt ]]; then
+  local pid alive="" quiet=${1:-}
+  pid=$(cat "$fp_dir/sampler.pid" 2>/dev/null || true)
+  if fp_sampler_alive "$fp_dir"; then
+    alive=1
+  elif [[ -z $quiet && ! -f $fp_dir/stop && ! -s $fp_dir/sampler-stopped.txt ]]; then
     echo "the sampler, which wasn't running at the end and left no reason" >>"$fp_dir/failed.txt"
   fi
   touch "$fp_dir/stop"
-  fp_sampler_alive "$fp_dir" || return 0
-  pid=$(cat "$fp_dir/sampler.pid")
-  # the sampler sees the stop file within a second or two; one stuck in a kubectl call is stopped with its watches and calls
-  for _ in 1 2 3 4 5; do fp_sampler_alive "$fp_dir" || return 0; sleep 1; done
-  fp_kill_tree "$pid"
+  # only a group this run's sampler led: its pid checked by fp_sampler_alive, or, once it's gone, a member still running footprint.sh sample for this run
+  [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)) || return 0
+  [[ -n $alive ]] || fp_group_ours "$pid" || return 0
+  # the sampler sees the stop file within a second or two and stops its watches; one stuck in a kubectl call is stopped with its group
+  for _ in 1 2 3 4 5; do fp_sampler_alive "$fp_dir" || break; sleep 1; done
+  fp_kill_group "$pid" || [[ -n $quiet ]] || echo "the sampler's processes, which were still running after a KILL" >>"$fp_dir/failed.txt"
+}
+
+# fp_group_ours takes a process group and succeeds when a process in it runs footprint.sh sample for this run folder
+fp_group_ours() {
+  local p
+  for p in $(pgrep -g "$1" 2>/dev/null || true); do
+    [[ $(ps -ww -p "$p" -o command= 2>/dev/null || true) != *"footprint.sh sample --keep $(dirname "$fp_dir")" ]] || return 0
+  done
+  return 1
 }
 
 # fp_uid prints the UID of the cluster's kube-system namespace, which tells one cluster from another of the same name, or nothing after three tries
@@ -722,8 +843,57 @@ done
 fp_cluster=${fp_cluster:-$fp_context}
 # the run folder begin made with --keep auto, remembered per cluster for the commands after it
 fp_pointer=$fp_cache/footprint-current-${fp_cluster:-none}
-if [[ -z $fp_keep && -n $fp_cluster && $cmd != begin && -f $fp_pointer ]]; then fp_keep=$(cat "$fp_pointer"); fi
+# the pointer holds the run folder on its first line and the session id begin gave it on its second; fp_pointed is set when a command found its folder by it
+fp_pointed="" fp_pointer_session=""
+if [[ -z $fp_keep && -n $fp_cluster && $cmd != begin && -f $fp_pointer ]]; then
+  fp_keep=$(sed -n 1p "$fp_pointer")
+  fp_pointer_session=$(sed -n 2p "$fp_pointer")
+  fp_pointed=1
+fi
 budget=${FOOTPRINT_BUDGET:-$fp_here/footprint-budget.yaml}
+
+# fp_pointer_refused, for a folder found by the pointer, prints why it can't be this session's measurement, or nothing when it can:
+# the pointer must name a session, the folder must hold that session's settings and its begin's data, and the cluster must be the one it measured
+fp_pointer_refused() {
+  local keep=$fp_keep env_session="" rec_uid now_uid
+  if [[ -z $fp_pointer_session ]]; then
+    echo "the pointer $fp_pointer names no session, as one left before session ids does; delete it once"
+    return 0
+  fi
+  if [[ ! -d $keep/footprint ]]; then
+    echo "the pointer $fp_pointer names $keep, which has no footprint folder"
+    return 0
+  fi
+  env_session=$(fp_dir=$keep/footprint; fp_load >/dev/null 2>&1 && echo "${fp_session:-}") || true
+  if [[ $env_session != "$fp_pointer_session" ]]; then
+    echo "the pointer $fp_pointer is session ${fp_pointer_session}'s, but $keep holds session ${env_session:-none}'s"
+    return 0
+  fi
+  if [[ ! -s $keep/footprint/run.json || ! -s $keep/footprint/inventory-begin.json ]]; then
+    echo "$keep has no run.json or begin inventory, so session $fp_pointer_session's begin measured nothing"
+    return 0
+  fi
+  rec_uid=$(jq -r '.cluster_uid // ""' "$keep/footprint/run.json" 2>/dev/null || true)
+  now_uid=$(fp_timeout 15 kubectl --context "$fp_context" --request-timeout=10s get namespace kube-system -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+  if [[ -z $rec_uid || -z $now_uid ]]; then
+    echo "the cluster's UID can't be read (${now_uid:-unread} now, ${rec_uid:-unread} at begin), so $keep can't be shown to be this cluster's"
+  elif [[ $rec_uid != "$now_uid" ]]; then
+    echo "$keep measured another cluster named $fp_cluster (UID $rec_uid, this one is $now_uid)"
+  fi
+}
+
+# fp_pointer_check, for a folder found by the pointer, reads its settings and fails with the reason when fp_pointer_refused refuses it
+fp_pointer_check() {
+  local why
+  [[ -n $fp_pointed ]] || return 0
+  # the context to read the UID with is the folder's own, from its settings
+  if [[ -d $fp_keep/footprint ]]; then fp_dir=$fp_keep/footprint; fp_load 2>/dev/null || true; fi
+  why=$(fp_pointer_refused)
+  [[ -n $why ]] || return 0
+  fp_breach=1
+  say "footprint: FAILED: $why, so nothing was checked"
+  fp_exit 1
+}
 
 case $cmd in
   begin)
@@ -732,8 +902,10 @@ case $cmd in
     # checking if a footprint begun with --keep auto still samples, if so it goes on, since make e2e-ready runs before each EKS step
     # only on the same cluster: a cluster made again under the same name has another kube-system UID, and the old measurement is stopped
     if [[ $fp_keep == auto && -f $fp_pointer ]]; then
-      old=$(cat "$fp_pointer")
-      if fp_sampler_alive "$old/footprint"; then
+      old=$(sed -n 1p "$fp_pointer")
+      old_session=$(sed -n 2p "$fp_pointer")
+      # joined only when the pointer is the session its folder holds, see fp_pointer_refused
+      if [[ -n $old_session && $(fp_dir=$old/footprint; fp_load >/dev/null 2>&1 && echo "${fp_session:-}") == "$old_session" ]] && fp_sampler_alive "$old/footprint"; then
         old_uid=$(jq -r '.cluster_uid // ""' "$old/footprint/run.json" 2>/dev/null || true)
         if [[ -n $uid && $old_uid == "$uid" ]]; then
           say "footprint: already measuring $fp_cluster in $old"
@@ -748,6 +920,11 @@ case $cmd in
         touch "$old/footprint/stop"
       fi
     fi
+    # an old pointer not joined is forgotten now, so a begin that fails from here leaves no pointer to an earlier session's folder
+    if [[ $fp_keep == auto && -f $fp_pointer ]]; then
+      say "footprint: forgetting $(sed -n 1p "$fp_pointer"), an earlier session's measurement this begin doesn't join"
+      rm -f "$fp_pointer"
+    fi
     run_kind=""
     if [[ $fp_keep == auto ]]; then
       fp_keep=$fp_cache/$fp_cloud-footprint-$(date -u +%Y%m%dT%H%M%SZ)
@@ -757,20 +934,34 @@ case $cmd in
     fp_dir=$fp_keep/footprint
     mkdir -p "$fp_dir"
     rm -f "$fp_dir/stop"
-    printf 'fp_context=%q\nfp_namespaces=%q\nfp_cloud=%q\nfp_cluster=%q\n' "$fp_context" "$fp_namespaces" "$fp_cloud" "$fp_cluster" >"$fp_dir/run.env"
+    # the session id ties the folder to the pointer naming it, so an end can't measure a folder another session's pointer left
+    fp_session=$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM$RANDOM
+    printf 'fp_context=%q\nfp_namespaces=%q\nfp_cloud=%q\nfp_cluster=%q\nfp_session=%q\n' "$fp_context" "$fp_namespaces" "$fp_cloud" "$fp_cluster" "$fp_session" >"$fp_dir/run.env"
+    # remembered as soon as the folder exists, so a begin that fails from here leaves a pointer to its own folder, whose failed.txt fails the end
+    if [[ $(basename "$fp_keep") == "$fp_cloud"-footprint-* ]]; then
+      mkdir -p "$fp_cache"
+      printf '%s\n%s\n' "$fp_keep" "$fp_session" >"$fp_pointer"
+    fi
     jq -n --arg cloud "$fp_cloud" --arg context "$fp_context" --arg cluster "$fp_cluster" --arg uid "$uid" --arg kind "$run_kind" \
       --arg commit "$(git -C "$fp_root" rev-parse --short HEAD 2>/dev/null || true)" --argjson started "$(date +%s)" \
       '{cloud: $cloud, run_kind: $kind, cluster: $cluster, cluster_uid: $uid, context: $context, commit: $commit, started: $started}' >"$fp_dir/run.json"
     say "footprint: measuring SetDrift in $fp_namespaces on $fp_context, kept in $fp_keep"
     fp_collect begin
     fp_baseline
-    nohup "$0" sample --keep "$fp_keep" >/dev/null 2>&1 &
+    # the sampler leads a session and process group of its own, so end stops everything under it by that group, even a call whose parent
+    # already went and left it to init, which a walk of the process tree no longer finds
+    nohup python3 -I -B -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$0" sample --keep "$fp_keep" >/dev/null 2>&1 &
     echo $! >"$fp_dir/sampler.pid"
-    kill -0 "$(cat "$fp_dir/sampler.pid")" 2>/dev/null || { echo "the sampler, which didn't start" >>"$fp_dir/failed.txt"; fp_exit 1; }
-    # remembering the folder only now the first inventory is in and the sampler started
-    if [[ $(basename "$fp_keep") == "$fp_cloud"-footprint-* ]]; then
-      mkdir -p "$fp_cache"
-      echo "$fp_keep" >"$fp_pointer"
+    # started once it leads its own process group and runs footprint.sh, not the python3 that makes the group, so end can stop the whole group
+    sampler=$(cat "$fp_dir/sampler.pid")
+    for _ in $(seq 50); do
+      [[ $(ps -o pgid= -p "$sampler" 2>/dev/null | tr -d ' ') != "$sampler" || $(ps -ww -o command= -p "$sampler" 2>/dev/null) == *os.setsid* ]] || break
+      sleep 0.1
+    done
+    if [[ $(ps -o pgid= -p "$sampler" 2>/dev/null | tr -d ' ') != "$sampler" ]] || ! fp_sampler_alive "$fp_dir"; then
+      echo "the sampler, which didn't start in a process group of its own" >>"$fp_dir/failed.txt"
+      touch "$fp_dir/stop"
+      fp_exit 1
     fi
     ;;
   secrets)
@@ -786,6 +977,7 @@ case $cmd in
     ;;
   mark)
     [[ -n $fp_keep ]] || { say "footprint: no footprint begun for $fp_cluster, skipping mark $label"; fp_exit 0; }
+    fp_pointer_check
     fp_dir=$fp_keep/footprint
     fp_load || { say "footprint: no footprint begun in $fp_keep, skipping mark $label"; fp_exit 0; }
     say "footprint: inventory $label"
@@ -793,6 +985,7 @@ case $cmd in
     ;;
   leftovers)
     [[ -n $fp_keep ]] || { say "footprint: no footprint begun for $fp_cluster, skipping the leftovers check"; fp_exit 0; }
+    fp_pointer_check
     fp_dir=$fp_keep/footprint
     fp_load || { say "footprint: no footprint begun in $fp_keep, skipping the leftovers check"; fp_exit 0; }
     fp_scope=${fp_scope:-$fp_namespaces}
@@ -814,10 +1007,30 @@ case $cmd in
     if e2e_installs_setdrift "$fp_cloud"; then echo yes; else echo no; fi
     ;;
   end | check)
+    # a session that installs no SetDrift never checks a measurement its pointer names, it's another session's; end cleans it up, since the
+    # cluster goes down after it, stopping its sampler and forgetting the pointer, and says so; the folder stays
+    if [[ -n $fp_pointed && -n $fp_cloud ]] && ! e2e_installs_setdrift "$fp_cloud"; then
+      say "footprint: this session installs no SetDrift, so it doesn't check $fp_keep, session ${fp_pointer_session:-unknown}'s measurement of $fp_cluster"
+      if [[ $cmd == end ]]; then
+        if [[ -d $fp_keep/footprint ]]; then
+          fp_dir=$fp_keep/footprint
+          fp_stop_sampler quiet
+        fi
+        rm -f "$fp_pointer"
+        say "footprint: stopped its sampler and forgot the pointer, since the cluster goes down; $fp_keep is kept as it was"
+      fi
+      fp_exit 0
+    fi
+    fp_pointer_check
+    # from here the folder is this session's own, see fp_cleanup
+    fp_end_owns=1
+    [[ -z $fp_keep ]] || fp_dir=$fp_keep/footprint
     # a footprint folder whose settings can't be read was begun, so it fails like any measurement that can't be made
     if [[ -n $fp_keep && -d $fp_keep/footprint ]] && ! fp_load_at "$fp_keep"; then
       fp_breach=1
       say "footprint: FAILED: the footprint in $fp_keep has no settings that can be read, so nothing was checked"
+      # its sampler, which needs no settings to find, is stopped all the same, so nothing of the run outlives its end
+      [[ $cmd != end ]] || fp_stop_sampler
       fp_exit 1
     fi
     if [[ -z $fp_keep || ! -d $fp_keep/footprint ]]; then
@@ -836,10 +1049,15 @@ case $cmd in
     if [[ $cmd == end ]]; then
       # everything end does against the cluster and the registries, its inventory and the image size reads, stops at this deadline
       end_deadline=$(($(date +%s) + ${FOOTPRINT_END_SECONDS:-120}))
-      [[ ! -f $fp_pointer ]] || [[ $(cat "$fp_pointer") != "$fp_keep" ]] || rm -f "$fp_pointer"
+      [[ ! -f $fp_pointer ]] || [[ $(sed -n 1p "$fp_pointer") != "$fp_keep" ]] || rm -f "$fp_pointer"
       fp_stop_sampler
       # checking if the API answers, if not the footprint is made from the earlier inventories, so a broken cluster never holds up its teardown
       if fp_timeout 15 kubectl --context "$fp_context" --request-timeout=10s get --raw /readyz >/dev/null 2>&1; then
+        # the last cAdvisor read, just before the teardown, so a container that ran since the last sample is read too; one that fails fails the check
+        # a third of end's time at most, so the end inventory has the rest
+        fp_cad_deadline=$(($(date +%s) + (end_deadline - $(date +%s)) / 3))
+        fp_cadvisor_read "$(date +%s)" || echo "the final cAdvisor read, which failed or ran past end's deadline, see sampler.log" >>"$fp_dir/failed.txt"
+        fp_cad_deadline=""
         fp_end_inventory "$end_deadline"
       else
         say "footprint: the API doesn't answer, measuring from the earlier inventories"

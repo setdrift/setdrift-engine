@@ -728,6 +728,145 @@ def samples(path):
     return by_time, series
 
 
+# a cAdvisor sample line footprint.sh wrote: the time, cAdvisor's own time in ms or -, the metric, namespace, pod, container, cgroup id and value
+CAD_SAMPLE = re.compile(r"^\d+ (\d+|-) container_(cpu_usage_seconds_total|memory_working_set_bytes|memory_max_usage_bytes) \S+ \S+ \S+ \S+ "
+                        r"[0-9.]+([eE][+-]?[0-9]+)?\s*$")
+# the percentiles each container's CPU and memory are given at, with the max
+PERCENTILES = (50, 90, 95, 99)
+
+
+def cadvisor_samples(path):
+    """takes cadvisor-samples.txt and gives back each container instance's readings by (namespace, pod, container, cgroup id):
+    its memory working set at each sample time, the kernel's memory peak, and its CPU seconds at each of cAdvisor's own times;
+    only the last line may be cut short, with no newline after it, and is skipped; any other line that isn't a reading stops the run"""
+    series = {}
+    try:
+        with open(path) as f:
+            lines = f.readlines()
+    except OSError:
+        lines = []
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        if not CAD_SAMPLE.match(line):
+            if n == len(lines) and not line.endswith("\n"):
+                continue
+            raise SystemExit("footprint: line %d of %s isn't a cAdvisor reading: %s" % (n, path, line.strip()[:80]))
+        t, ts, metric, ns, pod, cont, cid, v = line.split()
+        d = series.setdefault((ns, pod, cont, cid), {"ws": {}, "max": 0.0, "cpu": {}})
+        v = float(v)
+        if metric == "container_memory_working_set_bytes":
+            d["ws"][int(t)] = v
+        elif metric == "container_memory_max_usage_bytes":
+            d["max"] = max(d["max"], v)
+        else:
+            # cAdvisor's own time when it gives one, so two reads of one cached reading give no rate
+            d["cpu"].setdefault(int(ts) / 1000.0 if ts != "-" else float(t), (int(t), v))
+    return series
+
+
+def cpu_windows(cpu):
+    """takes one container instance's CPU seconds by cAdvisor time and gives back each window between readings as (start, end, millicores),
+    start and end the sample times; a counter that went back, as after a restart, gives no window"""
+    pts = sorted(cpu.items())
+    out = []
+    for (a, (ta, va)), (b, (tb, vb)) in zip(pts, pts[1:]):
+        if b > a and vb >= va:
+            out.append((ta, tb, (vb - va) / (b - a) * 1000.0))
+    return out
+
+
+def stats(values):
+    """takes numbers and gives back their p50, p90, p95, p99 and max, rounded, or None for none"""
+    if not values:
+        return None
+    d = {"p%d" % p: round(pct(values, p), 1) for p in PERCENTILES}
+    d["max"] = round(max(values), 1)
+    return d
+
+
+def peaks_of(fp, invs, pod_records, cloud):
+    """takes the footprint folder, the inventories and the pod watch's records, and gives back the peaks section: each SetDrift container's CPU and
+    memory from the kubelet's cAdvisor over the run, by namespace and container name, at p50, p90, p95, p99 and max, the kernel's memory peak,
+    its limit and the peak's percent of it, and the containers that ran with no reading"""
+    series = cadvisor_samples(os.path.join(fp, "cadvisor-samples.txt"))
+    failed = text_lines(os.path.join(fp, "cadvisor-failed.txt"))
+    times = sorted({t for d in series.values() for t in d["ws"]} | {tt for d in series.values() for (tt, _) in d["cpu"].values()})
+    # each container's limit, the most any pod of it set, from the inventories and the watch, which sees a Job pod no inventory did;
+    # and what each was: a long-running container, an init container or a Job pod's
+    limits, kinds = {}, {}
+    for inv in invs:
+        for p in inv["pods"]:
+            for c in p["containers"] + p["initContainers"]:
+                k = (p["namespace"], c["name"])
+                lim = limits.setdefault(k, {"cpu_m": 0.0, "memory_mib": 0.0})
+                lim["cpu_m"] = max(lim["cpu_m"], (c.get("limits") or {}).get("cpu_m") or 0.0)
+                lim["memory_mib"] = max(lim["memory_mib"], (c.get("limits") or {}).get("memory_mib") or 0.0)
+                # long-running: a container or native sidecar of a pod an inventory saw Running that no Job owns, which a read every few seconds can't miss
+                if p.get("job"):
+                    kind = "job"
+                elif c in p["initContainers"] and not c.get("sidecar"):
+                    kind = "init"
+                elif p.get("phase") == "Running":
+                    kind = "long-running"
+                else:
+                    kind = "finished"
+                if kind == "long-running" or k not in kinds:
+                    kinds[k] = kind
+    for p in pod_records:
+        ns = (p.get("name") or "").split("/")[0]
+        for c in p.get("limits") or []:
+            k = (ns, c.get("name"))
+            lim = limits.setdefault(k, {"cpu_m": 0.0, "memory_mib": 0.0})
+            lim["cpu_m"] = max(lim["cpu_m"], cpu_m(c.get("cpu")))
+            lim["memory_mib"] = max(lim["memory_mib"], mem_mib(c.get("memory")))
+            kinds.setdefault(k, "job" if p.get("job") else "seen by the watch")
+    by = {}
+    for (ns, pod, cont, _), d in series.items():
+        g = by.setdefault((ns, cont), {"pods": set(), "ws": [], "kernel": 0.0, "cpu": []})
+        g["pods"].add(pod)
+        g["ws"] += [v / 1048576.0 for v in d["ws"].values()]
+        g["kernel"] = max(g["kernel"], d["max"] / 1048576.0)
+        g["cpu"] += [r for _, _, r in cpu_windows(d["cpu"])]
+    conts = {}
+    for (ns, cont), g in sorted(by.items()):
+        lim = limits.get((ns, cont), {"cpu_m": 0.0, "memory_mib": 0.0})
+        mem = stats(g["ws"])
+        cpu = stats(g["cpu"])
+        # the kernel's peak when cAdvisor gives one, it sees between reads; the working set's max when not, as on a kernel without memory.peak
+        peak_mem = max(g["kernel"], mem["max"] if mem else 0.0)
+        e = {"kind": kinds.get((ns, cont), "unknown"), "pods": len(g["pods"]), "samples": len(g["ws"]), "cpu_m": cpu, "memory_mib": mem,
+             "memory_peak_mib": round(peak_mem, 1), "memory_peak_source": "kernel peak" if g["kernel"] > 0 else "working set max",
+             "limits": {"cpu_m": lim["cpu_m"], "memory_mib": lim["memory_mib"]},
+             "cpu_pct_of_limit": round(100 * cpu["max"] / lim["cpu_m"]) if cpu and lim["cpu_m"] else None,
+             "memory_pct_of_limit": round(100 * peak_mem / lim["memory_mib"]) if peak_mem and lim["memory_mib"] else None}
+        conts["%s/%s" % (ns, cont)] = e
+    # every container any inventory or the watch saw, with no reading: a long-running one wasn't measured, a short one may have ended between reads
+    unsampled = sorted("%s/%s (%s)" % (ns, c, kinds.get((ns, c), "unknown")) for (ns, c) in kinds if "%s/%s" % (ns, c) not in conts)
+    # the total at each sample time: every container's working set then, and every CPU window that time ends
+    mem_at, cpu_at = {}, {}
+    for d in series.values():
+        for t, v in d["ws"].items():
+            mem_at[t] = mem_at.get(t, 0.0) + v / 1048576.0
+        for _, end, r in cpu_windows(d["cpu"]):
+            cpu_at[end] = cpu_at.get(end, 0.0) + r
+    return {"measured": bool(conts), "source": "kubelet cAdvisor, read through the API server's node proxy", "cloud": cloud,
+            "interval_seconds": int(os.environ.get("FOOTPRINT_CADVISOR_INTERVAL", "5")), "reads": len(times), "read_failures": len(failed),
+            "cpu_note": "CPU is the rate between two cAdvisor readings, the kubelet refreshes them every 10 to 15 seconds",
+            "containers": conts, "unsampled": unsampled,
+            "total_memory_mib": stats(list(mem_at.values())), "total_cpu_m": stats(list(cpu_at.values()))}
+
+
+def peaks_unread(peaks, invs):
+    """takes the peaks section and the inventories and gives back what of the peaks wasn't measured, which fails the check:
+    no cAdvisor reading while SetDrift pods ran, or a long-running container with none; an init or Job container can end between reads, and is named in the report"""
+    if not peaks["measured"]:
+        if any(running(i) for i in invs):
+            return {"every SetDrift container's cAdvisor peaks, no reading of any (%d reads failed)" % peaks["read_failures"]}
+        return set()
+    return {"the cAdvisor peaks of %s, which ran with no reading" % u for u in peaks["unsampled"] if u.endswith("(long-running)")}
+
+
 def running(inv):
     """takes an inventory and gives back its pods that hold the scheduler's room, Pending or Running"""
     return [p for p in inv["pods"] if p.get("phase") in ("Pending", "Running")]
@@ -973,9 +1112,35 @@ def aggregate(fp, out):
     ran = sorted({c["name"] for i in invs for p in i["pods"] for c in p["containers"] + p["initContainers"] if c.get("name")} |
                  {c.get("name") for p in pod_records for c in p.get("containers") or [] if c.get("name")})
 
+    peaks = peaks_of(fp, invs, pod_records, run.get("cloud", ""))
     by_time, series = samples(os.path.join(fp, "samples.txt"))
-    usage = {"measured": bool(by_time), "samples": len(by_time)}
-    if by_time:
+    usage = {"measured": bool(by_time) or peaks["measured"], "samples": len(by_time)}
+    if peaks["measured"]:
+        # usage from cAdvisor: each container's p50 to max across the run, and the totals at each sample time
+        usage.update({"source": "cadvisor", "samples": peaks["reads"]})
+        tm, tc = peaks["total_memory_mib"] or {}, peaks["total_cpu_m"] or {}
+        for k, v in (("cpu_peak_m", tc.get("max")), ("cpu_p95_m", tc.get("p95")), ("memory_peak_mib", tm.get("max")), ("memory_p95_mib", tm.get("p95"))):
+            if v is not None:
+                usage[k] = v
+                totals["usage_" + k] = v
+        per_cont = {}
+        for key, e in peaks["containers"].items():
+            d = per_cont.setdefault(key.split("/", 1)[1], {})
+            for unit, st, suffix in (("cpu", e["cpu_m"], "m"), ("memory", e["memory_mib"], "mib")):
+                for stat in ("p50", "p90", "p95", "p99"):
+                    if st:
+                        k = "usage_%s_%s_%s" % (unit, stat, suffix)
+                        d[k] = max(d.get(k, 0.0), st[stat])
+                top = (st or {}).get("max") if unit == "cpu" else e["memory_peak_mib"]
+                if top is not None:
+                    k = "usage_%s_peak_%s" % (unit, suffix)
+                    d[k] = max(d.get(k, 0.0), top)
+        usage["containers"] = per_cont
+        for cont, d in per_cont.items():
+            for k, v in d.items():
+                totals["container.%s.%s" % (cont, k)] = round(v, 1)
+    elif by_time:
+        usage.update({"source": "metrics-api", "note": "no cAdvisor reading, so usage is the metrics API's windowed average, which misses spikes"})
         cpus = [v[0] for v in by_time.values()]
         mems = [v[1] for v in by_time.values()]
         per_cont = {}
@@ -996,7 +1161,7 @@ def aggregate(fp, out):
             for k, v in d.items():
                 totals["container.%s.%s" % (cont, k)] = v
     elif not any(i.get("metricsAPI") for i in invs):
-        usage["note"] = "the cluster has no metrics API (metrics-server), so usage wasn't measured"
+        usage["note"] = "no cAdvisor reading, and the cluster has no metrics API (metrics-server), so usage wasn't measured"
     elif not running(peak):
         usage["note"] = "no SetDrift pods ran, so there was nothing to sample"
     else:
@@ -1074,13 +1239,15 @@ def aggregate(fp, out):
         # every read that failed or came back empty where no cluster's is, by inventory, every watch that failed and a sampler that stopped early:
         # what they'd have measured wasn't, so each fails the check
         "unreadable": sorted({"%s inventory: %s" % (i["label"], u) for i in invs for u in i.get("unreadable", [])} |
-                             {line.strip() for name in ("watch-errors.txt", "sampler-stopped.txt", "failed.txt") for line in text_lines(os.path.join(fp, name))}),
+                             {line.strip() for name in ("watch-errors.txt", "sampler-stopped.txt", "failed.txt") for line in text_lines(os.path.join(fp, name))} |
+                             peaks_unread(peaks, invs)),
         "registry_off": registry_off,
         "cronjob_history": {"over_limits": over_kept, "most": max([r for i in invs for r in retained(i)], key=lambda r: max(r["jobs"], r["pods"]), default=None)},
         # each leftovers check: when it ran, which namespaces had just been uninstalled, what it found, and the cloud resources the run's sweeps own
         "leftovers": {"checked": bool(left), "checks": left,
                       "cloud_noted": {"resources": sorted({r for i in invs for r in i["cloudResources"]}), "disks": sorted({d for i in invs for d in i["cloudDisks"]})}},
         "usage": usage,
+        "peaks": peaks,
         "throttling": peak.get("throttling") or {},
         "images": imgs,
         "images_skipped": sorted(k for k, v in imgs.items() if not v.get("readable")),
@@ -1121,7 +1288,7 @@ TOTAL_KEYS = (
     "cloud_resources", "cloud_disks", "cpu_throttled_pct_max", "jobs_retained_max", "leftovers",
     "usage_cpu_peak_m", "usage_cpu_p95_m", "usage_cpu_avg_m", "usage_memory_peak_mib", "usage_memory_p95_mib", "usage_memory_avg_mib",
 )
-CONTAINER_ITEM = re.compile(r"^container\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\.((requests|limits)_(cpu_m|memory_mib)|usage_(cpu_(peak|p95|p50)_m|memory_(peak|p95|p50)_mib))$")
+CONTAINER_ITEM = re.compile(r"^container\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\.((requests|limits)_(cpu_m|memory_mib)|usage_(cpu_(peak|p99|p95|p90|p50)_m|memory_(peak|p99|p95|p90|p50)_mib))$")
 # the items every budget must set, its base section, so a budget can't pass a run by leaving one out
 CORE_KEYS = ("pods", "containers", "requests_cpu_m", "requests_memory_mib", "limits_memory_mib", "containers_without_memory_limit",
              "containers_without_cpu_limit", "images_total_mib",
@@ -1355,18 +1522,27 @@ def check(fp_path, budget_path, root, report, diff_out):
     # a read that failed, a watch that failed or a sampler that stopped early: what it would have measured wasn't
     if doc.get("unreadable"):
         over.append("couldn't read, so these weren't measured: " + "; ".join(doc["unreadable"]))
-    # sizing: each container's peak at or below 80% of its limit, its request at or above its median use
+    # sizing: each container's peak at or below 80% of its limit, from cAdvisor's peaks, and its request at or above its median use
     sizing = []
+    peaks = doc.get("peaks") or {}
+    for key, e in sorted((peaks.get("containers") or {}).items()):
+        for unit, pc, peak, lim in (("CPU", e.get("cpu_pct_of_limit"), (e.get("cpu_m") or {}).get("max"), e["limits"]["cpu_m"]),
+                                    ("memory", e.get("memory_pct_of_limit"), e.get("memory_peak_mib"), e["limits"]["memory_mib"])):
+            if pc is not None and pc > 80:
+                sizing.append("%s's %s peak of %s is %d%% of its limit of %s, over 80%%" % (key, unit, fmt(peak), pc, fmt(lim)))
+    for u in peaks.get("unsampled") or []:
+        if not u.endswith("(long-running)"):
+            sizing.append("%s ran with no cAdvisor reading, it ended between reads, so its peak is unknown" % u)
     conts = sorted({k.split(".")[1] for k in totals if k.startswith("container.")})
     for c in conts:
         for unit, suffix in (("cpu", "m"), ("memory", "mib")):
             u = "cpu_m" if unit == "cpu" else "memory_mib"
-            peak, p50 = totals.get("container.%s.usage_%s_peak_%s" % (c, unit, suffix)), totals.get("container.%s.usage_%s_p50_%s" % (c, unit, suffix))
-            lim, req = totals.get("container.%s.limits_%s" % (c, u), 0), totals.get("container.%s.requests_%s" % (c, u), 0)
-            if peak is not None and lim and peak > 0.8 * lim:
-                sizing.append("%s's %s peak of %s is over 80%% of its limit of %s" % (c, unit, fmt(peak), fmt(lim)))
+            p50 = totals.get("container.%s.usage_%s_p50_%s" % (c, unit, suffix))
+            req = totals.get("container.%s.requests_%s" % (c, u), 0)
             if p50 is not None and req < p50:
                 sizing.append("%s's %s request of %s is under its median use of %s" % (c, unit, fmt(req), fmt(p50)))
+    if peaks and not peaks.get("measured") and (doc.get("usage") or {}).get("source") == "metrics-api":
+        sizing.append("usage is the metrics API's windowed average, not a peak, so it can't show a container near its limit")
     # a warning on every cloud until load tests at the platforms' limits set the requests and limits; a near-empty cluster can't size them alone
     for s in sizing:
         near.append("sizing: %s, until load tests size the chart's requests and limits only a warning" % s)
@@ -1416,6 +1592,22 @@ def check(fp_path, budget_path, root, report, diff_out):
             if key in totals or key in limits:
                 lines.append("| %s, %s | %s | %s | %s |" % (c, label, fmt(totals.get(key)), fmt(limits.get(key)), fmt(prev.get(key)) if prev_path else "-"))
     lines.append("")
+    if peaks.get("containers"):
+        lines += ["### Peaks per container on %s, from the kubelet's cAdvisor" % (cloud or "the cluster"), "",
+                  "Read every %ss, %d reads, %d failed. CPU is the rate between two readings. Memory's peak is the kernel's where it gives one." % (
+                      peaks.get("interval_seconds"), peaks.get("reads", 0), peaks.get("read_failures", 0)), "",
+                  "| Container | Kind | CPU p50 / p90 / p95 / p99 / max (m) | CPU limit (m) | CPU % of limit | Memory p50 / p90 / p95 / p99 / max (MiB) "
+                  "| Memory peak (MiB) | Memory limit (MiB) | Memory % of limit |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        def five(st):
+            return " / ".join(fmt(st[k]) for k in ("p50", "p90", "p95", "p99", "max")) if st else "-"
+        for key, e in sorted(peaks["containers"].items()):
+            lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                key, e["kind"], five(e.get("cpu_m")), fmt(e["limits"]["cpu_m"]) if e["limits"]["cpu_m"] else "none",
+                "%d%%" % e["cpu_pct_of_limit"] if e.get("cpu_pct_of_limit") is not None else "-", five(e.get("memory_mib")),
+                "%s (%s)" % (fmt(e["memory_peak_mib"]), e["memory_peak_source"]), fmt(e["limits"]["memory_mib"]) if e["limits"]["memory_mib"] else "none",
+                "%d%%" % e["memory_pct_of_limit"] if e.get("memory_pct_of_limit") is not None else "-"))
+        lines.append("")
     for o in over:
         lines.append("- OVER BUDGET: " + o)
     for n in near:
