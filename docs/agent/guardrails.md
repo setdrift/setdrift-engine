@@ -71,6 +71,31 @@ Before an upgrade, add the new image digest to `approved` and apply it again, th
 
 A policy can't see what a role grants, so a binding to a group the agent is in, like `system:authenticated`, isn't refused. The agent's own check catches that one, see [Permissions](index.md#permissions). Anyone who can delete the policies can turn them off, so keep that to your cluster admins.
 
+## With cloud reads
+
+[Cloud reads](index.md#cloud-reads) add a cloud identity to the agent, so each guardrail has a cloud side too. Each layer stops something different.
+
+| Layer | What it stops |
+|---|---|
+| The cloud role | Holds only the read-only actions on the permissions pages, trusted by one ServiceAccount in one namespace on one cluster |
+| The agent's own check | Refuses to read with any write, delete, data or secret read, grant or broad role, whatever the role holds, with no setting to turn it off |
+| The chart | Checks each `cloud.*` value before install, keeps the identity on the agent's ServiceAccount alone, and refuses cloud reads with the Guarded install for now |
+| The NetworkPolicy | Adds only the credential endpoint, and keeps the instance metadata address blocked |
+| The admission policy | Refuses a binding that gives the agent more in the cluster, which would reach its cloud identity's token too |
+
+Copy the cloud policy from the [AWS](../cli/permissions/aws.md#aws-api-calls), [Azure](../cli/permissions/azure.md#templates) or [Google Cloud](../cli/permissions/gcp.md#templates) page, read it, and keep it with your files, as with the RBAC. Install, upgrade and roll back with the same digests as above, adding the `cloud.*` values.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent@sha256:<chart digest> \
+  --namespace setdrift --reset-then-reuse-values \
+  --set image.digest=sha256:<image digest> \
+  --set cloud.enabled=true \
+  --set cloud.provider=aws \
+  --set cloud.cluster=prod
+```
+
+To turn cloud reads off, upgrade with `--set cloud.enabled=false`, then delete the Pod Identity association, managed identity or IAM binding you made for them. `helm uninstall` removes the agent and its ServiceAccount, but not what you made in your cloud.
+
 ## Check it worked
 
 The agent logs its permission check when it starts.

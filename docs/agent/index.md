@@ -8,7 +8,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
-It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It never reads Secrets, and has no permission on them. In what it does read, it removes each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is, and stored at your destination with the snapshot (see [Handle secrets](../cli/secrets.md)). It writes nothing in the cluster, and opens no port unless you turn metrics on. It checks its own permissions on start and before every snapshot, and stops if it can read Secrets or reach them another way (see [Permissions](#permissions)). To keep what it runs and reads in your own hands, see [Guardrails](guardrails.md).
+It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, with S3 to AWS for its credentials, and with [cloud reads](#cloud-reads) on to your cloud's APIs, nothing else. It never reads Secrets, and has no permission on them. In what it does read, it removes each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is, and stored at your destination with the snapshot (see [Handle secrets](../cli/secrets.md)). It writes nothing in the cluster, and opens no port unless you turn metrics on. It checks its own permissions on start and before every snapshot, and stops if it can read Secrets or reach them another way (see [Permissions](#permissions)). To keep what it runs and reads in your own hands, see [Guardrails](guardrails.md).
 
 ## Install
 
@@ -168,7 +168,7 @@ With ingest, the agent also reports its health every minute, its version, what i
 
 ## What a snapshot holds
 
-The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no Secrets. The inventory lists the Secrets the objects name, and the keys they name, so a restore knows what to supply (see [Handle secrets](../cli/secrets.md) for what else is redacted). Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
+The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory with no Secrets, with the cloud settings of `export --cloud` when [cloud reads](#cloud-reads) are on. The inventory lists the Secrets the objects name, and the keys they name, so a restore knows what to supply (see [Handle secrets](../cli/secrets.md) for what else is redacted). Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
 
 | Field | What it holds |
 |---|---|
@@ -250,9 +250,78 @@ kubectl -n setdrift get pod -l app.kubernetes.io/name=setdrift-agent \
   -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.message}'
 ```
 
+With [cloud reads](#cloud-reads) on, it checks its cloud access the same way before every read (see [What it refuses](#what-it-refuses)).
+
 ```text
 refusing to run: ServiceAccount setdrift/setdrift-agent can do more than read, and the agent never reads Secrets or reaches them another way. Remove ServiceAccount setdrift/setdrift-agent from ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin" (kubectl delete clusterrolebinding acme-admin, if nothing else needs it). It grants in every namespace: get list watch secrets; create pods; ...
 ```
+
+## Cloud reads
+
+With cloud reads on, the agent reads the cloud settings around your cluster into each snapshot, the same ones `setdrift export --cloud` reads. That's the roles behind each workload identity, the add-ons, access entries and Pod Identity associations, and the disks behind each PersistentVolume. They're off by default, so an upgrade never widens what the agent reaches. Cloud reads come to the Standard install first. With the Guarded install the chart refuses them until the next release, since the collector never reaches the internet.
+
+### What it reads in your cloud
+
+It makes 17 read-only actions on EKS, 5 on AKS and 4 on GKE, the ones on the [AWS](../cli/permissions/aws.md), [Azure](../cli/permissions/azure.md) and [Google Cloud](../cli/permissions/gcp.md) permissions pages. It never reads a secret value, a parameter, an object in a bucket or a key, and no call it makes can return one. An add-on's configuration values are dropped as they're read. Any cloud value longer than 8 KiB, or in a credential's format, is dropped too, and the snapshot names where it was.
+
+It reads live on the first snapshot, on **Trigger snapshot**, and on the timed snapshot once the last live read is an hour old. A snapshot after a change reuses the last read and the time it was made, with no call. The whole read gets `cloud.timeout`, 60 seconds by default. What isn't read by then is reported, and the snapshot goes out on time without it. A slow or unreachable cloud never delays or blocks a snapshot.
+
+### How it signs in
+
+Through your cluster's own workload identity, EKS Pod Identity or IRSA, Entra Workload ID, or GKE Workload Identity Federation. Nobody types or stores a key. The cloud role trusts one ServiceAccount, `setdrift-agent` in `setdrift`, on one cluster. The agent never signs in as the node, which is often broad. On AWS it turns off the instance metadata service and its NetworkPolicy blocks it, on Azure it uses the workload identity credential alone, and on GKE it checks the metadata server answers for the workload pool, not the node. It refuses static AWS keys in its environment.
+
+Before it reads, it checks the cloud cluster is this one, by the issuer of its own ServiceAccount token and by the account, node resource group or project the nodes name. A wrong name or region reads nothing more.
+
+| Cloud | What you make | What you set |
+|---|---|---|
+| EKS with Pod Identity | An IAM role trusting `pods.eks.amazonaws.com`, with the [policy](../cli/permissions/aws.md#aws-api-calls), and a Pod Identity association for `setdrift/setdrift-agent`. The cluster needs the `eks-pod-identity-agent` add-on | `cloud.provider=aws`, `cloud.cluster` |
+| EKS with IRSA, for Fargate | The same role, trusting the cluster's OIDC provider for `system:serviceaccount:setdrift:setdrift-agent` | Also `cloud.aws.roleArn` |
+| AKS | A managed identity with a federated credential for the cluster's issuer and `system:serviceaccount:setdrift:setdrift-agent`, given the SetDrift Cloud Read role from the [Azure template](../cli/permissions/azure.md#templates). The cluster needs workload identity on | `cloud.provider=azure`, `cloud.cluster`, `cloud.resourceGroup`, `cloud.azure.clientId` |
+| GKE | The [cloud read role](../cli/permissions/gcp.md#templates), granted on the project to the principal `principal://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/PROJECT.svc.id.goog/subject/ns/setdrift/sa/setdrift-agent`. The node pools need `GKE_METADATA` | `cloud.provider=gcp`, `cloud.cluster`, `cloud.location` |
+
+On EKS with Pod Identity, once the association is made, turn them on with an upgrade.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.1 \
+  --namespace setdrift --reset-then-reuse-values \
+  --set cloud.enabled=true \
+  --set cloud.provider=aws \
+  --set cloud.cluster=prod
+```
+
+With S3 over IRSA, the pod has one identity, so the read policy goes on the role that uploads snapshots. Its `s3:PutObject` on your bucket and `s3.prefix` is the one write the agent allows itself. The chart refuses `s3.credentialsSecret` with cloud reads on AWS.
+
+The chart checks each value in its cloud's own format before anything is installed, the cluster name, region or zone, resource group, subscription and project IDs, role ARN, client ID, timeout and CIDRs, and names what to fix. The agent's NetworkPolicy adds only the credential endpoint, Pod Identity's `169.254.170.23` and `fd00:ec2::23` on port 80, or GKE's metadata server on `169.254.169.252` port 988 and `169.254.169.254` port 80. Your cloud's APIs are public addresses on port 443, which the destination rule already allows. With `networkPolicy.destination.cidrs` set, name your cloud's API addresses in `cloud.egress.cidrs`, or the agent can reach any public address on 443 for them.
+
+### What it refuses
+
+Before every live read, the agent checks its own cloud access, as it does its Kubernetes permissions. If it can write, delete, read a secret or data, grant itself more, or holds a broad role, it reads nothing more and names each grant and how to remove it. There's no setting to turn this off.
+
+| Cloud | It must not have |
+|---|---|
+| AWS | The managed policies AdministratorAccess, PowerUserAccess, ReadOnlyAccess, ViewOnlyAccess or SecurityAudit. Any action that isn't a Describe, List, Get or BatchGet, except `s3:PutObject` on its own bucket and prefix. Actions that return a value or data, like `secretsmanager:GetSecretValue`, `ssm:GetParameter*`, `s3:GetObject*`, `kms:Decrypt`, `lambda:GetFunction*` and `eks:DescribeAddonConfiguration`. A wildcard action, or `NotAction` |
+| Azure | The roles Owner, Contributor, Reader, User Access Administrator or Role Based Access Control Administrator. Any data action. Any action that isn't a read, like a write, a delete or `listKeys`. A wildcard action |
+| Google Cloud | The basic roles `roles/owner`, `roles/editor` or `roles/viewer`. Any permission that isn't a get, list or getIamPolicy. Gets that return data, like `storage.objects.get` and `secretmanager.versions.get`. A wildcard permission |
+
+A broad read role is refused even though it only reads, since it reads far more than SetDrift needs, and on some services values. A read SetDrift doesn't use but that returns only metadata isn't refused. The snapshot gets a `CLOUD_EXTRA_ACCESS` warning that names it, so you can remove it.
+
+### What it reports
+
+Each snapshot records how the read went, which identity it read as, and the outcome of each permission, read, denied, throttled, not found, not made in time or failed. Anything short of a full read is an `UNREAD_CLOUD` finding with the reason and the fix.
+
+| Outcome | What it means |
+|---|---|
+| Read | Everything was read |
+| Partly read | Some calls were denied, throttled or not made in time, and are named |
+| No identity | The pod got no workload identity, or only the node's, which is refused |
+| Wrong cluster | The cloud cluster named isn't this one |
+| Refused | The identity can do more than read, each grant named with its fix |
+| Unreachable | The cloud's APIs didn't answer, by the timeout or a network error |
+| Off | Cloud reads are off on an EKS, AKS or GKE cluster, an optional note |
+
+### What's left
+
+A grant SetDrift can't see, like a bucket policy that names the role, or an assignment in another subscription, is listed as not checked. Anyone who can run a pod as the agent's ServiceAccount gets its cloud access, so install SetDrift in a namespace only your platform team controls. If the agent were taken over, it could send the metadata its role reads to a public address. It couldn't change anything in your cluster or cloud.
 
 ## Settings
 
@@ -308,6 +377,16 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `networkPolicy.dns.cidrs` | none, the cluster's DNS address read at install | DNS addresses the agent may reach on port 53, as CIDRs, beside the `kube-dns` pods. It's for DNS that no pod serves, like EKS Auto Mode's CoreDNS, which runs on each node. Without a cluster to read, none allows port 53 to private addresses only |
 | `networkPolicy.destination.cidrs` | none, any public address | The addresses snapshots go to, as CIDRs. A NetworkPolicy can't name a host, so none allows any public address, and never private, link-local or the cloud metadata address |
 | `networkPolicy.extraEgress` | none | More egress rules, as NetworkPolicy egress entries, like EKS Pod Identity's agent at `169.254.170.23/32` on port 80 or an in-cluster MinIO. With the Guarded install they go to the gatekeeper's policy, and the collector still reaches only the API server and the gatekeeper |
+| `cloud.enabled` | `false` | Reads the cloud around the cluster into each snapshot, read-only, through the agent's workload identity (see [Cloud reads](#cloud-reads)). Standard install only, for now |
+| `cloud.provider` | none | The cluster's cloud, `aws`, `azure` or `gcp`, required with cloud reads |
+| `cloud.cluster` | none | The cluster's name in its cloud, required with cloud reads |
+| `cloud.location` | none | The cluster's region, or on GKE region or zone, required on GKE. None on EKS takes the region in the pod's token |
+| `cloud.project` | none, from the nodes | The GKE cluster's project ID, or the AKS cluster's subscription ID |
+| `cloud.resourceGroup` | none | The AKS cluster's resource group, not its `MC_` node resource group, required on AKS |
+| `cloud.timeout` | `60s` | The most one cloud read takes. What isn't read by then is reported, and the snapshot goes out on time |
+| `cloud.aws.roleArn` | none, EKS Pod Identity | The IAM role for IRSA, put on the agent's ServiceAccount |
+| `cloud.azure.clientId` | none | The client ID of the managed identity the agent signs in as through Entra Workload ID, required on AKS. It goes on the ServiceAccount, and the pod gets the `azure.workload.identity/use` label |
+| `cloud.egress.cidrs` | none, any public address | Your cloud's API addresses on port 443, as CIDRs |
 | `image.pullPolicy` | `IfNotPresent` | When the node pulls the image |
 | `serviceAccount.annotations` | none | Annotations for the agent's ServiceAccount, like an IRSA role for S3 |
 | `resources` | requests `50m` CPU and `128Mi`, limit `512Mi` | CPU and memory for the agent |

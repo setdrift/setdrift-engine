@@ -14,7 +14,7 @@ On AKS, SetDrift reads the cluster through the Kubernetes API, with the kubeconf
 | `Microsoft.Authorization/roleAssignments/read` | the subscription | each identity's role assignments, listed in RESTORE.md | recorded, and that identity's roles are left out |
 | `Microsoft.Authorization/roleDefinitions/read` | the roles assigned | each role's name and permissions, for the identity report | the role is shown by its ID, and the report leaves it out |
 
-The built-in **Reader** role on the subscription covers all five. The SetDrift Cloud Read role in the [template](#templates) has exactly these. A ServiceAccount names its identity with the `azure.workload.identity/client-id` annotation; with none of those, only the cluster is read.
+The agent's [cloud reads](../../agent/index.md#cloud-reads) use these same actions, through Entra Workload ID. The built-in **Reader** role on the subscription covers all five for `export --cloud`, but the agent refuses it, since it reads far more, so give the agent's identity SetDrift Cloud Read. The SetDrift Cloud Read role in the [template](#templates) has exactly these. A ServiceAccount names its identity with the `azure.workload.identity/client-id` annotation; with none of those, only the cluster is read.
 
 ## Getting a kubeconfig
 

@@ -26,6 +26,8 @@ Only `export --cloud` calls AWS; no other command or flag does. It reads with yo
 | `ec2:DescribeSubnets` | `*` (this action takes no resource) | the range, zone and free addresses of each subnet the cluster profile names (the cluster's own, its nodes', pods' and load balancers') | the profile keeps the subnet IDs, and the nodes' addresses as a lower bound |
 | `ec2:DescribeVpcs` | `*` (this action takes no resource) | the address ranges of the cluster's VPC, for the cluster profile | the profile keeps the VPC ID only |
 
+The agent's [cloud reads](../../agent/index.md#cloud-reads) use these same actions, through EKS Pod Identity or IRSA, and refuse a role with more than reads. The one exception is `s3:PutObject` on the agent's own bucket and `s3.prefix`, for S3 over IRSA, where one role reads and uploads.
+
 `eks:DescribeCluster` is checked first, and without it, or with the wrong cluster name or region, the export stops before reading the cluster. Any other refused call is recorded once (not once per resource), listed in RESTORE.md's AWS settings, and the export goes on without that part. `iam:GetRole` and the policy reads are only called for roles in the cluster's own AWS account, so a ServiceAccount annotation can't make the export read any other role.
 
 A policy with only those, for one cluster (replace `REGION`, `ACCOUNT` and `CLUSTER`). EC2's Describe actions can't be limited to resources, so they alone take `*`.
