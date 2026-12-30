@@ -48,7 +48,12 @@ e2e_build() {
 # the release namespaces the footprint measures, the agent step's and the Guarded install's
 footprint_namespaces=${E2E_FOOTPRINT_NAMESPACES:-setdrift,setdrift-agent}
 # footprint_begin starts measuring SetDrift's footprint once the cluster is ready, see footprint.sh; a failure to start is only a warning
+# only a run that installs SetDrift, the split steps or the agent step, is measured: the footprint fails a run with nothing of SetDrift to measure
 footprint_begin() {
+  if [[ ${E2E_STEPS:-} != *split-steps.sh && -z ${E2E_AGENT:-} ]]; then
+    say "footprint: this run installs no SetDrift, so there's no footprint to measure"
+    return 0
+  fi
   "$e2e_root/test/e2e/footprint.sh" begin --context "$context" --cluster "${E2E_CLUSTER:-${name:-$context}}" --namespaces "$footprint_namespaces" \
     --keep "$e2e_keep" --cloud "$distribution" ||
     say "WARNING: the footprint didn't start, the run goes on without it"
