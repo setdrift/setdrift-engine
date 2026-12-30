@@ -259,21 +259,22 @@ func TestWriteCatalogClaims(t *testing.T) {
 
 // notFamilies are struct fields reflection finds that are settings, not rules, each with why
 var notFamilies = map[string]string{
-	"distribution": "names the platform, every family path starts with it",
-	"id":           "names the cloud, every cloud family path starts with it",
-	"name":         "a title for people, or the key of the item it names",
-	"title":        "a title for people",
-	"aliases":      "what --to accepts, checked by translate's own tests",
-	"cloud":        "the cloud's id, a reference to clouds/, not a rule",
-	"code":         "the letter in a translation's directory name",
-	"dir":          "where a translation is written in an export",
-	"diskName":     "how README.md names the platform's disks",
-	"what":         "words for people",
-	"effect":       "words for people",
-	"check":        "words for people",
-	"then":         "words for people",
-	"setup":        "words for RESTORE.md",
-	"catalog":      "the cloud keys catalog's kind names, read by its generator",
+	"distribution":  "names the platform, every family path starts with it",
+	"id":            "names the cloud, every cloud family path starts with it",
+	"name":          "a title for people, or the key of the item it names",
+	"title":         "a title for people",
+	"aliases":       "what --to accepts, checked by translate's own tests",
+	"cloud":         "the cloud's id, a reference to clouds/, not a rule",
+	"code":          "the letter in a translation's directory name",
+	"dir":           "where a translation is written in an export",
+	"diskName":      "how README.md names the platform's disks",
+	"what":          "words for people",
+	"effect":        "words for people",
+	"check":         "words for people",
+	"then":          "words for people",
+	"setup":         "words for RESTORE.md",
+	"catalog":       "the cloud keys catalog's kind names, read by its generator",
+	"accessEffects": "sorts each load balancer and Ingress key by what it does to who connects, held by pkg/capability's TestEveryCatalogKeyHasAnEffect, each key's cloud behavior is the family that names it",
 }
 
 // families gives back every rule family, sorted, each a path like aks/translate/loadBalancer/annotation

@@ -114,13 +114,13 @@ translate:
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: st1}}
       minSizeGi: 125
       fallback: general-ssd
-      # https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html read 2026-12-30
+      # https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html
       bySize: {st1: "st1 goes by disk size, 40 MiB/s per TiB up to 500 MiB/s", sc1: "sc1 goes by disk size, 12 MiB/s per TiB up to 192 MiB/s"}
     # the open-source driver reads gp3a and io2a, and configurationType multi-az-1, which keeps a standby copy in a second zone, the only value it takes
     # aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:61-68, pkg/driver/controller.go:238-243, docs/parameters.md:28
     # EKS Auto Mode's ebs.csi.eks.amazonaws.com and the in-tree kubernetes.io/aws-ebs aren't shown to take them, so their own entries below don't list them, and a class of theirs that sets them is read as unknown
     # a tier's first entry is the one written on the target, the zone fields are read on the source only
-    # gp3 takes 3,000 IOPS and 125 MiB/s with none set, and 0.25 MiB/s per IOPS at most; gp3a the same, from 1,000 IOPS and 125 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html read 2026-12-30
+    # gp3 takes 3,000 IOPS and 125 MiB/s with none set, and 0.25 MiB/s per IOPS at most; gp3a the same, from 1,000 IOPS and 125 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
     # gp2 goes by size, 3 IOPS per GiB from 100 to 16,000 and 128 to 250 MiB/s, same page
     - tier: general-ssd
       provisioners: [ebs.csi.aws.com]
@@ -150,7 +150,7 @@ translate:
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
       performance: *gp3
       bySize: *gp2
-    # io2 and io2a give 0.256 MiB/s per IOPS up to 4,000 MiB/s, io1 0.25 up to 500 MiB/s, and 16 KiB per IOPS above 32,000, to 1,000 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html read 2026-12-30
+    # io2 and io2a give 0.256 MiB/s per IOPS up to 4,000 MiB/s, io1 0.25 up to 500 MiB/s, and 16 KiB per IOPS above 32,000, to 1,000 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html
     # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
@@ -212,6 +212,132 @@ translate:
     services: {minPrefix: 12, maxPrefix: 24, private: true}
     serviceFlag: --service-ipv4-cidr
     serviceDefault: 10.100.0.0/16 or 172.20.0.0/16
+  # what each load balancer and Ingress annotation above and below does to who can connect, every one of them listed once, a key with none counts as widening
+  # a neutral key is one no value of can let in more clients than the target's default does without it
+  # the exposure keys and the type picking the controller widen, as do extra security groups, disable-nlb-sg, which drops the NLB's security group, and inbound-sg-rules-on-private-link-traffic, off lets PrivateLink traffic past the group's rules
+  # enable-icmp-for-path-mtu-discovery adds ICMP rules, enable-tcp-udp-listener and quic- open UDP listeners, dualstack ip-address-type opens IPv6, listen-ports opens listeners
+  # on an Ingress group.order can put a rule without sign-in ahead of one with it on a shared ALB, actions. can forward to any target group, transforms. rewrite the path a rule matched, use-regex-path-match widens what a rule matches
+  # auth-on-unauthenticated-request allow lets clients in unsigned, auth-idp- picks who may sign in, customer-owned-ipv4-pool puts the ALB on an Outpost's on-premises network, frontend-nlb- holds the frontend NLB's scheme
+  # tags only label the load balancer, so no tag widens
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/
+  accessEffects:
+    narrows:
+      - service.beta.kubernetes.io/aws-load-balancer-security-groups
+      - service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists
+      - service.beta.kubernetes.io/aws-load-balancer-mutual-authentication
+      - alb.ingress.kubernetes.io/inbound-cidrs
+      - alb.ingress.kubernetes.io/security-group-prefix-lists
+      - alb.ingress.kubernetes.io/security-groups
+      - alb.ingress.kubernetes.io/auth-type
+      - alb.ingress.kubernetes.io/jwt-validation
+      - alb.ingress.kubernetes.io/enable-frontend-nlb
+      - alb.ingress.kubernetes.io/frontend-nlb-security-groups
+      - alb.ingress.kubernetes.io/wafv2-acl-arn
+      - alb.ingress.kubernetes.io/wafv2-acl-name
+      - alb.ingress.kubernetes.io/waf-acl-id
+      - alb.ingress.kubernetes.io/web-acl-id
+      - alb.ingress.kubernetes.io/mutual-authentication
+      - alb.ingress.kubernetes.io/conditions.
+    widens:
+      - service.beta.kubernetes.io/aws-load-balancer-scheme
+      - service.beta.kubernetes.io/aws-load-balancer-internal
+      - service.beta.kubernetes.io/aws-load-balancer-type
+      - service.beta.kubernetes.io/aws-load-balancer-extra-security-groups
+      - service.beta.kubernetes.io/aws-load-balancer-disable-nlb-sg
+      - service.beta.kubernetes.io/aws-load-balancer-inbound-sg-rules-on-private-link-traffic
+      - service.beta.kubernetes.io/aws-load-balancer-ip-address-type
+      - service.beta.kubernetes.io/aws-load-balancer-dual-stack-routing
+      - service.beta.kubernetes.io/aws-load-balancer-enable-icmp-for-path-mtu-discovery
+      - service.beta.kubernetes.io/aws-load-balancer-enable-tcp-udp-listener
+      - service.beta.kubernetes.io/aws-load-balancer-quic-
+      - alb.ingress.kubernetes.io/scheme
+      - alb.ingress.kubernetes.io/group.name
+      - alb.ingress.kubernetes.io/group.order
+      - alb.ingress.kubernetes.io/ip-address-type
+      - alb.ingress.kubernetes.io/listen-ports
+      - alb.ingress.kubernetes.io/auth-on-unauthenticated-request
+      - alb.ingress.kubernetes.io/auth-idp-cognito
+      - alb.ingress.kubernetes.io/auth-idp-oidc
+      - alb.ingress.kubernetes.io/frontend-nlb-
+      - alb.ingress.kubernetes.io/actions.
+      - alb.ingress.kubernetes.io/transforms.
+      - alb.ingress.kubernetes.io/use-regex-path-match
+      - alb.ingress.kubernetes.io/customer-owned-ipv4-pool
+    neutral:
+      - service.beta.kubernetes.io/aws-load-balancer-access-log-
+      - service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags
+      - service.beta.kubernetes.io/aws-load-balancer-alpn-policy
+      - service.beta.kubernetes.io/aws-load-balancer-backend-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-connection-draining-
+      - service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout
+      - service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled
+      - service.beta.kubernetes.io/aws-load-balancer-eip-allocations
+      - service.beta.kubernetes.io/aws-load-balancer-enable-prefix-for-ipv6-source-nat
+      - service.beta.kubernetes.io/aws-load-balancer-healthcheck-
+      - service.beta.kubernetes.io/aws-load-balancer-ipv6-addresses
+      - service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules
+      - service.beta.kubernetes.io/aws-load-balancer-minimum-load-balancer-capacity
+      - service.beta.kubernetes.io/aws-load-balancer-multi-cluster-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-name
+      - service.beta.kubernetes.io/aws-load-balancer-nlb-target-type
+      - service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol-per-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-source-nat-ipv6-prefixes
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-cert
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-ports
+      - service.beta.kubernetes.io/aws-load-balancer-subnets
+      - service.beta.kubernetes.io/aws-load-balancer-target-node-labels
+      - alb.ingress.kubernetes.io/acm-pca-arn
+      - alb.ingress.kubernetes.io/auth-scope
+      - alb.ingress.kubernetes.io/auth-session-cookie
+      - alb.ingress.kubernetes.io/auth-session-timeout
+      - alb.ingress.kubernetes.io/backend-protocol
+      - alb.ingress.kubernetes.io/backend-protocol-version
+      - alb.ingress.kubernetes.io/certificate-arn
+      - alb.ingress.kubernetes.io/create-acm-cert
+      - alb.ingress.kubernetes.io/dry-run-plan
+      - alb.ingress.kubernetes.io/healthcheck-interval-seconds
+      - alb.ingress.kubernetes.io/healthcheck-path
+      - alb.ingress.kubernetes.io/healthcheck-port
+      - alb.ingress.kubernetes.io/healthcheck-protocol
+      - alb.ingress.kubernetes.io/healthcheck-timeout-seconds
+      - alb.ingress.kubernetes.io/healthy-threshold-count
+      - alb.ingress.kubernetes.io/ipam-ipv4-pool-id
+      - alb.ingress.kubernetes.io/load-balancer-name
+      - alb.ingress.kubernetes.io/manage-backend-security-group-rules
+      - alb.ingress.kubernetes.io/minimum-load-balancer-capacity
+      - alb.ingress.kubernetes.io/multi-cluster-target-group
+      - alb.ingress.kubernetes.io/shield-advanced-protection
+      - alb.ingress.kubernetes.io/ssl-policy
+      - alb.ingress.kubernetes.io/ssl-redirect
+      - alb.ingress.kubernetes.io/subnets
+      - alb.ingress.kubernetes.io/success-codes
+      - alb.ingress.kubernetes.io/tags
+      - alb.ingress.kubernetes.io/target-control-port
+      - alb.ingress.kubernetes.io/target-node-labels
+      - alb.ingress.kubernetes.io/target-type
+      - alb.ingress.kubernetes.io/unhealthy-threshold-count
+    # the keys holding name=value attributes of the load balancer, its target groups or its listeners, each attribute by its effect, read 2026-12-30
+    # ipv6.deny_all_igw_traffic false lets an internet gateway reach an internal dualstack load balancer, waf.fail_open.enabled serves requests AWS WAF couldn't check
+    # desync_mitigation_mode monitor passes requests that may smuggle past the listener's rules, xff_header_processing.mode preserve hands targets a client's own X-Forwarded-For
+    # preserve_client_ip.enabled changes the source address targets see, which their own rules match on
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_LoadBalancerAttribute.html
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_TargetGroupAttribute.html
+    # a renamed mTLS or TLS header lets a client send one under the old name, and the CORS headers let other sites' pages read the responses
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_ListenerAttribute.html
+    maps:
+      - keys: [service.beta.kubernetes.io/aws-load-balancer-attributes, alb.ingress.kubernetes.io/load-balancer-attributes]
+        widens: [ipv6.deny_all_igw_traffic, waf.fail_open.enabled, routing.http.desync_mitigation_mode, routing.http.xff_header_processing.mode]
+        neutral: [deletion_protection.enabled, load_balancing.cross_zone.enabled, access_logs.s3.enabled, access_logs.s3.bucket, access_logs.s3.prefix, zonal_shift.config.enabled, idle_timeout.timeout_seconds, client_keep_alive.seconds, connection_logs.s3.enabled, connection_logs.s3.bucket, connection_logs.s3.prefix, health_check_logs.s3.enabled, health_check_logs.s3.bucket, health_check_logs.s3.prefix, routing.http.drop_invalid_header_fields.enabled, routing.http.preserve_host_header.enabled, routing.http.x_amzn_tls_version_and_cipher_suite.enabled, routing.http.x_amzn_tls_kx.enabled, routing.http.xff_client_port.enabled, routing.http2.enabled, dns_record.client_routing_policy, secondary_ips.auto_assigned.per_subnet]
+      - keys: [service.beta.kubernetes.io/aws-load-balancer-target-group-attributes, alb.ingress.kubernetes.io/target-group-attributes]
+        widens: [preserve_client_ip.enabled]
+        neutral: [deregistration_delay.timeout_seconds, stickiness.enabled, stickiness.type, load_balancing.cross_zone.enabled, target_group_health.dns_failover.minimum_healthy_targets.count, target_group_health.dns_failover.minimum_healthy_targets.percentage, target_group_health.unhealthy_state_routing.minimum_healthy_targets.count, target_group_health.unhealthy_state_routing.minimum_healthy_targets.percentage, load_balancing.algorithm.type, load_balancing.algorithm.anomaly_mitigation, slow_start.duration_seconds, stickiness.app_cookie.cookie_name, stickiness.app_cookie.duration_seconds, stickiness.lb_cookie.duration_seconds, waf.http2.traffic_inspection_behavior, routing.http2.rst_stream_error_forwarding.enabled, lambda.multi_value_headers.enabled, deregistration_delay.connection_termination.enabled, proxy_protocol_v2.enabled, target_health_state.unhealthy.connection_termination.enabled, target_health_state.unhealthy.draining_interval_seconds, target_failover.on_deregistration, target_failover.on_unhealthy, send_tcp_reset.on_unhealthy.enabled, send_tcp_reset.on_deregistration.enabled]
+      - keys: [service.beta.kubernetes.io/aws-load-balancer-listener-attributes., alb.ingress.kubernetes.io/listener-attributes.]
+        widens: [routing.http.request.x_amzn_mtls_clientcert_serial_number.header_name, routing.http.request.x_amzn_mtls_clientcert_issuer.header_name, routing.http.request.x_amzn_mtls_clientcert_subject.header_name, routing.http.request.x_amzn_mtls_clientcert_validity.header_name, routing.http.request.x_amzn_mtls_clientcert_leaf.header_name, routing.http.request.x_amzn_mtls_clientcert.header_name, routing.http.request.x_amzn_tls_version.header_name, routing.http.request.x_amzn_tls_cipher_suite.header_name, routing.http.response.access_control_allow_origin.header_value, routing.http.response.access_control_allow_methods.header_value, routing.http.response.access_control_allow_headers.header_value, routing.http.response.access_control_allow_credentials.header_value, routing.http.response.access_control_expose_headers.header_value]
+        neutral: [tcp.idle_timeout.seconds, send_tcp_reset.on_idle_timeout.enabled, routing.http.response.server.enabled, routing.http.response.strict_transport_security.header_value, routing.http.response.access_control_max_age.header_value, routing.http.response.content_security_policy.header_value, routing.http.response.x_content_type_options.header_value, routing.http.response.x_frame_options.header_value]
   loadBalancer:
     # how a Service's exposure reads on this platform, and how its written
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
@@ -275,7 +401,6 @@ translate:
       - service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
       - service.beta.kubernetes.io/aws-load-balancer-target-node-labels
       - service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules
-      - service.beta.kubernetes.io/aws-load-balancer-extra-security-groups
       - service.beta.kubernetes.io/aws-load-balancer-ip-address-type
       - service.beta.kubernetes.io/aws-load-balancer-dual-stack-routing
       - service.beta.kubernetes.io/aws-load-balancer-ipv6-addresses
@@ -295,11 +420,12 @@ translate:
     # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_load_balancer.go#L119-L139
     # prefix lists are let in beside the source ranges, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_managed_sg.go#L76-L78
     # mutual-authentication asks each client for a certificate, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_listener.go#L431-L433
-    # extra-security-groups stays a setting, it only adds the legacy provider's groups beside its own, so leaving it out lets in no one new
+    # extra-security-groups only adds the legacy provider's groups beside its own, so leaving it out lets in no one new, it widens, a known source's is dropped as a setting
     access:
       - {key: service.beta.kubernetes.io/aws-load-balancer-security-groups, what: "replaces the load balancer's security group with these, so their rules decide who can connect"}
       - {key: service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists, what: "lets in only the addresses of these managed prefix lists"}
       - {key: service.beta.kubernetes.io/aws-load-balancer-mutual-authentication, what: "lets in only clients with a certificate its trust store signed"}
+      - {key: service.beta.kubernetes.io/aws-load-balancer-extra-security-groups, what: "adds these security groups beside the load balancer's own, so their rules let more clients in"}
     # the load balancer terminates TLS on every port when ssl-ports is unset or *, the rest of the ports stay TCP otherwise
     # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_listener.go#L132-L146
     tls: {certificate: service.beta.kubernetes.io/aws-load-balancer-ssl-cert, ports: service.beta.kubernetes.io/aws-load-balancer-ssl-ports}
@@ -321,8 +447,14 @@ translate:
     # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
     idleTimeout:
       keys:
-        - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds}
-        - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds}
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds, min: 60, max: 6000}
+        # a Classic Load Balancer takes 1 to 4000 seconds, https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-idle-timeout.html
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds, min: 1, max: 4000}
+      # the load balancer each controller builds, the key it reads and what it keeps without it, the legacy cloud provider's NLB (type nlb) reads neither key
+      controllers:
+        - {name: NLB, classes: [service.k8s.aws/nlb, eks.amazonaws.com/nlb], types: [external, nlb-ip], annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., seconds: 350}
+        - {name: NLB, types: [nlb], seconds: 350}
+        - {name: Classic Load Balancer, types: [""], annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, seconds: 60}
       # a translation for EKS always writes an NLB's class, Auto Mode's or the Load Balancer Controller's, so the target's wording names only the NLB, from 60 to 6000 seconds
       set: "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds>, from 60 to 6000"
       default: its NLB's TCP listener closes an idle connection after 350 seconds
@@ -400,7 +532,7 @@ translate:
           - {key: alb.ingress.kubernetes.io/conditions., prefix: true, rule: true, what: "routes only requests matching its conditions, which can be the client's source IP"}
         # every annotation it reads begins so, one it doesn't list here or above may narrow who connects, so its asked about
         # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/constants.go#L13-L85
-        family: alb.ingress.kubernetes.io/
+        family: [alb.ingress.kubernetes.io/]
         exposureKeys: [alb.ingress.kubernetes.io/scheme, alb.ingress.kubernetes.io/group.name]
         # the ones that only configure the load balancer, its targets and health checks, a key ending in . is a prefix
         settings:

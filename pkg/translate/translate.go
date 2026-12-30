@@ -76,7 +76,7 @@ const DefaultClassFeature = "default-class"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain, AsWritten, DropKeys, WriteRanges}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -728,6 +728,8 @@ type translator struct {
 	ingressMoved bool
 	// httpsSvc are the backend Services that speak HTTPS where only some of an Ingress's backends do, given the target's backend protocol after the objects
 	httpsSvc []*unstructured.Unstructured
+	// unknown is what the target-access decision did to the object being translated, from an export that doesn't say its cloud, read by its handler
+	unknown unknownKeys
 	// cloudRead tells if the export read the source's cloud, --cloud
 	cloudRead bool
 	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
@@ -870,6 +872,9 @@ func (t *translator) object(o *unstructured.Unstructured) {
 		}
 	}
 
+	// invoking unknownSourceKeys for the target's own keys on a Service, Ingress or Gateway from an export that doesn't say its cloud, before any handler, so no path of one skips it, its defined in access.go
+	// the handler reads the object as the decision leaves it
+	o, t.unknown = t.unknownSourceKeys(&p, ref, o)
 	// invoking the kind's handler, if translate has one for it, theyre registered in handlers below
 	if h := handlers[gvk.Group+"/"+gvk.Kind]; h != nil {
 		h(t, &p, ref, o)
@@ -2180,8 +2185,31 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		return
 	}
 	ann := o.GetAnnotations()
+	// failing closed, on a known source only its own cloud's keys did anything, so every other cloud's load balancer key goes before anything else reads the Service, the target's own included, and each is said as ignored
+	// the target then gets only the keys translate writes below from what the source's own controller did, and a translation within one cloud keeps them, theyre the source's own
+	// own is the annotations the source's controller read, exposure still reads them all, a reading already ignores other clouds' keys but for the cloud whose class the Service names
+	// invoking SourceIgnoredKeys, its defined in pkg/capability/lbkeys.go
+	ignored := t.m.SourceIgnoredKeys(ann, t.from)
+	own := maps.Clone(ann)
+	for _, k := range ignored {
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+		delete(own, k)
+	}
+	if len(ignored) > 0 {
+		what, them := "another cloud's load balancer annotation", "it"
+		if len(ignored) > 1 {
+			what, them = "other clouds' load balancer annotations", "them"
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s (%s), which %s's own load balancer controllers ignored, so %s did nothing there and SetDrift didn't carry %s to %s", ref, what, strings.Join(ignored, ", "), t.sourceName(), them, them, t.tgt.Name))
+	}
+	// what the target-access decision did, the object already reads as it left it, unknownSourceKeys is in access.go
+	forced, tgtKeys := t.unknown.choice, t.unknown.gone
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
 	exp, source, why := t.exposure(cls, ann)
+	// checking if the decision keeps it internal, if so that's its exposure, never public, whatever the keys say
+	if forced == Internal {
+		exp, source, why = Internal, "your decision on "+t.tgt.Name+"'s own keys, from an export that doesn't say its cloud", ""
+	}
 	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
 	if exp == "" {
 		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
@@ -2199,7 +2227,7 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 	}
 	// checking if the mode takes the target's defaults, if so the target's default exposure is written, for its class where it has one, targetExposure is in modes.go
-	if exp != "" && t.mode == ModeTargetDefaults {
+	if exp != "" && t.mode == ModeTargetDefaults && forced != Internal {
 		lb := t.tgt.Translate.LoadBalancer
 		def := lb.Default
 		if d, ok := lb.ClassDefaults[want]; ok && want != "" {
@@ -2208,11 +2236,11 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		exp, source = t.targetExposure("exposure/"+qualified(o), ref, exp, def, o.Object)
 	}
 	// invoking serviceTLS and serviceAccess for whether it refused plain connections and who it let in, theyre defined in access.go
-	if t.serviceTLS(p, ref, o, ann) {
+	if t.serviceTLS(p, ref, o, own) {
 		return
 	}
 	was := exp
-	exp, gone := t.serviceAccess(p, ref, o, ann, exp)
+	exp, gone := t.serviceAccess(p, ref, o, own, exp, tgtKeys)
 	if gone {
 		return
 	}
@@ -2238,21 +2266,34 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	// every other platform's load balancer annotation goes, the target reads none of them
 	// what isn't its exposure, which is written for the target below, is said, like a certificate, a health check or a static address
-	// an idle timeout is said on its own, with how the target sets it, a client holding a connection open breaks when it's shorter
+	// an idle timeout of the source's own is carried, converted to the target's unit, and said only when it can't be carried as it was
 	// any idle timeout key counts as set, even one for a single listener, so the default's note is only for a Service setting none on any
 	var dropped []string
 	// linked are the dropped keys that built a private link to the load balancer, by what they built
 	linked := map[string][]string{}
-	idle := false
-	for _, k := range slices.Sorted(maps.Keys(ann)) {
+	var idles []idleHit
+	// sources are the load balancers it may have had, and unread the idle timeout keys of the source's own that none of them applied, unreadIdle when one holds a timeout
+	sources := t.m.IdleControllers(cls, own, t.from, t.comps)
+	var unread []string
+	unreadIdle := false
+	for _, k := range slices.Sorted(maps.Keys(own)) {
 		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
-		src, value, unit, others := t.idleTimeout(k, ann[k])
-		idle = idle || src != nil
-		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
+		src, value, unit, others := t.idleTimeout(k, own[k])
+		owners := t.m.LoadBalancerKeyOwners(k)
+		// checking if the key is the source's own but its load balancer didn't apply it, like a Classic one's key on an NLB or a listener the Service doesn't have
+		if t.from != t.to && t.m.For(t.from) != nil && !t.idleApplied(o, own, sources, k, src != nil) {
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+			unread = append(unread, k)
+			unreadIdle = unreadIdle || src != nil
+			continue
+		}
+		if src != nil {
+			idles = append(idles, idleHit{key: k, value: value, unit: unit, from: src})
+		}
+		if t.foreign(owners) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
 			switch {
 			case src != nil:
-				t.idleTimeoutNote(ref, k, value, unit, src)
 				// checking if the key's list holds other attributes too, if so theyre said with the other dropped settings, by name
 				if len(others) > 0 {
 					dropped = append(dropped, fmt.Sprintf("%s's %s", k, strings.Join(others, ", ")))
@@ -2268,6 +2309,21 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 			}
 		}
 	}
+	// checking if the source cloud isn't known and an exposure key made it internal, if so its said, every cloud's keys were read and an internal one wins, the safe side
+	if t.m.For(t.from) == nil && exp == "internal" && !strings.HasPrefix(source, "your decision") {
+		if keys := slices.DeleteFunc(slices.Sorted(maps.Keys(ann)), func(k string) bool {
+			return !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) })
+		}); len(keys) > 0 {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the export doesn't say which cloud it came from, so SetDrift read every cloud's exposure keys (%s) and kept it internal, the safe reading. If the source cloud ignored them and it was public there, make the translated Service public by hand", ref, strings.Join(keys, ", ")))
+		}
+	}
+	if len(unread) > 0 {
+		var names []string
+		for _, s := range sources {
+			names = append(names, s.Name)
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its %s on %s didn't apply %s, so SetDrift didn't carry it to %s", ref, strings.Join(slices.Compact(names), " or "), t.sourceName(), strings.Join(unread, ", "), t.tgt.Name))
+	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
 	}
@@ -2275,11 +2331,20 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	for _, what := range slices.Sorted(maps.Keys(linked)) {
 		t.r.Notes = append(t.r.Notes, t.privateLinkNote(ref, what, linked[what]))
 	}
-	// checking if a load balancer Service moving between clouds sets no idle timeout, if so its default changes, said once for every such Service after the objects
-	if typ == "LoadBalancer" && !idle && t.from != t.to {
+	// the idle timeout is carried whatever the exposure, it says nothing of who can connect
+	switch {
+	case t.from == t.to:
+	// checking if the Service set an idle timeout of its source's own, if so its carried, invoking carryIdle, its defined in idle.go
+	case len(idles) > 0 || unreadIdle:
+		t.carryIdle(p, ref, o, own, idles, sources)
+	// checking if its load balancer on the source kept a default longer than the target's, if so that default is carried, a shorter one would cut connections the source kept, invoking idleLonger, its defined in idle.go
+	case typ == "LoadBalancer" && t.idleLonger(ref, o, own, sources):
+		t.carryIdle(p, ref, o, own, nil, sources)
+	// a load balancer Service setting none whose default isn't longer on the source, its default changes, said once for every such Service after the objects
+	case typ == "LoadBalancer":
 		t.idleDefault = append(t.idleDefault, qualified(o))
 	}
-	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
+	// checking if the exposure is still undecided, if so its exposure isn't written, the translation stops for the decision
 	if exp == "" {
 		return
 	}
@@ -2492,25 +2557,14 @@ func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, str
 	return nil, "", "", nil
 }
 
-// idleTimeoutNote says a dropped idle timeout with its value and how the target sets it, the number isn't converted, the units are said when they differ
+// idleTimeoutNote says a dropped idle timeout with its value on a target with no setting for it, a declared loss
 func (t *translator) idleTimeoutNote(ref, k, value, unit string, src *capability.Platform) {
-	it := t.tgt.Translate.LoadBalancer.IdleTimeout
 	set := fmt.Sprintf("%s: %s, in %s", k, value, unit)
 	// checking if the value isn't a whole number, if so only the key is named, whatever it holds is never printed
 	if value == "" {
 		set = fmt.Sprintf("%s, whose value isn't a whole number of %s", k, unit)
 	}
-	// checking if SetDrift doesn't know how the target sets it, if so it's said as dropped all the same
-	if it == nil || len(it.Keys) == 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, set, t.tgt.Name))
-		return
-	}
-	note := fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped. Set it on %s with %s", ref, set, t.tgt.Name, it.Set)
-	// checking if the target counts in another unit, if so the number is left for the user to convert
-	if want := it.Keys[0].Unit; want != unit {
-		note += fmt.Sprintf(". %s's is in %s and %s's in %s, so convert the number yourself", src.Name, unit, t.tgt.Name, want)
-	}
-	t.r.Notes = append(t.r.Notes, note)
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, set, t.tgt.Name))
 }
 
 // idleDefaults says once that the load balancer idle timeout default changes, for the Services moving between clouds that set none

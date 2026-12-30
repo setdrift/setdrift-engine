@@ -1,6 +1,6 @@
 id: lb/gke-foreign-azure-port-key
 phase: "1"
-covers: [PK3, aks/variants/azure-cni, aks/variants/kubenet]
+covers: [PK3, keys/aks/annotation/service.beta.kubernetes.io/port_, aks/variants/azure-cni, aks/variants/kubenet]
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:
