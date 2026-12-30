@@ -283,6 +283,11 @@ func TestStoragePerformanceGKE(t *testing.T) {
 	if p["type"] != "gp3" || p["iops"] != "7000" || p["throughput"] != "250" {
 		t.Errorf("to EKS %+v", p)
 	}
+	p, _, _ = storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced, provisioned-iops-on-create: \"7k\", provisioned-throughput-on-create: \"0.25Gi\"}", platform.GKE, platform.EKS)
+	// checking if GKE's quantities in any unit are read as its driver reads them, rounded up, pkg/convert/convert.go:21-37 at gcp-compute-persistent-disk-csi-driver@7c31624
+	if p["type"] != "gp3" || p["iops"] != "7000" || p["throughput"] != "256" {
+		t.Errorf("to EKS from quantities %+v", p)
+	}
 	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"380000\"}", platform.AKS, platform.GKE)
 	// checking if Ultra at 380000 IOPS becomes Hyperdisk Extreme capped at 350000, asked as less than the source's
 	if d := decisionOf(r, "storage-floor/fast"); p["type"] != "hyperdisk-extreme" || p["provisioned-iops-on-create"] != "350000" || d == nil || !strings.Contains(d.What, "is above 350000") {

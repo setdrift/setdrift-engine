@@ -1504,10 +1504,10 @@ func gives(tr *capability.Translate, tier *capability.StorageTier, params map[st
 	out := diskPerf{described: true, iops: di}
 	out.limited = out.iops < pf.BaseIOPS
 	iSet, tSet := false, false
-	if n, _ := perfNum(params, pf.IOPS, ""); n > 0 {
+	if n, _ := perfNum(pf, params, pf.IOPS, ""); n > 0 {
 		out.iops, iSet = n, true
 	}
-	if n, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit); n > 0 {
+	if n, _ := perfNum(pf, params, pf.Throughput, pf.ThroughputUnit); n > 0 {
 		thrN, tSet = n, true
 	}
 	out.sized = byGi && (!iSet || pf.Throughput != "" && !tSet)
@@ -1584,8 +1584,8 @@ func (t *translator) withAttributes(d diskPerf, vac string, gi int, target bool)
 		return d
 	}
 	pf := src.Performance.ForAttributes()
-	iops, _ := perfNum(params, pf.IOPS, "")
-	thr, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit)
+	iops, _ := perfNum(pf, params, pf.IOPS, "")
+	thr, _ := perfNum(pf, params, pf.Throughput, pf.ThroughputUnit)
 	// checking if the source's class takes no throughput, if so its disk gets what its IOPS give, like io2's
 	if v, ok := src.Performance.ThroughputFor(iops, true); ok && pf.Throughput == "" && !target {
 		thr = v
@@ -1948,16 +1948,18 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
+	pf := src.Performance
 	num := func(name, unit string) int {
-		n, _ := perfNum(params, name, unit)
+		n, _ := perfNum(pf, params, name, unit)
 		return n
 	}
-	pf := src.Performance
 	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
-// perfNum reads a class's named parameter as a number, without the unit it's written with, ok is false when its set but isn't a number
-func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
+// perfNum reads a class's named parameter as a number, in the unit its written with, ok is false when its set but isn't a number the driver reads
+// a driver that reads quantities, like GKE's, takes any unit and rounds up as it does, a throughput to MiB, so 250Mi, 0.25Gi and 262144000 are all 250, and a bare 250 is bytes, 1
+// any other driver, like EBS's and Azure Disk's, takes a whole number only, and refuses a unit
+func perfNum(pf *capability.Performance, params map[string]string, name, unit string) (n int, ok bool) {
 	if name == "" {
 		return 0, true
 	}
@@ -1965,8 +1967,20 @@ func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
 	if !set {
 		return 0, true
 	}
-	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
-	return n, err == nil
+	v = strings.TrimSpace(v)
+	if pf == nil || !pf.Quantity {
+		n, err := strconv.Atoi(strings.TrimSuffix(v, unit))
+		return n, err == nil
+	}
+	q, err := resource.ParseQuantity(v)
+	if err != nil || q.Sign() < 0 {
+		return 0, false
+	}
+	b := q.Value()
+	if unit == "Mi" {
+		b = (b + 1<<20 - 1) >> 20
+	}
+	return int(b), true
 }
 
 // writtenKey gives back a class parameter's key as the class writes it, whatever its case, the name itself when its not there
@@ -2008,8 +2022,14 @@ func (t *translator) unreadPerf(ref string, src, tt *capability.StorageTier, par
 		iops       bool
 	}{{pf.IOPS, "", true}, {pf.Throughput, pf.ThroughputUnit, false}, {pf.IOPSPerGi, "", true}} {
 		// checking if its set and isn't a number, if so its said with the target's parameter to set by hand
-		if _, ok := perfNum(params, s.name, s.unit); !ok {
+		n, ok := perfNum(pf, params, s.name, s.unit)
+		if !ok {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s isn't a whole number SetDrift can read, so it doesn't carry over: set %s on %s's %s class by hand", ref, writtenKey(params, s.name), targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
+			continue
+		}
+		// checking if a driver that reads quantities got a bare throughput, if so it read bytes, which is said, as the source likely meant MiB/s
+		if v, _ := param(params, s.name); pf.Quantity && s.unit != "" && v != "" && strings.Trim(strings.TrimSpace(v), "0123456789") == "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s is a bare number, which its driver reads as bytes, so it carries as %d%s: if you meant %s%s, set %s on %s's %s class by hand", ref, writtenKey(params, s.name), n, s.unit, strings.TrimSpace(v), s.unit, targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
 		}
 	}
 }
@@ -2455,6 +2475,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	var dropped []string
 	// linked are the dropped keys that built a private link to the load balancer, by what they built
 	linked := map[string][]string{}
+	// written are the dropped keys the source's load balancer controller wrote itself, said only in the reason
+	var written []string
 	idle := false
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
@@ -2469,6 +2491,9 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 				if len(others) > 0 {
 					dropped = append(dropped, fmt.Sprintf("%s's %s", k, strings.Join(others, ", ")))
 				}
+			// checking if the platform's load balancer controller wrote the key itself, naming a cloud resource it built, if so it goes without a note, the target's controller builds its own
+			case slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsWritten(k) }):
+				written = append(written, k)
 			// invoking privateLinkOf and checking if the key builds another platform's private link, if so its said with how the target builds one, its defined below
 			case t.privateLinkOf(k) != nil:
 				pl := t.privateLinkOf(k)
@@ -2479,6 +2504,9 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 				dropped = append(dropped, k)
 			}
 		}
+	}
+	if len(written) > 0 {
+		p.Why = append(p.Why, fmt.Sprintf("annotation %s removed: the source's load balancer controller wrote it for a load balancer it built, %s's controller builds its own", strings.Join(written, ", "), t.tgt.Name))
 	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))

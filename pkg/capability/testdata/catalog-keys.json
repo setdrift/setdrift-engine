@@ -7437,11 +7437,6 @@
    "kind": "VolumeAttributesClass parameter"
   },
   {
-   "name": "volumeType",
-   "platform": "EKS",
-   "kind": "VolumeAttributesClass parameter"
-  },
-  {
    "name": "iops",
    "platform": "EKS",
    "kind": "VolumeAttributesClass parameter"
@@ -7493,11 +7488,6 @@
   },
   {
    "name": "ebs.csi.aws.com/trimOnAttach",
-   "platform": "EKS",
-   "kind": "PVC annotation"
-  },
-  {
-   "name": "ebs.csi.aws.com/volumeType",
    "platform": "EKS",
    "kind": "PVC annotation"
   },

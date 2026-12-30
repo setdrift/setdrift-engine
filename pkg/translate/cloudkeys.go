@@ -35,7 +35,7 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 	for _, f := range t.m.Findings(obj, t.defined) {
 		l := f.Location
 		// checking if the key is another platform's only and nothing has acted on it yet, if not its left alone
-		if !t.foreign(f.Owners) || slices.Contains(handledElsewhere, l.Name) || t.touched(p, f) {
+		if !t.foreign(f.Owners) || slices.Contains(handledElsewhere, l.Name) || t.touched(p, ref, f) {
 			continue
 		}
 		key := fmt.Sprintf("%s %s (%s's)", l.What, f.Key, names(t.m, f.Owners))
@@ -89,9 +89,10 @@ func (t *translator) keyDefault(owners []platform.Distribution, k string) string
 	return ""
 }
 
-// touched tells if the patch already acts on a key, an op at its path or a reason naming it
-// or at the value that confirmed its owner, like a class translate moved to the target's provisioner, whose name is then no other platform's
-func (t *translator) touched(p *Patch, f capability.Finding) bool {
+// touched tells if the patch already acts on a key, an op at its path or the value that confirmed its owner, like a class translate moved to the target's provisioner, whose name is then no other platform's
+// a key with a path is acted on only by an op there, never by a reason that names the same text, so a finalizer's reason never hides a label of the same name
+// a key inside a list, like a finalizer, has no path of its own, so a reason on this object naming it at its place counts, its location's word then the whole key
+func (t *translator) touched(p *Patch, ref string, f capability.Finding) bool {
 	at := func(ptr string) bool {
 		return ptr != "" && slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == ptr || strings.HasPrefix(ptr, op.Path+"/") })
 	}
@@ -101,8 +102,33 @@ func (t *translator) touched(p *Patch, f capability.Finding) bool {
 	if p.Delete {
 		return true
 	}
-	return slices.ContainsFunc(p.Why, func(w string) bool { return strings.Contains(w, f.Key) }) ||
-		slices.ContainsFunc(t.r.Notes, func(n string) bool { return strings.Contains(n, f.Key) })
+	if f.Pointer != "" {
+		return false
+	}
+	named := func(s string) bool { return namesAt(s, f.Location.What, f.Key) }
+	return slices.ContainsFunc(p.Why, named) ||
+		slices.ContainsFunc(t.r.Notes, func(n string) bool { return strings.HasPrefix(n, ref+": ") && named(n) })
+}
+
+// namesAt tells if a reason names a key at its place, the location's word then the key, each whole, like "finalizer a.io/b" but not "finalizer a.io/b-c"
+func namesAt(s, what, key string) bool {
+	word := what + " " + key
+	for i := 0; ; {
+		j := strings.Index(s[i:], word)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(word)
+		if (start == 0 || !keyChar(s[start-1])) && (end == len(s) || !keyChar(s[end])) {
+			return true
+		}
+		i = start + 1
+	}
+}
+
+// keyChar tells if a byte can sit inside a key, so a match running into one is part of a longer key
+func keyChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._/-~{}", c) >= 0
 }
 
 // definedNames takes the export's objects and gives back their names by group/Kind
