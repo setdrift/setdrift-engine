@@ -12,7 +12,9 @@ import (
 	"errors"
 	"hash/fnv"
 	"log/slog"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -535,6 +537,8 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 		return
 	}
 	a.pending = append(a.pending, pendingSnapshot{id: s.GetId(), content: content, trigger: trigger})
+	// keeping only the pending snapshots the buffer still holds, it drops ones too old or too big, so a long outage doesnt grow the list
+	a.pending = slices.DeleteFunc(a.pending, func(p pendingSnapshot) bool { return !a.Buffer.Has(p.id) })
 	a.lastSnapshot = now
 	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
@@ -717,13 +721,23 @@ func (a *Agent) failLocked(what string, err error) {
 
 // errorText gives an error's text for a log line or health
 // the text can come from outside, like a destination's answer or a header line it sent, so what a server sent is cut out first, then one that holds a credential shape is never kept, sent or logged
+// a request's URL, like the API server's from a kubeconfig, is shown by redact.ShownURL, so a token in its path or query is left out
 func errorText(err error) string {
-	text := uplink.CutQuoted(err.Error())
+	text := err.Error()
+	var ue *url.Error
+	// checking if the error carries a request's URL, if so its shown without its query or a path part that reads as a credential, invoking redact.ShownURL, its defined in pkg/redact/url.go
+	if errors.As(err, &ue) && ue.URL != "" {
+		text = strings.ReplaceAll(text, strconv.Quote(ue.URL), strconv.Quote(redact.ShownURL(ue.URL)))
+	}
+	text = uplink.CutQuoted(text)
 	if redact.HasCredential(text) {
 		return "(an error that looked like it held a credential, left out)"
 	}
 	return text
 }
+
+// ErrorText is errorText for cmd/agent's own log lines and termination message
+func ErrorText(err error) string { return errorText(err) }
 
 // userHash takes a snapshot and gives back a hash of the manifests export writes from it, the objects it keeps as it writes them, in sorted order
 // the files export works out from the snapshot's inventory, like the restore steps' reference copies under restore/, arent in it, the next timer snapshot records a change to them
