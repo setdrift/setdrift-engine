@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -360,33 +361,67 @@ func TestNormalizeRefuses(t *testing.T) {
 	}
 }
 
-// check the kind-served reading, no match means not served, a webhook's refusal means served, anything else is an error
+// check the kind-served reading, a kind discovery doesnt list is not served, a listed one served when its dry-run ran or a webhook refused it,
+// a listed one whose dry-run failed otherwise, or a fact with no discovery, is an error
 func TestNormalizeKindServed(t *testing.T) {
-	fact := func(exit int, out string) Fact {
-		e, _ := json.Marshal(exit)
-		o, _ := json.Marshal(out)
-		return Fact{Probe: "kind-served", Cloud: "azure", Raw: map[string]json.RawMessage{"dry_run_exit": e, "dry_run_output": o}}
+	fact := func(discovery string, exit int, out string) Fact {
+		raw := map[string]json.RawMessage{}
+		if discovery != "" {
+			raw["discovery"] = json.RawMessage(discovery)
+		}
+		if exit >= 0 {
+			e, _ := json.Marshal(exit)
+			o, _ := json.Marshal(out)
+			raw["dry_run_exit"], raw["dry_run_output"] = e, o
+		}
+		return Fact{Probe: "kind-served", Cloud: "azure", Raw: raw}
 	}
-	for _, tc := range []struct {
-		exit int
-		out  string
+	served := `[{"apiVersion": "cloud.google.com/v1", "kind": "BackendConfig", "served": true}]`
+	unserved := `[{"apiVersion": "cloud.google.com/v1", "kind": "BackendConfig", "served": false}]`
+	noMatch := `error: resource mapping not found for name: "shop": no matches for kind "BackendConfig" in version "cloud.google.com/v1"` + "\nensure CRDs are installed first"
+	for name, tc := range map[string]struct {
+		f    Fact
 		want string
 	}{
-		{0, "backendconfig.cloud.google.com/shop created (server dry run)", "true"},
-		{1, `error: resource mapping not found for name: "shop": no matches for kind "BackendConfig" in version "cloud.google.com/v1"` + "\nensure CRDs are installed first", "false"},
-		{1, `Error from server: admission webhook "vtargetgroupbinding.elbv2.k8s.aws" denied the request: unable to get target group`, "true"},
-		{1, "Unable to connect to the server: dial tcp: i/o timeout", ""},
+		"served, dry-run ran":                  {fact(served, 0, "backendconfig.cloud.google.com/shop created (server dry run)"), "true"},
+		"served, a webhook refused it":         {fact(served, 1, `Error from server: admission webhook "vtargetgroupbinding.elbv2.k8s.aws" denied the request: unable to get target group`), "true"},
+		"not in discovery, no dry-run":         {fact(unserved, -1, ""), "false"},
+		"served, dry-run couldnt connect":      {fact(served, 1, "Unable to connect to the server: dial tcp: i/o timeout"), ""},
+		"served, but the dry-run found none":   {fact(served, 1, noMatch), ""},
+		"no discovery, only the no-match text": {fact("", 1, noMatch), ""},
+		"discovery names no kind":              {fact(`[]`, 0, ""), ""},
+		"discovery says neither":               {fact(`[{"apiVersion": "v1", "kind": "Service"}]`, 0, ""), ""},
 	} {
-		got, err := Normalize(fact(tc.exit, tc.out))
+		got, err := Normalize(tc.f)
 		if tc.want == "" {
 			if err == nil {
-				t.Errorf("%q read as %v, want an error", tc.out, got)
+				t.Errorf("%s read as %v, want an error", name, got)
 			}
 			continue
 		}
 		if err != nil || got["served"] != tc.want {
-			t.Errorf("%q read as %v %v, want served=%s", tc.out, got, err, tc.want)
+			t.Errorf("%s read as %v %v, want served=%s", name, got, err, tc.want)
 		}
+	}
+}
+
+// check that Kinds lists each kind once in order, and DropKinds keeps only the objects of kinds not dropped, empty when none is left
+func TestKindsAndDropKinds(t *testing.T) {
+	in := "apiVersion: cloud.google.com/v1\nkind: BackendConfig\nmetadata:\n  name: shop\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web\n---\n" +
+		"apiVersion: cloud.google.com/v1\nkind: BackendConfig\nmetadata:\n  name: api\n"
+	got, err := Kinds([]byte(in))
+	if want := []GVK{{"cloud.google.com/v1", "BackendConfig"}, {"v1", "Service"}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Kinds gave %v %v, want %v", got, err, want)
+	}
+	out, err := DropKinds([]byte(in), []GVK{{"cloud.google.com/v1", "BackendConfig"}})
+	if err != nil || strings.Contains(string(out), "BackendConfig") || !strings.Contains(string(out), "name: web") {
+		t.Errorf("DropKinds gave %q %v", out, err)
+	}
+	if out, err := DropKinds([]byte(in), []GVK{{"cloud.google.com/v1", "BackendConfig"}, {"v1", "Service"}}); err != nil || len(out) != 0 {
+		t.Errorf("dropping every kind gave %q %v, want nothing", out, err)
+	}
+	if _, err := Kinds([]byte("metadata:\n  name: x\n")); err == nil {
+		t.Error("a document with no apiVersion or kind gave kinds")
 	}
 }
 

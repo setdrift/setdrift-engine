@@ -304,7 +304,7 @@ for p in "${pods[@]}"; do
 done
 
 say "exporting"
-"$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
+e2e_sd e2e_fresh "$out/export" "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
   cat "$out/export.log" >&2
   exit 1

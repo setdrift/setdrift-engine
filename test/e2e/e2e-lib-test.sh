@@ -85,6 +85,18 @@ ERR='(Conflict) The resource already exists'
 retry az 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: a conflict passed" && fails=$((fails + 1))
 expect "az tried a conflict once" test "$(tries)" = 1
 
+# a setdrift call the cluster's API server didnt answer runs again, an export into a folder cleared for each try, and its own errors fail at once
+ERR="error: can't reach the API server of context sd-aws-fixture-eks at https://203.0.113.9: no answer in 15s. Is the cluster running"
+mkdir -p "$scratch/out" && touch "$scratch/out/partial"
+expect "e2e_sd retries an API server that didnt answer" test "$(e2e_sd e2e_fresh "$scratch/out" flaky 2 2>/dev/null)" = "done"
+expect "e2e_sd tried it three times" test "$(tries)" = 3
+expect "and e2e_fresh cleared the folder" test ! -e "$scratch/out/partial"
+for ERR in 'error: snapshot: decoding Deployment shop/web: unexpected field' 'error: --cloud needs a kubeconfig context of a cloud cluster' \
+  'Error from server (NotFound): namespaces "shop" not found' 'error: no matches for kind "BackendConfig" in version "cloud.google.com/v1"'; do
+  e2e_sd flaky 5 >/dev/null 2>&1 && say "FAILED: e2e_sd passed on $ERR" && fails=$((fails + 1))
+  expect "e2e_sd didnt retry its own error: ${ERR:0:40}" test "$(tries)" = 1
+done
+
 # the deadline ends the retries, even of a transient error
 ERR='TLS handshake timeout'
 export E2E_RETRY_FIRST_PAUSE=1

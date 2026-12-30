@@ -146,7 +146,7 @@ kind_restore() {
 
   say "verifying the export against $DST"
   local verify=$e2e_keep/verify-restore
-  check "verify passes on the restored cluster" "$setdrift" verify --context "$DST" -o "$verify" "$exp"
+  check "verify passes on the restored cluster" e2e_sd e2e_fresh "$verify" "$setdrift" verify --context "$DST" -o "$verify" "$exp"
   check "verify knows the cluster isnt the export's" grep -q '^| Same cluster as the export | no |$' "$(first_of "$verify/*.md")"
   # printing the report's summary, its count of objects that would not change is the result of the run
   sed -n '/^| Result/,/^$/p' "$(first_of "$verify/*.md")" >&2

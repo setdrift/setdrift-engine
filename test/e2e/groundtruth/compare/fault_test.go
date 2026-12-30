@@ -21,7 +21,8 @@ func TestNoOutsideTextInFaults(t *testing.T) {
 	r := Expand(c, "abcd1234")[0]
 	dryRun := func(out string) Fact {
 		o, _ := json.Marshal(out)
-		return Fact{Probe: "kind-served", Cloud: "azure", Raw: map[string]json.RawMessage{"dry_run_exit": json.RawMessage("1"), "dry_run_output": o}}
+		return Fact{Probe: "kind-served", Cloud: "azure", Raw: map[string]json.RawMessage{"discovery": json.RawMessage(`[{"apiVersion": "v1", "kind": "Secret", "served": true}]`),
+			"dry_run_exit": json.RawMessage("1"), "dry_run_output": o}}
 	}
 	ok := dryRun("")
 	ok.Raw["dry_run_exit"] = json.RawMessage("0")
