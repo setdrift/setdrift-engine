@@ -109,11 +109,27 @@ az() {
     n=${url%%\?*}
     n=${n##*/}
     etag="W/\"$n-1\""
+    # a load balancer read and written whole through ARM, a GET answers its parts and etag, a PUT is logged only with If-Match on that etag,
+    # kubernetes-raced changed since it was read, as when cloud-provider-azure wrote it in between
+    if [[ $url == */loadBalancers/* ]]; then
+      if [[ $3 == get ]]; then
+        jq -cn --arg e "$etag" --arg n "$n" --arg u "$lbn" '{name: $n, etag: $e, properties: {provisioningState: "Succeeded",
+          frontendIPConfigurations: [{name: "kubernetes"}, {name: $u}], backendAddressPools: [{name: "kubernetes"}],
+          loadBalancingRules: [{name: "\($u)-TCP-80"}, {name: "ashop-TCP-80"}], probes: [{name: "\($u)-TCP-80"}, {name: "ashop-TCP-80"}]}}'
+        return 0
+      fi
+      [[ $n == kubernetes-raced ]] && etag="W/\"$n-2\""
+      [[ $(jq -r '.["If-Match"] // ""' <<<"$(printf '%s\n' "$@" | sed -n '/^--headers$/{n;p;}')") == "$etag" ]] ||
+        { echo "ERROR: (PreconditionFailed) The etag doesnt match the resource." >&2; return 3; }
+      echo "$*" >>"$log"
+      return 0
+    fi
     if [[ $3 == get ]]; then
       case $n in
       k8s-azure-lb_allow_IPv4_only) d='"destinationAddressPrefix": "10.224.0.7", "destinationAddressPrefixes": []' ;;
       k8s-azure-lb_allow_IPv4_shared | k8s-azure-lb_allow_IPv4_raced) d='"destinationAddressPrefixes": ["10.224.0.9", "10.224.0.20"]' ;;
       k8s-azure-lb_allow_IPv4_clean) d='"destinationAddressPrefix": "10.224.0.20"' ;;
+      k8s-azure-lb_allow_IPv4_single) d='"destinationAddressPrefix": "10.224.0.9", "destinationAddressPrefixes": ["10.224.0.20"]' ;;
       k8s-azure-lb_allow_IPv4_live) d='"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.11"]' ;;
       k8s-azure-lb_allow_IPv4_before) d='"destinationAddressPrefixes": ["10.224.0.7"]' ;;
       k8s-azure-lb_allow_IPv4_joined) d='"destinationAddressPrefixes": ["10.224.0.20", "10.224.0.9", "10.224.0.7"]' ;;
@@ -132,7 +148,7 @@ az() {
     # the Private Link services of the group, one using a frontend in FAKE_PLS
     echo "${FAKE_PLS:-[]}"
     ;;
-  "resource delete" | "group delete" | "role assignment" | "network lb") echo "$*" >>"$log" ;;
+  "resource delete" | "group delete" | "role assignment") echo "$*" >>"$log" ;;
   *) echo "unexpected az $*" >&2; return 1 ;;
   esac
 }
@@ -218,6 +234,18 @@ allowed "this run's public IP in the fixture's node resource group" 1 fixture-re
 allowed "this run's claim disk in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
 allowed "this run's load balancer rule" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|$lbn-TCP-80"
 allowed "this run's load balancer frontend" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|frontend-ip|$lbn"
+# a load balancer is written back whole, so only with If-Match on the etag it was read with, and with only the run's part taken out
+if grep -q "rest --method put --url https://management.azure.com/subscriptions/$account/resourceGroups/$fixture_node_rg/providers/Microsoft.Network/loadBalancers/kubernetes-internal?api-version=[0-9-]* --headers {\"If-Match\":\"W/\\\\\"kubernetes-internal-1\\\\\"\"} --body " "$log" &&
+  grep 'loadBalancers/kubernetes-internal?' "$log" | sed -n 's/.* --body \(.*\) --output none$/\1/p' |
+    jq -e --arg u "$lbn" '.properties.loadBalancingRules == [{name: "ashop-TCP-80"}] and .properties.probes == [{name: "\($u)-TCP-80"}, {name: "ashop-TCP-80"}]
+      and .properties.frontendIPConfigurations == [{name: "kubernetes"}, {name: $u}] and .properties.backendAddressPools == [{name: "kubernetes"}] and (has("etag") | not)' >/dev/null; then
+  say "ok: the load balancer went back with only the run's rule taken out, If-Match on the etag it was read with"
+else
+  say "FAILED: the load balancer wasnt written back with If-Match and only the run's rule taken out"
+  fails=$((fails + 1))
+fi
+refused "this run's load balancer rule, when the load balancer changed since it was read, its etag no longer matching" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-raced|rule|$lbn-TCP-80"
+allowed "this run's load balancer rule already gone, changing nothing" 0 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-81"
 LIVE_UID=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0 refused "a load balancer rule of the run whose Service is live again" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"
 FAKE_PLS="[{\"loadBalancerFrontendIpConfigurations\": [{\"id\": \"$fx/Microsoft.Network/loadBalancers/kubernetes/frontendIPConfigurations/$lbn\"}]}]" \
   refused "a load balancer frontend of the run a Private Link service uses" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|frontend-ip|$lbn"
@@ -255,15 +283,25 @@ else
   fails=$((fails + 1))
 fi
 refused "a shared security rule there before the run, gaining an address a live Service holds" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_joinedlive"
-# every change to a security rule names the etag it read, so a rule that changed since is refused, not overwritten
+# every change to a security rule or load balancer names the etag it read, so one that changed since is refused, not overwritten
 changes=$(grep 'rest --method \(put\|delete\)' "$log" || true)
-if [[ -n $changes ]] && ! grep -vq -- '--headers {"If-Match":"W/\\"' <<<"$changes"; then
-  say "ok: every security rule change names the etag it read in If-Match"
+if grep -q 'loadBalancers/' <<<"$changes" && grep -q 'securityRules/' <<<"$changes" && ! grep -vq -- '--headers {"If-Match":"W/\\"' <<<"$changes" &&
+  ! grep -q '^network lb' "$log"; then
+  say "ok: every security rule and load balancer change names the etag it read in If-Match"
 else
   say "FAILED: a security rule change didnt name the etag it read"
   fails=$((fails + 1))
 fi
 refused "a new security rule that changed since it was read, its etag no longer matching" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_raced"
+# a rule that names one destination in destinationAddressPrefix and others in destinationAddressPrefixes loses the run's from the first too
+allowed "a new security rule with the run's address in its single destination, losing it" 1 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_single"
+if grep 'securityRules/k8s-azure-lb_allow_IPv4_single?' "$log" | sed -n 's/.* --body \(.*\) --output none$/\1/p' |
+  jq -e '.properties.destinationAddressPrefixes == ["10.224.0.20"] and (.properties | has("destinationAddressPrefix") | not)' >/dev/null; then
+  say "ok: the rule went back with only 10.224.0.20, the run's 10.224.0.9 gone from its single destination too"
+else
+  say "FAILED: the rule kept the run's address in destinationAddressPrefix"
+  fails=$((fails + 1))
+fi
 KUBECTL_FAIL=1 refused "a new security rule, when the live Services cant be read" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
 fixture_ips="" refused "a new security rule, when the run recorded no address" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
 refused "a new security rule that isnt k8s-azure-lb_, though named for a uid of the run" fixture-nsg-rule "$nsg|$lbn-TCP-80-Internet"

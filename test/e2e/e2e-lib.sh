@@ -290,6 +290,17 @@ e2e_api_host() {
   kubectl config view --minify --context "$1" -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null | sed -E 's#^https?://##; s#[:/].*$##'
 }
 
+# e2e_eks_nlb_class takes an EKS context and prints the load balancer class of an NLB the cluster serves, and fails when it cant be read
+# EKS Auto Mode, the per-run cluster of cluster.sh, serves eks.amazonaws.com/nlb, a cluster with a managed node group and the AWS Load Balancer
+# Controller, like the standing fixture sd-aws-fixture-eks, serves service.k8s.aws/nlb, a class nothing serves leaves the Service pending, no NLB built
+# the controller's TargetGroupBinding CRD, with no Auto Mode NodeClass CRD, tells the second
+e2e_eks_nlb_class() {
+  local auto lbc
+  auto=$(kubectl --context "$1" --request-timeout=20s get crd nodeclasses.eks.amazonaws.com --ignore-not-found -o name) || return 1
+  lbc=$(kubectl --context "$1" --request-timeout=20s get crd targetgroupbindings.elbv2.k8s.aws --ignore-not-found -o name) || return 1
+  if [[ -z $auto && -n $lbc ]]; then echo service.k8s.aws/nlb; else echo eks.amazonaws.com/nlb; fi
+}
+
 # e2e_resolves takes a host name and succeeds when it resolves, through the system resolver kubectl uses
 e2e_resolves() { python3 -I -c 'import socket,sys; socket.getaddrinfo(sys.argv[1], 443)' "$1" >/dev/null 2>&1; }
 

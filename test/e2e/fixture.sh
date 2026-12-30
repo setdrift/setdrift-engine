@@ -69,6 +69,8 @@ e2e_stay_awake
 e2e_keep_dir "fixture-$cloud"
 rec=$e2e_keep/made.txt
 : >"$rec"
+# the time the run starts, before it makes anything, so a volume from before it is never taken for one of its own, see fx_pv_mine
+fx_record_start "$rec"
 export E2E_FIXTURE_RECORD=$rec
 say "run $run on $fx_cluster, its namespaces start with $(fx_prefix), its folder is $e2e_keep"
 
@@ -84,14 +86,21 @@ upped=""
 # cleanup takes the exit status of the run, cleans up what the run made, checks nothing of it is left, then turns the nodes off
 # the cluster and the cloud are cleaned and checked even when the test failed, and the nodes go even when the check failed
 cleanup() {
-  local rc=$? left cleaned
+  local rc=$? left cleaned crc
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   if [[ -n $upped ]]; then
     e2e_snapshot
     say "cleaning up run $run on $fx_cluster"
-    fx_clean_cluster "$rec" || say "WARNING: some namespaces of run $run are still going"
+    crc=0
+    fx_clean_cluster "$rec" || crc=$?
+    # 2 is a cleanup that deleted nothing, or no namespace, without a record of what the run made, which fails the run
+    case $crc in
+      0) ;;
+      2) rc=1 ;;
+      *) say "WARNING: some namespaces of run $run are still going" ;;
+    esac
     fx_record "$rec" 2>/dev/null || true
     # the cloud's own resources of the test, like its identity, which fixture-<cloud>.sh made
     fixture_cleanup || { say "WARNING: the cloud side of the test wasn't all removed"; rc=1; }
@@ -141,6 +150,8 @@ chmod 600 "$KUBECONFIG"
 # on Azure, listing the fixture's node resource group before the run makes anything, so the run leaves it as it found it,
 # once the cluster is up, since its Services tell a leftover load balancer part from a live one
 [[ $cloud != azure ]] || phase inventory fx_azure_start "$rec"
+# on AWS, listing the security groups of the fixture's VPC and their rules, so a rule or group the run's load balancers add to what it shares is found
+[[ $cloud != aws ]] || phase inventory fx_aws_start "$rec"
 upped=1
 phase ready fx_gate
 

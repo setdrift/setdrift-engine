@@ -233,6 +233,23 @@ expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scr
 # every test and set of a lock in the library goes through e2e_mkdir_once, never a bare mkdir
 expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
 
+# the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
+# kubectl stands in for the cluster's CRDs, named in FAKE_CRDS, failing when FAKE_CRDS is fail
+kubectl() {
+  [[ ${FAKE_CRDS:-} == fail ]] && return 1
+  local crd
+  for crd in ${FAKE_CRDS:-}; do [[ " $* " == *" get crd $crd "* ]] && echo "customresourcedefinition.apiextensions.k8s.io/$crd"; done
+  return 0
+}
+expect "a cluster with the AWS Load Balancer Controller and no Auto Mode gets its class" \
+  test "$(FAKE_CRDS=targetgroupbindings.elbv2.k8s.aws e2e_eks_nlb_class shop)" = service.k8s.aws/nlb
+expect "an Auto Mode cluster gets Auto Mode's class" test "$(FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_nlb_class shop)" = eks.amazonaws.com/nlb
+expect "an Auto Mode cluster that also runs the controller keeps Auto Mode's class" \
+  test "$(FAKE_CRDS="nodeclasses.eks.amazonaws.com targetgroupbindings.elbv2.k8s.aws" e2e_eks_nlb_class shop)" = eks.amazonaws.com/nlb
+nlb_fails() { ! FAKE_CRDS=fail e2e_eks_nlb_class shop >/dev/null; }
+expect "a cluster whose CRDs cant be read fails the pick" nlb_fails
+unset -f kubectl
+
 if ((fails > 0)); then
   say "$fails failed"
   exit 1

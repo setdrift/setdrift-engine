@@ -614,7 +614,11 @@ empty_fixture() {
     # the list of the node resource group fixture.sh made at the start of the run, without it nothing there is deleted
     fixture_start=$(fx_start_file "$rec")
   fi
-  fx_clean_cluster "$rec" || say "WARNING: some namespaces of run $E2E_FIXTURE_RUN are still going"
+  local crc=0
+  fx_clean_cluster "$rec" || crc=$?
+  # 2 is a cleanup that deleted nothing, or no namespace, without a record of what the run made
+  ((crc != 2)) || { say "FAILED: run $E2E_FIXTURE_RUN couldn't be recorded, so its namespaces stay, see above"; exit 1; }
+  ((crc == 0)) || say "WARNING: some namespaces of run $E2E_FIXTURE_RUN are still going"
   fx_record "$rec" 2>/dev/null || true
   if [[ $cloud == azure ]]; then
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
@@ -626,6 +630,12 @@ empty_fixture() {
       say "set E2E_FIXTURE_RECORD to the made.txt in the run's folder, beside its made.azure-start.jsonl, or check $fixture_node_rg by hand"
       exit 1
     fi
+  fi
+  # on AWS without the start list of the VPC's security groups what the run added to the shared ones cant be told, so the cloud is left to the owner
+  if [[ $cloud == aws && ! -f $(fx_aws_start_file "$rec") ]]; then
+    say "FAILED: there's no start list of the security groups of run $E2E_FIXTURE_RUN, $(fx_aws_start_file "$rec"), so nothing in the cloud is deleted or checked"
+    say "set E2E_FIXTURE_RECORD to the made.txt in the run's folder, beside its made.aws-start.json, or check the VPC of $name by hand"
+    exit 1
   fi
   # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself
   e2e_wait_until 300 "the cloud resources of run $E2E_FIXTURE_RUN gone" fx_cloud_clean "$rec" || fx_cloud_sweep "$rec" || true
