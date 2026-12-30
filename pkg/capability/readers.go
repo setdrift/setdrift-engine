@@ -20,9 +20,12 @@ func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTie
 			if !slices.Contains(st.Provisioners, prov) {
 				continue
 			}
-			// invoking Param to read the tier's parameter without regard to case, its defined below
-			v, ok := Param(params, st.Parameter)
+			// invoking readParam to read the tier's parameter without regard to case, its defined below
+			v, ok, conflict := readParam(params, st.Parameter)
 			switch {
+			// checking if the parameter is set twice with different values, if so the tier can't be read, never taken to be the default
+			case conflict:
+				return "", nil
 			case st.Parameter == "":
 				return st.Tier, st
 			case ok && slices.ContainsFunc(st.Values, func(x string) bool { return strings.EqualFold(x, v) }):
@@ -36,13 +39,26 @@ func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTie
 }
 
 // Param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype
+// names that are the same this way but hold different values, like skuName and skuname, can't be read, so its not found, and whats asked about isn't a guess
 func Param(params map[string]string, name string) (string, bool) {
+	v, ok, _ := readParam(params, name)
+	return v, ok
+}
+
+// readParam is Param, also telling if the parameter is set under names that hold different values, so it can't be read
+func readParam(params map[string]string, name string) (string, bool, bool) {
+	var got string
+	found := false
 	for k, v := range params {
 		if strings.EqualFold(k, name) || (strings.EqualFold(name, "skuName") && strings.EqualFold(k, "storageaccounttype")) {
-			return v, true
+			// checking if another name read this way holds another value, if so it can't be read
+			if found && v != got {
+				return "", false, true
+			}
+			got, found = v, true
 		}
 	}
-	return "", false
+	return got, found, false
 }
 
 // SameParams tells if two StorageClasses' parameters are the same, the names without regard to case, like AKS's skuname for skuName, and the values exactly

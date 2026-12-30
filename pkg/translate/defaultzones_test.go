@@ -137,16 +137,16 @@ func TestDefaultZonesSourceFloorBuilds(t *testing.T) {
 	overlayBuilds(t, platform.AKS, platform.GKE, []Decision{{Feature: "zone-redundancy/default", Choose: SingleZone}}, zoned(ModeSourceFloor), held, shopDB)
 }
 
-// check that source-floor never writes over a class the target profile names default, or marks a default, and honors them as a claim naming the class does
+// check that source-floor never writes over a class the target profile names default, or marks a default, honors them as a claim naming the class does, and asks the zone redundancy of a class SetDrift can't see into
 func TestDefaultZonesProfile(t *testing.T) {
 	for name, c := range map[string]struct {
 		storage, names string
 		asks           bool
 	}{
-		"names default for the tier": {"general-ssd: {class: default}", "default", false},
+		"names default for the tier": {"general-ssd: {class: default}", "default", true},
 		"names default for another":  {"premium-ssd: {class: default}", "", true},
-		"marks a default":            {"premium-ssd: {class: fast, default: true}", "", false},
-		"names a class for the tier": {"general-ssd: {class: balanced}", "balanced", false},
+		"marks a default":            {"premium-ssd: {class: fast, default: true}", "", true},
+		"names a class for the tier": {"general-ssd: {class: balanced}", "balanced", true},
 	} {
 		src := zoned(ModeSourceFloor)
 		src.Profile = profile(t, "target:\n  platform: gke\n  storage:\n    "+c.storage+"\n")
@@ -160,7 +160,9 @@ func TestDefaultZonesProfile(t *testing.T) {
 				}
 			}
 		}
-		if addedClass(r, "default") != nil || got != c.names || (decisionFor(r, "zone-redundancy/default") != nil) != c.asks {
+		d := decisionFor(r, "zone-redundancy/default")
+		// a class the profile names or marks is one SetDrift can't see into, so its zones are asked
+		if addedClass(r, "default") != nil || got != c.names || (d != nil) != c.asks || (name != "names default for another") != (d != nil && strings.Contains(d.What, "which SetDrift can't see into")) {
 			t.Errorf("%s: added %+v, template names %q, decisions %+v", name, r.Added, got, r.Decisions)
 		}
 	}
@@ -288,6 +290,39 @@ func TestDefaultZonesSeveralMarked(t *testing.T) {
 	r := translateObjs(t, platform.AKS, platform.GKE, nil, src, shopDB)
 	if d := decisionFor(r, "claim-class/default,zrs-fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "records StorageClasses default, zrs-fast all marked default") {
 		t.Errorf("%+v", r.Decisions)
+	}
+}
+
+// check that a claim naming a built-in of another cloud never has it written over a class the target profile names by that name, for another tier or for shared files, and is asked about
+func TestBuiltinClassProfileNamesIt(t *testing.T) {
+	for _, storage := range []string{"premium-ssd: {class: managed-csi}", "shared-file: {class: managed-csi}"} {
+		src := Source{Zones: 0, ZonesRead: true, KubernetesVersion: "v1.33.2", Profile: profile(t, "target:\n  platform: gke\n  storage:\n    "+storage+"\n")}
+		r := translateObjs(t, platform.AKS, platform.GKE, nil, src, claimOf("managed-csi", "10Gi"))
+		if addedClass(r, "managed-csi") != nil || decisionFor(r, "claim-class/managed-csi") == nil {
+			t.Errorf("%s: %+v %+v", storage, r.Added, r.Decisions)
+		}
+	}
+}
+
+// check that under source-floor a zoned claim moving to the profile's class for its tier is asked its zone redundancy, SetDrift can't see into that class
+// and that claims naming no class follow a claim naming the source's default class to the profile's class, sharing its decision
+func TestBuiltinClassProfileZones(t *testing.T) {
+	src := zoned(ModeSourceFloor)
+	src.Profile = profile(t, "target:\n  platform: gke\n  storage:\n    general-ssd: {class: balanced}\n")
+	r := translateObjs(t, platform.AKS, platform.GKE, nil, src, claimOf("managed-csi", "10Gi"))
+	if d := decisionFor(r, "zone-redundancy/managed-csi"); d == nil || !strings.Contains(d.What, "which SetDrift can't see into") || addedClass(r, "managed-csi") != nil {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	src.Mode = ModeMatch
+	r = translateObjs(t, platform.AKS, platform.GKE, nil, src, claimOf("default", "10Gi"), shopDB)
+	n := 0
+	for _, d := range r.Decisions {
+		if d.Feature == "zone-redundancy/default" {
+			n++
+		}
+	}
+	if p := patchFor(r, "StatefulSet", "db"); n != 1 || p == nil || !strings.Contains(opsText(p), "/spec/volumeClaimTemplates/0/spec/storageClassName=balanced") {
+		t.Errorf("%d decisions %+v, template %+v", n, r.Decisions, p)
 	}
 }
 

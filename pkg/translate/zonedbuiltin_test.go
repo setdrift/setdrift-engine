@@ -295,5 +295,28 @@ func TestBuiltinClassAKSLowercase(t *testing.T) {
 	}
 }
 
+// check that a class whose SKU is written twice with different values, skuName and skuname, is asked about, not read as either or as the default tier
+func TestClassConflictingSKU(t *testing.T) {
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_ZRS, skuname: StandardSSD_LRS}", claimOf("fast", "10Gi"))
+	if decisionFor(r, "storage/fast") == nil {
+		t.Errorf("%+v", r.Decisions)
+	}
+}
+
+// check that on AKS a class with AKS's own driver and parameters and the addon manager's labels AKS puts on its classes is left out as AKS's own, and any other label is asked about by name
+func TestBuiltinClassAddonLabels(t *testing.T) {
+	for labels, asks := range map[string]bool{
+		"{addonmanager.kubernetes.io/mode: EnsureExists, kubernetes.io/cluster-service: \"true\"}": false,
+		"{addonmanager.kubernetes.io/mode: EnsureExists, team: shop}":                              true,
+	} {
+		r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{},
+			"apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: managed-csi, labels: "+labels+"}\nprovisioner: disk.csi.azure.com\nparameters: {skuname: StandardSSD_LRS}", claimOf("managed-csi", "10Gi"))
+		d := decisionFor(r, "builtin-class/managed-csi")
+		if (d != nil) != asks || (d != nil && (!strings.Contains(d.What, "label team=shop") || strings.Contains(d.What, "addonmanager"))) {
+			t.Errorf("%s: %+v", labels, d)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

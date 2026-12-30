@@ -434,5 +434,25 @@ func TestSameParams(t *testing.T) {
 	}
 }
 
+// check that a parameter written twice in different cases with different values, skuName and skuname, can't be read, and the tier isn't taken to be the default
+func TestParamConflict(t *testing.T) {
+	params := map[string]string{"skuName": "Premium_ZRS", "skuname": "StandardSSD_LRS"}
+	for range 20 {
+		if v, ok := Param(params, "skuName"); ok || v != "" {
+			t.Fatalf("read %q", v)
+		}
+	}
+	if v, ok := Param(map[string]string{"skuName": "Premium_ZRS", "skuname": "Premium_ZRS"}, "skuName"); !ok || v != "Premium_ZRS" {
+		t.Errorf("the same value twice: %q %v", v, ok)
+	}
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tier, st := m.TierOf("disk.csi.azure.com", params); tier != "" || st != nil {
+		t.Errorf("read as %s", tier)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

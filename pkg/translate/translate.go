@@ -1191,6 +1191,14 @@ func (t *translator) classFieldsDiffer(c map[string]any, b *capability.BuiltinCl
 				switch mk {
 				case "name", "uid", "resourceVersion", "creationTimestamp", "generation", "managedFields", "selfLink":
 					continue
+				case "labels":
+					l, _ := md[mk].(map[string]any)
+					for _, lk := range slices.Sorted(maps.Keys(l)) {
+						// checking if its the addon manager's, which a platform puts on the classes it creates, like AKS's, if so its not the class's own
+						if lk != "addonmanager.kubernetes.io/mode" && lk != "kubernetes.io/cluster-service" {
+							out = append(out, fmt.Sprintf("label %s=%v", lk, l[lk]))
+						}
+					}
 				case "annotations":
 					a, _ := md[mk].(map[string]any)
 					for _, ak := range slices.Sorted(maps.Keys(a)) {

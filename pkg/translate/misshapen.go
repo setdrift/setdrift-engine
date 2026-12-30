@@ -261,15 +261,27 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		r.Class, r.Performance = *tt.Redundant, nil
 		tt = &r
 	}
-	if zoned && !keepZones {
-		zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: cls}
-		t.zoneRedundancy(zp, "StorageClass "+cls, zc, zone)
-		for _, w := range zp.Why {
-			t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
-		}
+	// invoking profileClass for the class the profile names for the tier, which the claims move to, the target already has it, its defined in profile.go
+	pc := t.profileClass(tt.Tier)
+	// checking if the target has a class by the name, one the profile names for another tier, or the overlay adds one already, if so its never written over, the claims are asked about
+	if pc == "" && (t.targetOwn(cls) || t.added(cls)) {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, but the target already has a class named %s, one the target profile names, or the translation adds one, so it isn't written over and the claims are asked about", claimed, known, cls))
+		return false
 	}
-	// checking if the profile names a class for the tier, if so the claims move to it, the target already has it
-	if pc := t.profileClass(tt.Tier); pc != "" {
+	zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: cls}
+	switch {
+	// checking if the source kept its disks in several zones, or may have, and the claims move to the profile's class, if so its asked, SetDrift can't see into it, profileZones is in mapping.go
+	case zoned && pc != "":
+		t.profileZones(zp, "StorageClass "+cls, pc, zone, zc)
+	// checking if the target keeps them in one zone, if so its decided, zoneRedundancy is in translate.go
+	case zoned && !keepZones:
+		t.zoneRedundancy(zp, "StorageClass "+cls, zc, zone)
+	}
+	for _, w := range zp.Why {
+		t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
+	}
+	// checking if the profile names a class for the tier, if so the claims move to it
+	if pc != "" {
 		t.classTo[cls] = pc
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the claims move to the target profile's %s class %s", claimed, known, tt.Tier, pc))
 		return true
@@ -423,7 +435,10 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 	// checking if a claim naming the class has its zone redundancy decided already, or said lost, if so that answer is the class's, and these claims share it
 	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == "zone-redundancy/"+name }) || t.lostZones(ref) {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and what's decided for %s's zone redundancy answers for them too", served, ref))
-		if t.added(name) {
+		// checking if the claims naming the class move to the target profile's class, if so these follow them, else they name the class the translation adds
+		if to := t.classTo[name]; to != "" {
+			t.nameClass(cs, to, "the target profile's class the claims naming "+name+" move to")
+		} else if t.added(name) {
 			t.nameClass(cs, name, t.addedWhy(name))
 		}
 		return
@@ -534,6 +549,7 @@ func (t *translator) keepDefaultZones(objs []*unstructured.Unstructured, cs []cl
 		for _, tier := range slices.Sorted(maps.Keys(t.profile.Target.Storage)) {
 			if st := t.profile.Target.Storage[tier]; st.Default && st.Class != "" && tier != "shared-file" {
 				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, which kept its disks in several zones (%s), so the target profile's default class %s serves them", served, f.zone, st.Class))
+				t.defaultProfileZones(cs, name, served, st.Class, f)
 				return true
 			}
 		}
@@ -542,6 +558,7 @@ func (t *translator) keepDefaultZones(objs []*unstructured.Unstructured, cs []cl
 	if pc := t.profileClass(tt.Tier); pc != "" {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, which kept its disks in several zones (%s), so the claims move to the target profile's %s class %s", served, f.zone, tt.Tier, pc))
 		t.nameClass(cs, pc, fmt.Sprintf("the target profile's %s class", tt.Tier))
+		t.defaultProfileZones(cs, name, served, pc, f)
 		return true
 	}
 	// checking if the overlay adds a class by the name already, for a claim naming it, if so the claims name it too
@@ -571,6 +588,20 @@ func (t *translator) keepDefaultZones(objs []*unstructured.Unstructured, cs []cl
 		served, f.zone, name, t.tgt.Name, classText(capability.StorageClass{Provisioner: prov, Parameters: tt.Redundant.Parameters})))
 	t.nameClass(cs, name, t.addedWhy(name))
 	return true
+}
+
+// defaultProfileZones takes claims that name no class, the source's default class, which kept its disks in several zones, and the target profile's class that serves them, and has the user choose, SetDrift can't see into it
+func (t *translator) defaultProfileZones(cs []claim, name, served, cls string, f classForm) {
+	zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: name}
+	var names []string
+	for _, c := range cs {
+		names = append(names, c.what())
+	}
+	// invoking profileZones to ask, its defined in mapping.go
+	t.profileZones(zp, "StorageClass "+name+", the source's default class", cls, f.zone, []any{name, f.params, cls, names})
+	for _, w := range zp.Why {
+		t.r.Notes = append(t.r.Notes, served+": "+w)
+	}
 }
 
 // added tells if the translation adds a StorageClass by the name

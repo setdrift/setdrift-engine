@@ -466,16 +466,22 @@ func (t *translator) moveClass(p *Patch, ref, cls, why string, src *capability.S
 	if iops > 0 || thr > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's performance (%s) isn't carried: its claims move to the target profile's class %s, which sets the performance on %s", ref, perfWords(iops, thr), cls, t.tgt.Name))
 	}
-	// checking if the source keeps its disks in several zones, if so the user chooses, the profile's class may keep them in one
+	// checking if the source keeps its disks in several zones, if so the user chooses, the profile's class may keep them in one, profileZones is below
 	if v, ok := zoneValue(src, params); ok {
-		what := fmt.Sprintf("%s keeps its disks in several zones (%s), and its claims move to the target profile's class %s, which SetDrift can't see into: if %s keeps each disk in one zone, a zone outage takes its volumes down", ref, v, cls, cls)
-		switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint([]any{p.Name, params, cls})}) {
-		case MultiAZ:
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and its claims move to the target profile's class %s. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, cls, cls))
-			t.r.Lost = append(t.r.Lost, Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", shellmd.TextCell(v), shellmd.TextCell(cls)), ToDo: "Check the class, or replicate the data across zones"})
-		case SingleZone:
-			p.Why = append(p.Why, fmt.Sprintf("its claims' disks may be kept in one zone by %s, as decided: the source kept them in several (%s)", cls, v))
-		}
+		t.profileZones(p, ref, cls, v, []any{p.Name, params, cls})
+	}
+}
+
+// profileZones takes a class whose source kept its disks in several zones, or may have, its ref, the target profile's class its claims move to, the zone redundancy and the decision's basis, and has the user choose
+// SetDrift can't see into the profile's class, so whatever the mode it may keep each disk in one zone, and its asked, single-zone is said on the patch
+func (t *translator) profileZones(p *Patch, ref, cls, v string, basis any) {
+	what := fmt.Sprintf("%s keeps its disks in several zones (%s), and its claims move to the target profile's class %s, which SetDrift can't see into: if %s keeps each disk in one zone, a zone outage takes its volumes down", ref, v, cls, cls)
+	switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(basis)}) {
+	case MultiAZ:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and its claims move to the target profile's class %s. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, cls, cls))
+		t.r.Lost = append(t.r.Lost, Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", shellmd.TextCell(v), shellmd.TextCell(cls)), ToDo: "Check the class, or replicate the data across zones"})
+	case SingleZone:
+		p.Why = append(p.Why, fmt.Sprintf("its claims' disks may be kept in one zone by %s, as decided: the source kept them in several (%s)", cls, v))
 	}
 }
 
