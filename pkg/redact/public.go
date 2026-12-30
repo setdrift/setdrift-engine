@@ -1,17 +1,23 @@
-// keeps public material out of what the judge reads, a block or a run of base64 only when it parses as what it says it is, and no private key rides inside it,
-// so a certificate, a chain in any line endings, a public key of any PEM type, a signature or an SSH key is kept, as written, base64 or after a flag, and a secret in their shape is judged like any other
+// keeps public material out of what the judge reads, a block, a run of base64 or an SSH key only when its whole structure proves it public material of a known kind,
+// so a certificate, a chain in any line endings, a public key of any PEM type, a signature or an SSH key is kept, as written, base64 or after a flag
+// shape alone proves nothing: each key needs a known algorithm and lengths that fit it, each signature a known algorithm and a length that fits, each field a known kind
+// the text a proof doesnt cover, armor headers, user ids, names and other readable runs inside, is judged as normal, and anything not proven public is judged whole
 
 package redact
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
+	"math/big"
+	"math/bits"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -23,19 +29,42 @@ var (
 	bareSSH = regexp.MustCompile(`AAAA[A-Za-z0-9+/]{16,}={0,2}`)
 )
 
-// cutPublic gives back text without each block that parses as the public material its type names, each run of base64 that is a whole certificate or public key,
-// and the base64 of each SSH public key, so the judge reads only what could be secret
-// a block that doesnt parse, isnt closed, names a private type, or hides a private key stays in, and so does the text a PGP signature signs, which has no end line
+// proof gathers the text inside public material that its structure doesnt prove, which the judge reads in place of the material
+type proof struct {
+	held strings.Builder
+}
+
+// hold adds s to the text the judge reads
+func (p *proof) hold(s string) {
+	if s != "" {
+		p.held.WriteString(s)
+		p.held.WriteByte('\n')
+	}
+}
+
+// cutPublic gives back text with each block that is proven the public material its type names, each run of base64 that is a whole certificate or public key,
+// and the base64 of each SSH public key, swapped for the text inside them their structure doesnt prove, so the judge reads only what could be secret
+// a block that isnt proven, isnt closed, names a private type, or holds a private key stays in, and so does the text a PGP signature signs, which has no end line
 // lines can end in LF, CRLF or CR, be indented, or be joined into one line with spaces
 func cutPublic(s string) string {
+	s, _ = cutPublicOf(s)
+	return s
+}
+
+// privateBlockWhy is why a value holding a block whose body is a private key's DER, under any name, is a secret
+const privateBlockWhy = "a private key in a block"
+
+// cutPublicOf is cutPublic that also tells if a block, under any name, holds a private key, so a key written under a public name, or one the judge doesnt know, is a secret
+func cutPublicOf(s string) (string, bool) {
+	private := false
 	if strings.Contains(s, "BEGIN ") {
-		s = cutBlocks(s)
+		s, private = cutBlocks(s)
 	}
 	if strings.Contains(s, "MI") {
 		// invoking bareDERPublic, its defined below
 		s = bareDER.ReplaceAllStringFunc(s, func(run string) string {
-			if bareDERPublic(run) {
-				return "\n"
+			if held, ok := bareDERPublic(run); ok {
+				return "\n" + held + "\n"
 			}
 			return run
 		})
@@ -50,10 +79,11 @@ func cutPublic(s string) string {
 			return run
 		})
 	}
-	return s
+	return s, private
 }
 
-// publicBase64 tells if v is the standard base64 of a whole certificate, public key or SSH public key, with nothing around it, as a bare value or after a flag
+// publicBase64 tells if v is the standard base64 of a whole certificate, public key or SSH public key, with nothing around it, as a bare value or after a flag,
+// and the text inside it its structure doesnt prove holds no secret
 func publicBase64(v string) bool {
 	// invoking encodedShape, the cheap check first, its defined in decode.go
 	if len(v) < minPublicBase64 || !encodedShape(v) {
@@ -63,16 +93,24 @@ func publicBase64(v string) bool {
 	if err != nil {
 		return false
 	}
-	// invoking bareDERPublic and sshKeyBytes, theyre defined below
-	return strings.HasPrefix(v, "M") && bareDERPublic(v) || strings.HasPrefix(v, "AAAA") && sshKeyBytes(b)
+	switch {
+	case strings.HasPrefix(v, "M"):
+		// invoking derPublic, its defined below, and candidateWhy for the text inside, its defined in candidate.go
+		held, ok := derPublic(b)
+		return ok && (strings.TrimSpace(held) == "" || candidateWhy(held) == "")
+	case strings.HasPrefix(v, "AAAA"):
+		return sshKeyBytes(b)
+	}
+	return false
 }
 
 // minPublicBase64 is the shortest base64 publicBase64 reads, an Ed25519 public key's, the smallest public material there is
 const minPublicBase64 = 40
 
-// cutBlocks is cutPublic of the blocks alone, each block is cut whole or stays as it is
-func cutBlocks(s string) string {
+// cutBlocks is cutPublicOf of the blocks alone, each block is swapped whole for its headers and the text it holds, or stays as it is
+func cutBlocks(s string) (string, bool) {
 	var out strings.Builder
+	private := false
 	// going through the blocks, keeping the text before each and each block that isnt public
 	for {
 		at := blockBegin.FindStringSubmatchIndex(s)
@@ -90,134 +128,380 @@ func cutBlocks(s string) string {
 		}
 		body, rest, ended := strings.Cut(s[at[1]:], strings.Replace(begin, "BEGIN", "END", 1))
 		// invoking publicArmor, its defined below
-		if ended && publicArmor(kind, body) {
-			out.WriteString("\n")
-			s = rest
-			continue
+		if ended {
+			held, ok, der := publicArmor(kind, body)
+			if ok {
+				out.WriteString("\n" + held + "\n")
+				s = rest
+				continue
+			}
+			// checking if what the block holds is a private key, whatever its name, invoking holdsPrivate, its defined below
+			private = private || len(der) > 0 && holdsPrivate(der)
 		}
 		out.WriteString(begin)
 		s = s[at[1]:]
 	}
-	return out.String()
+	return out.String(), private
 }
 
-// bareDERPublic tells if a run of base64 is a whole certificate or public key, its whitespace taken out
-func bareDERPublic(run string) bool {
+// bareDERPublic tells if a run of base64 is a whole certificate or public key, its whitespace taken out, and gives back the text inside it to judge
+func bareDERPublic(run string) (string, bool) {
 	der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(run), ""))
 	if err != nil {
-		return false
+		return "", false
 	}
-	if certificate(der) {
-		return true
-	}
-	_, err = x509.ParsePKIXPublicKey(der)
-	return (err == nil || publicKeyShape(der)) && !hidesPrivateKey(der)
+	return derPublic(der)
 }
 
-// publicArmor tells if the body of a block of one type parses as the public material the type names
-func publicArmor(kind, body string) bool {
+// derPublic tells if der is a whole certificate or public key, and gives back the text inside it to judge
+func derPublic(der []byte) (string, bool) {
+	var p proof
+	if !certificate(der) && !spki(der) {
+		return "", false
+	}
+	return proven(der, &p)
+}
+
+// publicArmor tells if the body of a block of one type is proven the public material the type names, and gives back its headers and the text inside it to judge
+// PGP and SSH2 armor can start with "Key: value" headers, ssh-keygen -e and gpg --comment write a Comment, the headers are judged, never left out
+// a header after the base64 starts, or a line after PGP's checksum, means it isnt public, so is a PEM block with headers, as an encrypted key's Proc-Type
+// der is what the block's base64 holds, when it decodes, for the caller to check for a private key
+func publicArmor(kind, body string) (string, bool, []byte) {
 	armored := strings.HasPrefix(kind, "PGP ") || strings.HasPrefix(kind, "SSH2 ")
+	var p proof
 	var b64 strings.Builder
-	// going through the lines, leaving out the headers and checksum PGP and SSH2 armor have, a PEM block with headers doesnt parse
-	// a CR ends a line too, and the spaces in a line go, a block can be joined into one line with spaces
+	var sum string
+	inBody, more := false, false
+	// going through the lines, a CR ends a line too, and the spaces in a line go, a block can be joined into one line with spaces
 	for _, line := range strings.FieldsFunc(body, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = strings.TrimSpace(line)
-		if armored && (strings.Contains(line, ": ") || (len(line) == 5 && line[0] == '=')) {
+		switch {
+		case line == "":
+			continue
+		case armored && !inBody && (more || strings.Contains(line, ":")):
+			// a header, an SSH2 one goes on to the next line when it ends in a backslash
+			p.hold(line)
+			more = strings.HasSuffix(line, `\`)
 			continue
 		}
-		b64.WriteString(strings.Join(strings.Fields(line), ""))
+		inBody = true
+		// going through the line's words, a base64 line never starts with =, so a word of = and four more is PGP's checksum, the last word there is
+		for _, w := range strings.Fields(line) {
+			switch {
+			case sum != "":
+				return "", false, nil
+			case armored && len(w) == 5 && w[0] == '=':
+				sum = w[1:]
+			default:
+				b64.WriteString(w)
+			}
+		}
 	}
 	der, err := base64.StdEncoding.DecodeString(b64.String())
 	if err != nil || len(der) == 0 {
-		return false
+		return "", false, nil
 	}
-	// invoking publicDER and hidesPrivateKey, theyre defined below
-	return publicDER(kind, der) && !hidesPrivateKey(der)
+	// checking PGP's checksum, a CRC-24 of what the base64 holds, if its there
+	if sum != "" {
+		c, err := base64.StdEncoding.DecodeString(sum)
+		if err != nil || len(c) != 3 || uint32(c[0])<<16|uint32(c[1])<<8|uint32(c[2]) != crc24(der) {
+			return "", false, der
+		}
+	}
+	// invoking publicDER and proven, theyre defined below
+	if !publicDER(kind, der, &p) {
+		return "", false, der
+	}
+	held, ok := proven(der, &p)
+	return held, ok, der
 }
 
-// publicDER tells if der, a block's body, is shaped like the public material the block's type names, each element checked, not only the first few
-func publicDER(kind string, der []byte) bool {
-	var err error
+// crc24 is OpenPGP armor's checksum of b
+func crc24(b []byte) uint32 {
+	crc := uint32(0xb704ce)
+	for _, c := range b {
+		crc ^= uint32(c) << 16
+		for range 8 {
+			crc <<= 1
+			if crc&0x1000000 != 0 {
+				crc ^= 0x1864cfb
+			}
+		}
+	}
+	return crc & 0xffffff
+}
+
+// minHeldRun is the shortest run of readable bytes inside public material that is read for a private key written as text
+const minHeldRun = 12
+
+// proven finishes a proof of der: it fails when a private key rides anywhere inside, as DER, as an OpenSSH key, or as PEM or base64 text in a field,
+// and otherwise gives back the text the judge reads in its place, what the proof held and, for ASN.1, every string inside, as names, URLs, comments and aliases are
+func proven(der []byte, p *proof) (string, bool) {
+	// invoking holdsPrivate, its defined below
+	if holdsPrivate(der) {
+		return "", false
+	}
+	if len(der) > 0 && der[0] == 0x30 {
+		// invoking holdStrings, its defined below
+		holdStrings(der, p, 0)
+	}
+	return p.held.String(), true
+}
+
+// maxStringDepth is how deep holdStrings walks, deeper than any public material nests
+const maxStringDepth = 32
+
+// holdStrings walks the DER values in b and holds every string for the judge: each value of a string type, each tagged value that is all printable,
+// as a name in a certificate's alternative names is, and the strings in an OCTET or BIT STRING that holds DER, as an extension's value does
+func holdStrings(b []byte, p *proof, depth int) {
+	for len(b) > 0 && depth <= maxStringDepth {
+		var v asn1.RawValue
+		rest, err := asn1.Unmarshal(b, &v)
+		if err != nil {
+			return
+		}
+		b = rest
+		switch {
+		case v.IsCompound:
+			holdStrings(v.Bytes, p, depth+1)
+		case v.Class == asn1.ClassUniversal && stringTags[v.Tag]:
+			p.hold(string(v.Bytes))
+		case v.Class == asn1.ClassContextSpecific && printableBytes(v.Bytes):
+			p.hold(string(v.Bytes))
+		case is(v, asn1.TagOctetString) && printableBytes(v.Bytes):
+			p.hold(string(v.Bytes))
+		case is(v, asn1.TagOctetString):
+			holdWrapped(v.Bytes, p, depth)
+		case is(v, asn1.TagBitString) && len(v.Bytes) > 1 && v.Bytes[0] == 0:
+			holdWrapped(v.Bytes[1:], p, depth)
+		}
+	}
+}
+
+// holdWrapped is holdStrings of what an OCTET or BIT STRING holds, when its one constructed DER value, one string or one OCTET STRING, as an extension's value is,
+// never of a key's or a signature's bytes, which are one such value only by chance
+func holdWrapped(b []byte, p *proof, depth int) {
+	if v, ok := one(b); ok && (v.IsCompound || v.Class == asn1.ClassUniversal && (stringTags[v.Tag] || v.Tag == asn1.TagOctetString)) {
+		holdStrings(b, p, depth+1)
+	}
+}
+
+// printableBytes tells if b is printable ASCII and not empty
+func printableBytes(b []byte) bool {
+	for _, c := range b {
+		if c < 0x20 || c >= 0x7f {
+			return false
+		}
+	}
+	return len(b) > 0
+}
+
+// holdsPrivate tells if a private key rides anywhere in b: as DER, hidesPrivateKey finds it, or as text or an OpenSSH key's bytes, holdsPrivateText finds it
+func holdsPrivate(b []byte) bool {
+	// invoking readableRuns and holdsPrivateText, theyre defined below
+	return hidesPrivateKey(b) || holdsPrivateText(readableRuns(b))
+}
+
+// maxKeyText is the longest run of readable bytes a key or signature's bytes may hold, a longer one comes by chance almost never, about once in 10^8 kilobytes,
+// so a key or signature holding one is text framed as a key, not a key
+const maxKeyText = 19
+
+// noText tells if b, a key's or signature's bytes, holds no run of readable bytes longer than maxKeyText
+func noText(b []byte) bool {
+	run := 0
+	for _, c := range b {
+		if c >= 0x20 && c < 0x7f {
+			if run++; run > maxKeyText {
+				return false
+			}
+			continue
+		}
+		run = 0
+	}
+	return true
+}
+
+// opensshMagic starts an OpenSSH private key, its bytes once its base64 is decoded
+var opensshMagic = []byte("openssh-key-v1\x00")
+
+// readableRuns gives back the runs of printable ASCII in b, minHeldRun long or longer
+func readableRuns(b []byte) []string {
+	var runs []string
+	start := -1
+	for i := 0; i <= len(b); i++ {
+		if i < len(b) && b[i] >= 0x20 && b[i] < 0x7f {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 && i-start >= minHeldRun {
+			runs = append(runs, string(b[start:i]))
+		}
+		start = -1
+	}
+	return runs
+}
+
+// holdsPrivateText tells if a readable run holds a private key as text: a PEM private key's lines, a PuTTY key, or base64 of a key's DER or of an OpenSSH key
+func holdsPrivateText(runs []string) bool {
+	for _, r := range runs {
+		if strings.Contains(r, "PRIVATE KEY") || strings.Contains(r, "PuTTY-User-Key-File") || strings.Contains(r, "openssh-key-v1") {
+			return true
+		}
+		for _, w := range strings.FieldsFunc(r, func(c rune) bool { return !base64Char(c) }) {
+			if len(w) < minPublicBase64 {
+				continue
+			}
+			// the run can start or end with a byte of the DER around the text that is in base64's alphabet, so each of the first four starts is tried,
+			// up to the padding, or the last whole group of four
+			for i := range 4 {
+				t := w[i:]
+				if end := strings.IndexByte(t, '='); end >= 0 {
+					t = strings.TrimRight(t[:end], "=")
+				}
+				t = t[:len(t)-len(t)%4]
+				for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+					if d, err := enc.DecodeString(t); err == nil && (hidesPrivateKey(d) || bytes.Contains(d, opensshMagic)) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// base64Char tells if c is in standard or URL base64's alphabet, its padding among them
+func base64Char(c rune) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_' || c == '='
+}
+
+// publicDER tells if der, a block's body, is proven the public material the block's type names, each element checked against what that kind holds
+// a CRL is kept only when Go parses it, an attribute certificate never is, and any other type isnt public
+func publicDER(kind string, der []byte, p *proof) bool {
 	switch kind {
 	case "CERTIFICATE", "X509 CERTIFICATE":
 		return certificate(der)
 	case "PUBLIC KEY":
-		_, err = x509.ParsePKIXPublicKey(der)
-		return err == nil || publicKeyShape(der)
+		return spki(der)
 	case "RSA PUBLIC KEY":
-		_, err = x509.ParsePKCS1PublicKey(der)
+		return rsaPublic(der)
 	case "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST":
-		_, err = x509.ParseCertificateRequest(der)
-		return err == nil || signedShape(der)
+		return request(der)
 	case "X509 CRL":
-		_, err = x509.ParseRevocationList(der)
-		return err == nil || signedShape(der)
-	case "ATTRIBUTE CERTIFICATE":
-		return signedShape(der)
+		return revocationList(der)
 	case "TRUSTED CERTIFICATE":
-		// a certificate, then what openssl trusts it for
-		var cert asn1.RawValue
-		rest, e := asn1.Unmarshal(der, &cert)
-		return e == nil && (len(rest) == 0 || trustAux(rest)) && certificate(cert.FullBytes)
+		return trustedCertificate(der)
 	case "DH PARAMETERS":
-		// p and g, and the private value's length, all integers, an RSA private key has nine
-		parts := sequence(der)
-		return len(parts) >= 2 && len(parts) <= 3 && !slices.ContainsFunc(parts, func(v asn1.RawValue) bool { return !is(v, asn1.TagInteger) })
+		return dhParameters(der)
 	case "X9.42 DH PARAMETERS":
-		// p, g and q, then j, then the seed and counter that check them, a BIT STRING and an INTEGER
-		parts := sequence(der)
-		if len(parts) < 3 || len(parts) > 5 || slices.ContainsFunc(parts[:3], func(v asn1.RawValue) bool { return !is(v, asn1.TagInteger) }) {
-			return false
-		}
-		rest := parts[3:]
-		if len(rest) > 0 && is(rest[0], asn1.TagInteger) {
-			rest = rest[1:]
-		}
-		return len(rest) == 0 || (len(rest) == 1 && validationParms(rest[0]))
+		return x942Parameters(der)
 	case "PKCS7", "CMS":
-		// signed data alone, as a certificate bundle or a detached signature holds it, never data or enveloped data, which hold what they carry as it is
 		return signedData(der)
 	case "EC PARAMETERS":
-		var curve asn1.ObjectIdentifier
-		rest, e := asn1.Unmarshal(der, &curve)
-		return e == nil && len(rest) == 0
-	case "PGP PUBLIC KEY BLOCK", "PGP SIGNATURE":
-		return publicPackets(der)
+		v, ok := one(der)
+		return ok && curveSizes[oidOf(v)] > 0
+	case "PGP PUBLIC KEY BLOCK":
+		return pgpPackets(der, false, p)
+	case "PGP SIGNATURE":
+		return pgpPackets(der, true, p)
 	case "SSH2 PUBLIC KEY":
-		return sshPublicKey(der)
+		return sshKeyBytes(der)
 	case "SSH SIGNATURE":
-		return sshSignature(der)
-	default:
-		return false
+		return sshSignature(der, p)
 	}
-	return err == nil
+	return false
 }
 
-// certificate tells if der is an X.509 certificate: one Go parses, or one shaped like one, which Go refuses for a negative serial or a curve it doesnt know, like brainpool
-// and no private key rides inside it, like in an extension
-func certificate(der []byte) bool {
-	_, err := x509.ParseCertificate(der)
-	return (err == nil || signedShape(der)) && !hidesPrivateKey(der)
+// the kinds of signature a known signature algorithm makes, each with the lengths it can have
+const (
+	sigECDSA = iota + 1
+	sigRSA
+	sigEd25519
+	sigEd448
+	sigDSA
+)
+
+// object identifiers this file names more than once, the Edwards and Montgomery curves' under their arc, 1.3.101
+const (
+	oidEdwards   = "1.3.101."
+	oidRSA       = "1.2.840.113549.1.1.1"
+	oidRSAPSS    = "1.2.840.113549.1.1.10"
+	oidECKey     = "1.2.840.10045.2.1"
+	oidDSA       = "1.2.840.10040.4.1"
+	oidEd25519   = oidEdwards + "112"
+	oidEd448     = oidEdwards + "113"
+	oidX25519    = oidEdwards + "110"
+	oidX448      = oidEdwards + "111"
+	oidP256      = "1.2.840.10045.3.1.7"
+	oidP384      = "1.3.132.0.34"
+	oidP521      = "1.3.132.0.35"
+	oidData      = "1.2.840.113549.1.7.1"
+	oidSigned    = "1.2.840.113549.1.7.2"
+	oidPGP25519  = "1.3.6.1.4.1.3029.1.5.1"
+	oidPGPEd     = "1.3.6.1.4.1.11591.15.1"
+	oidExtReq    = "1.2.840.113549.1.9.14"
+	oidMSExtReq  = "1.3.6.1.4.1.311.2.1.14"
+	oidAnyUsage  = "2.5.29.37.0"
+	oidUsageArcs = "1.3.6.1.5.5.7.3."
+)
+
+// signatures are the signature algorithms a certificate, request, CRL or signer can name, and the kind of signature each makes
+var signatures = map[string]int{
+	"1.2.840.10045.4.1": sigECDSA, "1.2.840.10045.4.3.1": sigECDSA, "1.2.840.10045.4.3.2": sigECDSA, "1.2.840.10045.4.3.3": sigECDSA, "1.2.840.10045.4.3.4": sigECDSA,
+	"1.2.156.10197.1.501":  sigECDSA,
+	"1.2.840.113549.1.1.4": sigRSA, "1.2.840.113549.1.1.5": sigRSA, oidRSAPSS: sigRSA, "1.2.840.113549.1.1.11": sigRSA, "1.2.840.113549.1.1.12": sigRSA,
+	"1.2.840.113549.1.1.13": sigRSA, "1.2.840.113549.1.1.14": sigRSA,
+	oidEd25519: sigEd25519, oidEd448: sigEd448,
+	"1.2.840.10040.4.3": sigDSA, "2.16.840.1.101.3.4.3.1": sigDSA, "2.16.840.1.101.3.4.3.2": sigDSA,
 }
 
-// signedShape tells if der is shaped like a signed X.509 object, a certificate, request or CRL: what was signed, the algorithm and the signature, and nothing after
-// a private key starts with an INTEGER, or is an OCTET STRING when encrypted, so it never has this shape
-func signedShape(der []byte) bool {
-	parts := sequence(der)
-	return len(parts) == 3 && is(parts[0], asn1.TagSequence) && algorithm(parts[1]) && is(parts[2], asn1.TagBitString)
+// digests are the digest algorithms PKCS7 and CMS signed data can name
+var digests = map[string]bool{
+	"1.2.840.113549.2.5": true, "1.3.14.3.2.26": true, "2.16.840.1.101.3.4.2.1": true, "2.16.840.1.101.3.4.2.2": true, "2.16.840.1.101.3.4.2.3": true,
+	"2.16.840.1.101.3.4.2.4": true, "2.16.840.1.101.3.4.2.6": true, "2.16.840.1.101.3.4.2.8": true, "2.16.840.1.101.3.4.2.9": true, "2.16.840.1.101.3.4.2.10": true,
 }
 
-// publicKeyShape tells if der is shaped like a public key, its algorithm then the key as a BIT STRING, and nothing after
-// an encrypted private key has the algorithm then an OCTET STRING, so it never has this shape
-func publicKeyShape(der []byte) bool {
-	parts := sequence(der)
-	return len(parts) == 2 && algorithm(parts[0]) && is(parts[1], asn1.TagBitString)
+// curveSizes are the named curves an EC public key can be on, and the bytes in one coordinate of a point on each
+var curveSizes = map[string]int{
+	oidP256: 32, oidP384: 48, oidP521: 66, "1.3.132.0.33": 28, "1.2.840.10045.3.1.1": 24, "1.3.132.0.10": 32, "1.2.156.10197.1.301": 32,
+	// brainpool, r1 and t1 of each size
+	"1.3.36.3.3.2.8.1.1.1": 20, "1.3.36.3.3.2.8.1.1.2": 20, "1.3.36.3.3.2.8.1.1.3": 24, "1.3.36.3.3.2.8.1.1.4": 24, "1.3.36.3.3.2.8.1.1.5": 28,
+	"1.3.36.3.3.2.8.1.1.6": 28, "1.3.36.3.3.2.8.1.1.7": 32, "1.3.36.3.3.2.8.1.1.8": 32, "1.3.36.3.3.2.8.1.1.9": 40, "1.3.36.3.3.2.8.1.1.10": 40,
+	"1.3.36.3.3.2.8.1.1.11": 48, "1.3.36.3.3.2.8.1.1.12": 48, "1.3.36.3.3.2.8.1.1.13": 64, "1.3.36.3.3.2.8.1.1.14": 64,
 }
 
-// algorithm tells if v is an algorithm identifier, a sequence starting with an object identifier
-func algorithm(v asn1.RawValue) bool {
-	parts := sequence(v.FullBytes)
-	return is(v, asn1.TagSequence) && len(parts) > 0 && is(parts[0], asn1.TagOID)
+// nistCurves are the curves crypto/ecdh checks a point is on
+var nistCurves = map[string]ecdh.Curve{oidP256: ecdh.P256(), oidP384: ecdh.P384(), oidP521: ecdh.P521()}
+
+// extensions are the X.509 extensions a certificate, request or CRL can hold, an extension of any other kind isnt proven public
+var extensions = map[string]bool{}
+
+func init() {
+	// RFC 5280's, for certificates and CRLs, each under the certificate extensions' arc, 2.5.29
+	for _, arc := range []int{9, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 27, 28, 29, 30, 31, 32, 33, 35, 36, 37, 46, 54} {
+		extensions["2.5.29."+strconv.Itoa(arc)] = true
+	}
+	for _, o := range []string{
+		// PKIX: authority and subject information access, qualified statements, logotypes, TLS features, OCSP's no check
+		"1.3.6.1.5.5.7.1.1", "1.3.6.1.5.5.7.1.3", "1.3.6.1.5.5.7.1.11", "1.3.6.1.5.5.7.1.12", "1.3.6.1.5.5.7.1.24", "1.3.6.1.5.5.7.48.1.5",
+		// certificate transparency: the SCT list, the poison, and OCSP's SCTs
+		"1.3.6.1.4.1.11129.2.4.2", "1.3.6.1.4.1.11129.2.4.3", "1.3.6.1.4.1.11129.2.4.5",
+		// S/MIME capabilities, Netscape's and Microsoft's certificate services, Entrust's version
+		"1.2.840.113549.1.9.15", "2.16.840.1.113730.1.1", "2.16.840.1.113730.1.2", "2.16.840.1.113730.1.3", "2.16.840.1.113730.1.4", "2.16.840.1.113730.1.7",
+		"2.16.840.1.113730.1.8", "2.16.840.1.113730.1.12", "2.16.840.1.113730.1.13", "1.3.6.1.4.1.311.20.2", "1.3.6.1.4.1.311.21.1", "1.3.6.1.4.1.311.21.2",
+		"1.3.6.1.4.1.311.21.7", "1.3.6.1.4.1.311.21.10", "1.3.6.1.4.1.311.25.2", "1.2.840.113533.7.65.0",
+	} {
+		extensions[o] = true
+	}
+}
+
+// one gives back the one DER value b is, false when b isnt one value with nothing after
+func one(b []byte) (asn1.RawValue, bool) {
+	var v asn1.RawValue
+	rest, err := asn1.Unmarshal(b, &v)
+	return v, err == nil && len(rest) == 0
 }
 
 // is tells if v is a universal value with the tag
@@ -247,82 +531,589 @@ func elements(der []byte, class, tag int) ([]asn1.RawValue, bool) {
 	return parts, true
 }
 
-// trustAux tells if der is what openssl writes after a trusted certificate, one sequence of: the uses it's trusted for, the uses it's rejected for tagged [0],
-// an alias, a key id, and other algorithms tagged [1], each element by its tag, so nothing else rides after the certificate
-func trustAux(der []byte) bool {
-	parts, ok := elements(der, asn1.ClassUniversal, asn1.TagSequence)
+// within gives back what v holds when its a constructed value of the class and tag
+func within(v asn1.RawValue, class, tag int) ([]asn1.RawValue, bool) {
+	if v.Class != class || v.Tag != tag {
+		return nil, false
+	}
+	return elements(v.FullBytes, class, tag)
+}
+
+// oidOf gives back v's object identifier, dotted, or empty when v isnt one
+func oidOf(v asn1.RawValue) string {
+	if !is(v, asn1.TagOID) {
+		return ""
+	}
+	var o asn1.ObjectIdentifier
+	if rest, err := asn1.Unmarshal(v.FullBytes, &o); err != nil || len(rest) > 0 {
+		return ""
+	}
+	return o.String()
+}
+
+// algorithmID gives back an algorithm identifier's object identifier and what follows it, at most one value, false when v isnt one
+func algorithmID(v asn1.RawValue) (string, []asn1.RawValue, bool) {
+	parts, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok || len(parts) == 0 || len(parts) > 2 {
+		return "", nil, false
+	}
+	o := oidOf(parts[0])
+	return o, parts[1:], o != ""
+}
+
+// noParams tells if an algorithm's parameters are absent or NULL
+func noParams(params []asn1.RawValue) bool {
+	return len(params) == 0 || len(params) == 1 && is(params[0], asn1.TagNull) && len(params[0].Bytes) == 0
+}
+
+// bitString gives back what a BIT STRING of whole bytes holds
+func bitString(v asn1.RawValue) ([]byte, bool) {
+	if !is(v, asn1.TagBitString) || v.IsCompound || len(v.Bytes) == 0 || v.Bytes[0] != 0 {
+		return nil, false
+	}
+	return v.Bytes[1:], true
+}
+
+// unsigned gives back the magnitude of a non-negative DER INTEGER, its leading zero taken off, false when v isnt one
+func unsigned(v asn1.RawValue) ([]byte, bool) {
+	b := v.Bytes
+	if !is(v, asn1.TagInteger) || v.IsCompound || len(b) == 0 || b[0]&0x80 != 0 || len(b) > 1 && b[0] == 0 && b[1]&0x80 == 0 {
+		return nil, false
+	}
+	if b[0] == 0 {
+		b = b[1:]
+	}
+	return b, true
+}
+
+// unsignedAll gives back the magnitudes of the INTEGERs a sequence holds, n of them, false when it holds anything else
+func unsignedAll(v asn1.RawValue, n int) ([][]byte, bool) {
+	parts, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok || len(parts) != n {
+		return nil, false
+	}
+	out := make([][]byte, n)
+	for i, x := range parts {
+		if out[i], ok = unsigned(x); !ok {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// signed tells if der is a signed X.509 object, what was signed, a known signature algorithm, and a signature of a length that algorithm makes, and gives back what was signed and the algorithm
+func signed(der []byte) (asn1.RawValue, asn1.RawValue, bool) {
+	v, ok := one(der)
+	parts, ok2 := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok || !ok2 || len(parts) != 3 || !is(parts[0], asn1.TagSequence) {
+		return asn1.RawValue{}, asn1.RawValue{}, false
+	}
+	alg, params, ok := algorithmID(parts[1])
+	kind := signatures[alg]
+	sig, ok2 := bitString(parts[2])
+	if !ok || !ok2 || kind == 0 || !(noParams(params) || alg == oidRSAPSS && is(params[0], asn1.TagSequence)) || !signatureFits(kind, sig) {
+		return asn1.RawValue{}, asn1.RawValue{}, false
+	}
+	return parts[0], parts[1], true
+}
+
+// signatureFits tells if sig has a length, and for ECDSA and DSA the shape, a signature of the kind has
+// an RSA signature is as long as its key, 1024 to 8192 bits in steps of 512, ECDSA's and DSA's are two integers no longer than the largest curve's
+func signatureFits(kind int, sig []byte) bool {
+	if !noText(sig) {
+		return false
+	}
+	switch kind {
+	case sigECDSA, sigDSA:
+		rs, ok := one(sig)
+		if !ok {
+			return false
+		}
+		pair, ok := unsignedAll(rs, 2)
+		return ok && len(pair[0]) > 0 && len(pair[0]) <= 66 && len(pair[1]) > 0 && len(pair[1]) <= 66
+	case sigRSA:
+		return len(sig) >= 128 && len(sig) <= 1024 && len(sig)%64 == 0
+	case sigEd25519:
+		return len(sig) == 64
+	case sigEd448:
+		return len(sig) == 114
+	}
+	return false
+}
+
+// certificate tells if der is an X.509 certificate proven from its structure: a signature that fits its known algorithm, then what was signed,
+// a version of 1 to 3, a serial, the same algorithm, two names, a validity, a public key proven by spki, and extensions of known kinds alone
+// Go refuses a negative serial or a curve it doesnt know, like brainpool, this doesnt, since neither is a way to hide a secret
+func certificate(der []byte) bool {
+	tbs, alg, ok := signed(der)
 	if !ok {
 		return false
 	}
-	oids := func(v asn1.RawValue, class, tag int) bool {
-		in, ok := elements(v.FullBytes, class, tag)
-		return ok && !slices.ContainsFunc(in, func(x asn1.RawValue) bool { return !is(x, asn1.TagOID) })
-	}
-	return !slices.ContainsFunc(parts, func(v asn1.RawValue) bool {
-		switch {
-		case is(v, asn1.TagSequence):
-			return !oids(v, asn1.ClassUniversal, asn1.TagSequence)
-		case v.Class == asn1.ClassContextSpecific && v.Tag == 0:
-			return !oids(v, asn1.ClassContextSpecific, 0)
-		case is(v, asn1.TagUTF8String), is(v, asn1.TagOctetString):
+	e, _ := within(tbs, asn1.ClassUniversal, asn1.TagSequence)
+	i := 0
+	if len(e) > 0 && e[0].Class == asn1.ClassContextSpecific && e[0].Tag == 0 {
+		version, ok := elements(e[0].FullBytes, asn1.ClassContextSpecific, 0)
+		if !ok || len(version) != 1 || !is(version[0], asn1.TagInteger) || len(version[0].Bytes) != 1 || version[0].Bytes[0] > 2 {
 			return false
-		case v.Class == asn1.ClassContextSpecific && v.Tag == 1:
-			in, ok := elements(v.FullBytes, asn1.ClassContextSpecific, 1)
-			return !ok || slices.ContainsFunc(in, func(x asn1.RawValue) bool { return !algorithm(x) })
+		}
+		i++
+	}
+	if len(e) < i+6 || !is(e[i], asn1.TagInteger) || e[i].IsCompound || len(e[i].Bytes) == 0 || len(e[i].Bytes) > 21 || !bytes.Equal(e[i+1].FullBytes, alg.FullBytes) ||
+		!name(e[i+2]) || !validity(e[i+3]) || !name(e[i+4]) || !spki(e[i+5].FullBytes) {
+		return false
+	}
+	last := 0
+	// going through the unique ids, tagged [1] and [2], and the extensions, tagged [3], each once and in order
+	for _, x := range e[i+6:] {
+		if x.Class != asn1.ClassContextSpecific || x.Tag <= last || x.Tag > 3 {
+			return false
+		}
+		last = x.Tag
+		if x.Tag < 3 && x.IsCompound {
+			return false
+		}
+		if x.Tag == 3 {
+			in, ok := elements(x.FullBytes, asn1.ClassContextSpecific, 3)
+			if !ok || len(in) != 1 || !knownExtensions(in[0]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// knownExtensions tells if v is a sequence of X.509 extensions, each of a known kind, an optional critical flag, then its value as one DER value in an OCTET STRING
+func knownExtensions(v asn1.RawValue) bool {
+	exts, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok {
+		return false
+	}
+	for _, x := range exts {
+		parts, ok := within(x, asn1.ClassUniversal, asn1.TagSequence)
+		if !ok || len(parts) < 2 || len(parts) > 3 || !extensions[oidOf(parts[0])] || len(parts) == 3 && !is(parts[1], asn1.TagBoolean) {
+			return false
+		}
+		value := parts[len(parts)-1]
+		if !is(value, asn1.TagOctetString) || value.IsCompound {
+			return false
+		}
+		if _, ok := one(value.Bytes); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// name tells if v is an X.509 name, a sequence of sets of a type and a string
+func name(v asn1.RawValue) bool {
+	rdns, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok {
+		return false
+	}
+	for _, rdn := range rdns {
+		atvs, ok := within(rdn, asn1.ClassUniversal, asn1.TagSet)
+		if !ok || len(atvs) == 0 {
+			return false
+		}
+		for _, atv := range atvs {
+			parts, ok := within(atv, asn1.ClassUniversal, asn1.TagSequence)
+			if !ok || len(parts) != 2 || oidOf(parts[0]) == "" || parts[1].Class != asn1.ClassUniversal || parts[1].IsCompound || !stringTags[parts[1].Tag] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// stringTags are the string types a name's value can be
+var stringTags = map[int]bool{asn1.TagUTF8String: true, asn1.TagPrintableString: true, asn1.TagIA5String: true, asn1.TagT61String: true, asn1.TagBMPString: true,
+	asn1.TagNumericString: true, 26: true, 28: true}
+
+// validity tells if v is a certificate's validity, two times
+func validity(v asn1.RawValue) bool {
+	times, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	return ok && len(times) == 2 && timeValue(times[0]) && timeValue(times[1])
+}
+
+// timeValue tells if v is a UTCTime or a GeneralizedTime
+func timeValue(v asn1.RawValue) bool {
+	return is(v, asn1.TagUTCTime) || is(v, asn1.TagGeneralizedTime)
+}
+
+// spki tells if der is a public key, its algorithm then the key, proven from its structure: RSA's two numbers of lengths an RSA key has,
+// a point of its named curve's length, on the curve for the curves crypto/ecdh knows, Ed25519, Ed448, X25519 and X448 keys of their lengths,
+// or a DSA key in its group; any other algorithm, or a key of another length, isnt proven
+func spki(der []byte) bool {
+	v, ok := one(der)
+	parts, ok2 := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok || !ok2 || len(parts) != 2 {
+		return false
+	}
+	alg, params, ok := algorithmID(parts[0])
+	key, ok2 := bitString(parts[1])
+	if !ok || !ok2 || !noText(key) {
+		return false
+	}
+	switch alg {
+	case oidRSA:
+		return noParams(params) && rsaPublic(key)
+	case oidRSAPSS:
+		return (len(params) == 0 || is(params[0], asn1.TagSequence)) && rsaPublic(key)
+	case oidECKey:
+		return len(params) == 1 && ecPoint(key, oidOf(params[0]))
+	case oidEd25519, oidX25519:
+		return len(params) == 0 && len(key) == 32
+	case oidEd448:
+		return len(params) == 0 && len(key) == 57
+	case oidX448:
+		return len(params) == 0 && len(key) == 56
+	case oidDSA:
+		if len(params) != 1 {
+			return false
+		}
+		pqg, ok := unsignedAll(params[0], 3)
+		y, ok2 := one(key)
+		ym, ok3 := unsigned(y)
+		return ok && ok2 && ok3 && dsaGroup(pqg[0], pqg[1], pqg[2], ym)
+	}
+	return false
+}
+
+// rsaPublic tells if der is a PKCS#1 RSA public key, the modulus and the exponent
+func rsaPublic(der []byte) bool {
+	v, ok := one(der)
+	if !ok {
+		return false
+	}
+	ne, ok := unsignedAll(v, 2)
+	return ok && rsaNumbers(ne[0], ne[1])
+}
+
+// rsaNumbers tells if n and e, magnitudes, are numbers an RSA public key has: an odd modulus of 1024 to 8192 bits, and a small odd exponent above 1
+func rsaNumbers(n, e []byte) bool {
+	return noText(n) && len(n) >= 128 && len(n) <= 1024 && n[0] != 0 && n[len(n)-1]&1 == 1 && len(e) > 0 && len(e) <= 8 && e[0] != 0 && e[len(e)-1]&1 == 1 && !(len(e) == 1 && e[0] == 1)
+}
+
+// ecPoint tells if key is a point of the length a named curve's points have, uncompressed or compressed, and on the curve when crypto/ecdh knows it
+func ecPoint(key []byte, curve string) bool {
+	n := curveSizes[curve]
+	if n == 0 {
+		return false
+	}
+	c := nistCurves[curve]
+	switch {
+	case len(key) == 1+2*n && key[0] == 4:
+		if c != nil {
+			_, err := c.NewPublicKey(key)
+			return err == nil
 		}
 		return true
-	})
+	case len(key) == 1+n && (key[0] == 2 || key[0] == 3):
+		// a compressed point, crypto/ecdh cant check it, Go refuses it on these curves too
+		return c == nil
+	}
+	return false
 }
 
-// validationParms tells if v is X9.42's check of its parameters, the seed as a BIT STRING then the counter as an INTEGER
-func validationParms(v asn1.RawValue) bool {
-	parts := sequence(v.FullBytes)
-	return is(v, asn1.TagSequence) && len(parts) == 2 && is(parts[0], asn1.TagBitString) && is(parts[1], asn1.TagInteger)
+// dsaGroup tells if p, q and g, magnitudes, are a DSA or X9.42 group, and y, when given, a public key in it:
+// p of 1024, 2048 or 3072 bits, q of 160, 224 or 256 bits, both probable primes, q dividing p-1, and g, and y, of order q
+func dsaGroup(p, q, g, y []byte) bool {
+	if len(p) != 128 && len(p) != 256 && len(p) != 384 || len(q) != 20 && len(q) != 28 && len(q) != 32 {
+		return false
+	}
+	P, Q, G := new(big.Int).SetBytes(p), new(big.Int).SetBytes(q), new(big.Int).SetBytes(g)
+	unit := big.NewInt(1)
+	if new(big.Int).Mod(new(big.Int).Sub(P, unit), Q).Sign() != 0 || !probablePrime(Q) || !probablePrime(P) {
+		return false
+	}
+	// inGroup tells if x is above 1, below p, and of order q
+	inGroup := func(x *big.Int) bool {
+		return x.Cmp(unit) > 0 && x.Cmp(P) < 0 && new(big.Int).Exp(x, Q, P).Cmp(unit) == 0
+	}
+	return inGroup(G) && (y == nil || inGroup(new(big.Int).SetBytes(y)))
 }
 
-// oidSignedData is PKCS7's and CMS's signed data, the only content type kept as public
-var oidSignedData = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
+// probablePrime is a Fermat test of n to base 2, one modular power, which a random number passes almost never
+func probablePrime(n *big.Int) bool {
+	if n.BitLen() < 3 || n.Bit(0) == 0 {
+		return false
+	}
+	return new(big.Int).Exp(big.NewInt(2), new(big.Int).Sub(n, big.NewInt(1)), n).Cmp(big.NewInt(1)) == 0
+}
 
-// signedData tells if der is PKCS7 or CMS signed data with nothing in it but certificates, CRLs and signatures, as a .p7b bundle or a detached signature is:
-// the version, the digest algorithms, the content's type with no content, the certificates tagged [0], the CRLs tagged [1], then who signed it, each checked
-func signedData(der []byte) bool {
-	var oid asn1.ObjectIdentifier
+// request tells if der is a certificate request proven from its structure: a signature that fits its known algorithm, then version 0, a name,
+// a public key proven by spki, and attributes that are only requested extensions of known kinds; a challenge password or any other attribute isnt proven
+func request(der []byte) bool {
+	info, _, ok := signed(der)
+	if !ok {
+		return false
+	}
+	e, _ := within(info, asn1.ClassUniversal, asn1.TagSequence)
+	if len(e) != 4 || !is(e[0], asn1.TagInteger) || !bytes.Equal(e[0].Bytes, []byte{0}) || !name(e[1]) || !spki(e[2].FullBytes) {
+		return false
+	}
+	attrs, ok := within(e[3], asn1.ClassContextSpecific, 0)
+	if !ok {
+		return false
+	}
+	for _, a := range attrs {
+		parts, ok := within(a, asn1.ClassUniversal, asn1.TagSequence)
+		if !ok || len(parts) != 2 {
+			return false
+		}
+		if o := oidOf(parts[0]); o != oidExtReq && o != oidMSExtReq {
+			return false
+		}
+		values, ok := within(parts[1], asn1.ClassUniversal, asn1.TagSet)
+		if !ok || len(values) != 1 || !knownExtensions(values[0]) {
+			return false
+		}
+	}
+	return true
+}
+
+// revocationList tells if der is a CRL Go parses, signed with a signature that fits its known algorithm, and holding extensions of known kinds alone
+func revocationList(der []byte) bool {
+	if _, _, ok := signed(der); !ok {
+		return false
+	}
+	crl, err := x509.ParseRevocationList(der)
+	if err != nil {
+		return false
+	}
+	for _, x := range crl.Extensions {
+		if !extensions[x.Id.String()] {
+			return false
+		}
+	}
+	for _, r := range crl.RevokedCertificateEntries {
+		for _, x := range r.Extensions {
+			if !extensions[x.Id.String()] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// trustedCertificate tells if der is what openssl writes for a trusted certificate: a certificate, then the extended key usages its trusted and rejected for,
+// and an alias, which proven holds for the judge; a key id or other algorithms, which openssl can write too, arent proven
+func trustedCertificate(der []byte) bool {
+	var cert asn1.RawValue
+	rest, err := asn1.Unmarshal(der, &cert)
+	if err != nil || !certificate(cert.FullBytes) {
+		return false
+	}
+	if len(rest) == 0 {
+		return true
+	}
+	parts, ok := elements(rest, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok {
+		return false
+	}
+	// usages tells if v holds only extended key usages
+	usages := func(v asn1.RawValue, class, tag int) bool {
+		in, ok := within(v, class, tag)
+		for _, x := range in {
+			if o := oidOf(x); o != oidAnyUsage && !strings.HasPrefix(o, oidUsageArcs) {
+				return false
+			}
+		}
+		return ok
+	}
+	for _, v := range parts {
+		switch {
+		case is(v, asn1.TagSequence):
+			if !usages(v, asn1.ClassUniversal, asn1.TagSequence) {
+				return false
+			}
+		case v.Class == asn1.ClassContextSpecific && v.Tag == 0:
+			if !usages(v, asn1.ClassContextSpecific, 0) {
+				return false
+			}
+		case is(v, asn1.TagUTF8String) && utf8.Valid(v.Bytes):
+			// an alias, proven holds it for the judge with every other string
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// ffdhSizes are the lengths in bytes of the primes DH parameters use, 1024 to 8192 bits
+var ffdhSizes = map[int]bool{128: true, 192: true, 256: true, 384: true, 512: true, 768: true, 1024: true}
+
+// dhParameters tells if der is PKCS#3 DH parameters: a probable prime p of a size DH uses, a small generator, and the private value's length if its there
+func dhParameters(der []byte) bool {
 	parts := sequence(der)
-	if len(parts) != 2 || !is(parts[0], asn1.TagOID) || parts[1].Class != asn1.ClassContextSpecific || parts[1].Tag != 0 || !parts[1].IsCompound {
+	if len(parts) < 2 || len(parts) > 3 {
 		return false
 	}
-	if rest, err := asn1.Unmarshal(parts[0].FullBytes, &oid); err != nil || len(rest) > 0 || !oid.Equal(oidSignedData) {
+	var n [3][]byte
+	for i, v := range parts {
+		var ok bool
+		if n[i], ok = unsigned(v); !ok {
+			return false
+		}
+	}
+	g := new(big.Int).SetBytes(n[1])
+	return ffdhSizes[len(n[0])] && probablePrime(new(big.Int).SetBytes(n[0])) && len(n[1]) <= 4 && g.Cmp(big.NewInt(1)) > 0 && len(n[2]) <= 2
+}
+
+// x942Parameters tells if der is X9.42 DH parameters: p, g and q a group dsaGroup proves, then j, (p-1)/q, if its there
+// the seed and counter that check how p and q were made are a random BIT STRING, so parameters with them arent proven
+func x942Parameters(der []byte) bool {
+	parts := sequence(der)
+	if len(parts) < 3 || len(parts) > 4 {
 		return false
 	}
-	var inner asn1.RawValue
-	if rest, err := asn1.Unmarshal(parts[1].Bytes, &inner); err != nil || len(rest) > 0 {
+	n := make([][]byte, len(parts))
+	for i, v := range parts {
+		var ok bool
+		if n[i], ok = unsigned(v); !ok {
+			return false
+		}
+	}
+	if !dsaGroup(n[0], n[2], n[1], nil) {
 		return false
 	}
-	sd := sequence(inner.FullBytes)
-	if len(sd) < 4 || len(sd) > 6 || !is(sd[0], asn1.TagInteger) || !is(sd[1], asn1.TagSet) || !is(sd[len(sd)-1], asn1.TagSet) {
+	if len(n) == 4 {
+		j := new(big.Int).Div(new(big.Int).Sub(new(big.Int).SetBytes(n[0]), big.NewInt(1)), new(big.Int).SetBytes(n[2]))
+		return j.Cmp(new(big.Int).SetBytes(n[3])) == 0
+	}
+	return true
+}
+
+// signedData tells if der is PKCS7 or CMS signed data proven from its structure, as a .p7b bundle or a detached signature is: a small version, known digests,
+// the data content type with no content, certificates certificate proves, CRLs revocationList proves, then signers signerInfo proves
+// any other content type, enveloped data among them, holds what it carries, so it isnt proven
+func signedData(der []byte) bool {
+	ci := sequence(der)
+	if len(ci) != 2 || oidOf(ci[0]) != oidSigned {
 		return false
 	}
-	// the content, its type alone, since a signed bundle or a detached signature carries none
-	if content := sequence(sd[2].FullBytes); !is(sd[2], asn1.TagSequence) || len(content) != 1 || !is(content[0], asn1.TagOID) {
+	inner, ok := within(ci[1], asn1.ClassContextSpecific, 0)
+	if !ok || len(inner) != 1 {
+		return false
+	}
+	sd, ok := within(inner[0], asn1.ClassUniversal, asn1.TagSequence)
+	if !ok || len(sd) < 4 || len(sd) > 6 || !is(sd[0], asn1.TagInteger) || len(sd[0].Bytes) != 1 || sd[0].Bytes[0] > 5 {
+		return false
+	}
+	algs, ok := within(sd[1], asn1.ClassUniversal, asn1.TagSet)
+	if !ok {
+		return false
+	}
+	for _, a := range algs {
+		if o, params, ok := algorithmID(a); !ok || !digests[o] || !noParams(params) {
+			return false
+		}
+	}
+	// the content, the data type alone, since a signed bundle or a detached signature carries none
+	if content, ok := within(sd[2], asn1.ClassUniversal, asn1.TagSequence); !ok || len(content) != 1 || oidOf(content[0]) != oidData {
 		return false
 	}
 	last := -1
 	// going through the certificates and CRLs, each tag once and in order
 	for _, v := range sd[3 : len(sd)-1] {
 		in, ok := elements(v.FullBytes, asn1.ClassContextSpecific, v.Tag)
-		switch {
-		case !ok || v.Tag > 1 || v.Tag <= last:
+		if !ok || v.Class != asn1.ClassContextSpecific || v.Tag > 1 || v.Tag <= last {
 			return false
-		case v.Tag == 0 && slices.ContainsFunc(in, func(x asn1.RawValue) bool { return !certificate(x.FullBytes) }):
-			return false
-		case v.Tag == 1 && slices.ContainsFunc(in, func(x asn1.RawValue) bool { return !signedShape(x.FullBytes) }):
-			return false
+		}
+		for _, x := range in {
+			if v.Tag == 0 && !certificate(x.FullBytes) || v.Tag == 1 && !revocationList(x.FullBytes) {
+				return false
+			}
 		}
 		last = v.Tag
 	}
-	signers, ok := elements(sd[len(sd)-1].FullBytes, asn1.ClassUniversal, asn1.TagSet)
-	return ok && !slices.ContainsFunc(signers, func(x asn1.RawValue) bool { return !is(x, asn1.TagSequence) })
+	signers, ok := within(sd[len(sd)-1], asn1.ClassUniversal, asn1.TagSet)
+	if !ok {
+		return false
+	}
+	for _, s := range signers {
+		if !signerInfo(s) {
+			return false
+		}
+	}
+	return true
 }
+
+// signerInfo tells if v is a CMS signer proven from its structure: version 1 or 3, the signer's issuer and serial or key id, a known digest,
+// signed attributes that are only the content type, the digest of a length a digest has, and the signing time, then a signature that fits its algorithm,
+// and no unsigned attributes, which can carry anything
+func signerInfo(v asn1.RawValue) bool {
+	e, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
+	if !ok || len(e) < 5 || len(e) > 6 || !is(e[0], asn1.TagInteger) || len(e[0].Bytes) != 1 || e[0].Bytes[0] != 1 && e[0].Bytes[0] != 3 {
+		return false
+	}
+	switch sid := e[1]; {
+	case is(sid, asn1.TagSequence):
+		parts, ok := within(sid, asn1.ClassUniversal, asn1.TagSequence)
+		if !ok || len(parts) != 2 || !name(parts[0]) || !is(parts[1], asn1.TagInteger) {
+			return false
+		}
+	case sid.Class == asn1.ClassContextSpecific && sid.Tag == 0 && !sid.IsCompound && len(sid.Bytes) > 0 && len(sid.Bytes) <= 64:
+	default:
+		return false
+	}
+	if o, params, ok := algorithmID(e[2]); !ok || !digests[o] || !noParams(params) {
+		return false
+	}
+	i := 3
+	if len(e) == 6 {
+		if !signedAttributes(e[3]) {
+			return false
+		}
+		i++
+	}
+	alg, params, ok := algorithmID(e[i])
+	kind := signatures[alg]
+	switch alg {
+	case oidRSA:
+		kind = sigRSA
+	case oidECKey:
+		kind = sigECDSA
+	}
+	sig := e[i+1]
+	return ok && kind != 0 && (noParams(params) || alg == oidRSAPSS) && is(sig, asn1.TagOctetString) && !sig.IsCompound && signatureFits(kind, sig.Bytes)
+}
+
+// signedAttributes tells if v is a CMS signer's signed attributes, each a content type, a message digest of a digest's length, or a signing time
+func signedAttributes(v asn1.RawValue) bool {
+	attrs, ok := within(v, asn1.ClassContextSpecific, 0)
+	if !ok {
+		return false
+	}
+	for _, a := range attrs {
+		parts, ok := within(a, asn1.ClassUniversal, asn1.TagSequence)
+		if !ok || len(parts) != 2 {
+			return false
+		}
+		values, ok := within(parts[1], asn1.ClassUniversal, asn1.TagSet)
+		if !ok || len(values) != 1 {
+			return false
+		}
+		x := values[0]
+		switch oidOf(parts[0]) {
+		case "1.2.840.113549.1.9.3":
+			ok = oidOf(x) != ""
+		case "1.2.840.113549.1.9.4":
+			ok = is(x, asn1.TagOctetString) && !x.IsCompound && signedDigestLengths[len(x.Bytes)]
+		case "1.2.840.113549.1.9.5":
+			ok = timeValue(x)
+		default:
+			ok = false
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// signedDigestLengths are the lengths in bytes of the digests signed data names, MD5's to SHA-512's
+var signedDigestLengths = map[int]bool{16: true, 20: true, 28: true, 32: true, 48: true, 64: true}
 
 // the object identifiers an encrypted private key's algorithm starts with, PKCS#5's and PKCS#12's password-based encryption, as the bytes DER writes them in
 // one identifier starts with another just when its bytes do, each arc's last byte is under 0x80
@@ -337,7 +1128,7 @@ var (
 const maxKeyParts = 9
 
 // hidesPrivateKey tells if a private key's DER starts anywhere in b, at any depth and past the end of what a check reads:
-// in a certificate's extension, an X9.42 parameter, a field of an SSH key or a PGP packet, so no public block or run of base64 carries one
+// in a certificate's extension, an X9.42 parameter, a field of an SSH key or a PGP packet; proven checks for a key written as text in a field too, PEM or base64
 // every offset a sequence could start at is tried, so nothing is skipped by how the value around it is built, each try reads at most maxKeyParts+1 headers, so the scan is linear
 func hidesPrivateKey(b []byte) bool {
 	for i := 0; i < len(b); i++ {
@@ -432,60 +1223,354 @@ func algorithmHead(v asn1.RawValue) []byte {
 	return first.Bytes
 }
 
-// publicPackets tells if b is whole OpenPGP packets, starting with a public key or a signature, and none of a secret key
-func publicPackets(b []byte) bool {
+// pgpPackets tells if b is whole OpenPGP packets proven public: a v4 public key, then user ids, which are held for the judge, signatures and subkeys,
+// or signatures alone, each packet's body parsed as its tag says; a secret key, a trust packet, a user attribute or any other packet isnt proven
+func pgpPackets(b []byte, signatureOnly bool, p *proof) bool {
 	for first := true; len(b) > 0; first = false {
-		var tag, head, n int
+		// invoking pgpPacket, pgpKey and pgpSignature, theyre defined below
+		tag, body, rest, ok := pgpPacket(b)
 		switch {
-		case b[0]&0x80 == 0 || len(b) < 2:
+		case !ok, signatureOnly && tag != 2, first && !signatureOnly && tag != 6:
 			return false
-		case b[0]&0x40 == 0: // the old format, its length in 1, 2 or 4 bytes
-			tag, head = int(b[0]&0x3c)>>2, 1+1<<(b[0]&3)
-			if b[0]&3 == 3 || len(b) < head {
-				return false
-			}
-			for _, c := range b[1:head] {
-				n = n<<8 | int(c)
-			}
-		case b[1] < 192:
-			tag, head, n = int(b[0]&0x3f), 2, int(b[1])
-		case b[1] < 224 && len(b) >= 3:
-			tag, head, n = int(b[0]&0x3f), 3, (int(b[1])-192)<<8+int(b[2])+192
-		case b[1] == 255 && len(b) >= 6:
-			tag, head, n = int(b[0]&0x3f), 6, int(binary.BigEndian.Uint32(b[2:6]))
+		case tag == 6 || tag == 14:
+			ok = pgpKey(body)
+		case tag == 2:
+			ok = pgpSignature(body, p)
+		case tag == 13:
+			ok = utf8.Valid(body)
+			p.hold(string(body))
 		default:
+			ok = false
+		}
+		if !ok {
 			return false
 		}
-		// a signature is 2 and a public key 6, then user ids, attributes, trust and subkeys, a secret key is 5 or 7
-		if (first && tag != 2 && tag != 6) || !slices.Contains([]int{2, 6, 12, 13, 14, 17}, tag) || n < 0 || n > len(b)-head {
-			return false
-		}
-		b = b[head+n:]
+		b = rest
 	}
 	return true
 }
 
-// sshPublicKey tells if b is an SSH public key, strings each with its length before it, the first naming the key's type
-func sshPublicKey(b []byte) bool {
-	fields := sshStrings(b)
-	return len(fields) > 0 && (bytes.HasPrefix(fields[0], []byte("ssh-")) || bytes.HasPrefix(fields[0], []byte("ecdsa-")) || bytes.HasPrefix(fields[0], []byte("sk-")))
+// pgpPacket gives back the tag and body of the OpenPGP packet b starts with, and what follows it, in the old or new format, never a partial length
+func pgpPacket(b []byte) (int, []byte, []byte, bool) {
+	var tag, head, n int
+	switch {
+	case len(b) < 2 || b[0]&0x80 == 0:
+		return 0, nil, nil, false
+	case b[0]&0x40 == 0: // the old format, its length in 1, 2 or 4 bytes
+		tag, head = int(b[0]&0x3c)>>2, 1+1<<(b[0]&3)
+		if b[0]&3 == 3 || len(b) < head {
+			return 0, nil, nil, false
+		}
+		for _, c := range b[1:head] {
+			n = n<<8 | int(c)
+		}
+	case b[1] < 192:
+		tag, head, n = int(b[0]&0x3f), 2, int(b[1])
+	case b[1] < 224 && len(b) >= 3:
+		tag, head, n = int(b[0]&0x3f), 3, (int(b[1])-192)<<8+int(b[2])+192
+	case b[1] == 255 && len(b) >= 6:
+		tag, head, n = int(b[0]&0x3f), 6, int(binary.BigEndian.Uint32(b[2:6]))
+	default:
+		return 0, nil, nil, false
+	}
+	if n < 0 || n > len(b)-head {
+		return 0, nil, nil, false
+	}
+	return tag, b[head : head+n], b[head+n:], true
 }
 
-// sshKeyBytes tells if b is an SSH public key of a known type with as many fields as that type has, as bare base64 of one is, with no type written before it
+// pgpMPI gives back the number an OpenPGP MPI holds, and what follows it, its bit count exact, false when b doesnt start with one
+func pgpMPI(b []byte) ([]byte, []byte, bool) {
+	if len(b) < 2 {
+		return nil, nil, false
+	}
+	nbits := int(binary.BigEndian.Uint16(b))
+	n := (nbits + 7) / 8
+	if n == 0 || len(b) < 2+n || bits.Len8(b[2]) != nbits-8*(n-1) {
+		return nil, nil, false
+	}
+	return b[2 : 2+n], b[2+n:], true
+}
+
+// pgpMPIs gives back the count MPIs b is, false when b isnt exactly them
+func pgpMPIs(b []byte, count int) ([][]byte, bool) {
+	out := make([][]byte, count)
+	for i := range out {
+		var ok bool
+		if out[i], b, ok = pgpMPI(b); !ok {
+			return nil, false
+		}
+	}
+	return out, len(b) == 0
+}
+
+// pgpCurve gives back the curve OpenPGP names by its object identifier's bytes, a length then the bytes, dotted, and what follows it
+func pgpCurve(b []byte) (string, []byte, bool) {
+	if len(b) < 2 || b[0] == 0 || b[0] == 0xff || len(b) < 1+int(b[0]) {
+		return "", nil, false
+	}
+	n := int(b[0])
+	o := oidOf(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagOID, FullBytes: append([]byte{asn1.TagOID, byte(n)}, b[1:1+n]...)})
+	return o, b[1+n:], o != ""
+}
+
+// pgpPoint tells if point is a public point on an OpenPGP curve: Curve25519 and Ed25519 as 0x40 then 32 bytes, any other curve as ecPoint proves
+func pgpPoint(curve string, point []byte) bool {
+	if curve == oidPGP25519 || curve == oidPGPEd {
+		return len(point) == 33 && point[0] == 0x40
+	}
+	return ecPoint(point, curve)
+}
+
+// pgpKey tells if body is a v4 OpenPGP public key or subkey proven from its structure: its time, a known algorithm, and that algorithm's numbers filling it exactly
+func pgpKey(body []byte) bool {
+	if len(body) < 7 || body[0] != 4 {
+		return false
+	}
+	f := body[6:]
+	if !noText(f) {
+		return false
+	}
+	switch body[5] {
+	case 1, 2, 3: // RSA
+		n, ok := pgpMPIs(f, 2)
+		return ok && rsaNumbers(n[0], n[1])
+	case 17: // DSA
+		n, ok := pgpMPIs(f, 4)
+		return ok && dsaGroup(n[0], n[1], n[2], n[3])
+	case 16, 20: // ElGamal
+		n, ok := pgpMPIs(f, 3)
+		if !ok || !ffdhSizes[len(n[0])] {
+			return false
+		}
+		P, unit := new(big.Int).SetBytes(n[0]), big.NewInt(1)
+		g, y := new(big.Int).SetBytes(n[1]), new(big.Int).SetBytes(n[2])
+		return probablePrime(P) && g.Cmp(unit) > 0 && g.Cmp(P) < 0 && y.Cmp(unit) > 0 && y.Cmp(P) < 0
+	case 18: // ECDH, its curve, the point, then the KDF's hash and cipher
+		curve, rest, ok := pgpCurve(f)
+		if !ok {
+			return false
+		}
+		point, rest, ok := pgpMPI(rest)
+		return ok && pgpPoint(curve, point) && len(rest) == 4 && rest[0] == 3 && rest[1] == 1 && rest[2] >= 8 && rest[2] <= 10 && rest[3] >= 7 && rest[3] <= 9
+	case 19, 22: // ECDSA and EdDSA, the curve then the point
+		curve, rest, ok := pgpCurve(f)
+		if !ok || body[5] == 22 && curve != oidPGPEd || body[5] == 19 && (curve == oidPGPEd || curve == oidPGP25519) {
+			return false
+		}
+		point, ok := pgpMPIs(rest, 1)
+		return ok && pgpPoint(curve, point[0])
+	case 25, 27: // X25519 and Ed25519, the key as it is
+		return len(f) == 32
+	case 26:
+		return len(f) == 56
+	case 28:
+		return len(f) == 57
+	}
+	return false
+}
+
+// pgpSignature tells if body is a v4 OpenPGP signature proven from its structure: a known type and hash, subpackets pgpSubpacket proves,
+// then the signature, numbers of the lengths its algorithm makes filling it exactly
+func pgpSignature(body []byte, p *proof) bool {
+	if len(body) < 6 || body[0] != 4 || !pgpSigTypes[body[1]] || !pgpHashes[body[3]] {
+		return false
+	}
+	f := body[4:]
+	// going through the hashed then the unhashed subpackets, each with its length before it
+	for range 2 {
+		if len(f) < 2 {
+			return false
+		}
+		n := int(binary.BigEndian.Uint16(f))
+		if len(f) < 2+n || !pgpSubpackets(f[2:2+n], p) {
+			return false
+		}
+		f = f[2+n:]
+	}
+	if len(f) < 2 {
+		return false
+	}
+	// the hash's first two bytes, then the signature
+	if f = f[2:]; !noText(f) {
+		return false
+	}
+	switch body[2] {
+	case 1, 3:
+		s, ok := pgpMPIs(f, 1)
+		return ok && len(s[0]) >= 120 && len(s[0]) <= 1024
+	case 17, 19, 22:
+		rs, ok := pgpMPIs(f, 2)
+		return ok && len(rs[0]) <= 66 && len(rs[1]) <= 66
+	case 27:
+		return len(f) == 64
+	case 28:
+		return len(f) == 114
+	}
+	return false
+}
+
+// pgpSigTypes are the OpenPGP signature types, binary and text documents, certifications, bindings, revocations, keys, timestamps and third-party confirmations
+var pgpSigTypes = map[byte]bool{0x00: true, 0x01: true, 0x02: true, 0x10: true, 0x11: true, 0x12: true, 0x13: true, 0x18: true, 0x19: true, 0x1f: true,
+	0x20: true, 0x28: true, 0x30: true, 0x40: true, 0x50: true}
+
+// pgpHashes are the OpenPGP hash algorithms, MD5, SHA-1, RIPEMD-160, SHA-2 and SHA-3
+var pgpHashes = map[byte]bool{1: true, 2: true, 3: true, 8: true, 9: true, 10: true, 11: true, 12: true, 14: true}
+
+// pgpSubpackets tells if b is OpenPGP signature subpackets, each with its length before it, and each proven by pgpSubpacket
+func pgpSubpackets(b []byte, p *proof) bool {
+	for len(b) > 0 {
+		var n int
+		switch c := b[0]; {
+		case c < 192:
+			n, b = int(c), b[1:]
+		case c < 255:
+			if len(b) < 2 {
+				return false
+			}
+			n, b = (int(c)-192)<<8+int(b[1])+192, b[2:]
+		default:
+			if len(b) < 5 {
+				return false
+			}
+			n, b = int(binary.BigEndian.Uint32(b[1:5])), b[5:]
+		}
+		if n < 1 || n > len(b) || !pgpSubpacket(b[0]&0x7f, b[1:n], p) {
+			return false
+		}
+		b = b[n:]
+	}
+	return true
+}
+
+// pgpSubpacket tells if v is a subpacket of a known type, of the length that type has: times, flags, preferences, issuers and fingerprints,
+// an embedded signature pgpSignature proves, or text, a keyserver, a policy URL, a signer's user id or a revocation's reason, which is held for the judge
+// notation data, which can carry anything, isnt proven
+func pgpSubpacket(typ byte, v []byte, p *proof) bool {
+	switch typ {
+	case 2, 3, 9:
+		return len(v) == 4
+	case 4, 7, 25:
+		return len(v) == 1
+	case 5:
+		return len(v) == 2
+	case 11, 21, 22, 34:
+		return len(v) <= 16
+	case 23, 27, 30:
+		return len(v) <= 8
+	case 39:
+		return len(v) <= 32 && len(v)%2 == 0
+	case 12:
+		return len(v) == 22
+	case 16:
+		return len(v) == 8
+	case 33, 35:
+		return len(v) == 21 && v[0] == 4 || len(v) == 33 && v[0] == 6
+	case 32:
+		return pgpSignature(v, p)
+	case 24, 26, 28:
+		p.hold(string(v))
+		return utf8.Valid(v)
+	case 29:
+		if len(v) == 0 {
+			return false
+		}
+		p.hold(string(v[1:]))
+		return utf8.Valid(v[1:])
+	}
+	return false
+}
+
+// sshCurves are the curves an SSH ECDSA key names, and their object identifiers
+var sshCurves = map[string]string{"nistp256": oidP256, "nistp384": oidP384, "nistp521": oidP521}
+
+// sshKeyBytes tells if b is an SSH public key proven from its structure, as bare base64 of one is, with no type written before it:
+// a known type, then its fields, RSA's numbers of lengths an RSA key has, a DSA key in its group, an Ed25519 key of 32 bytes, an ECDSA point on the curve its type names,
+// and a security key's application; an OpenSSH private key, or a key of any other type or length, isnt proven
 func sshKeyBytes(b []byte) bool {
-	fields := sshStrings(b)
-	return len(fields) > 0 && sshFields[string(fields[0])] == len(fields) && !hidesPrivateKey(b)
+	f := sshStrings(b)
+	if len(f) == 0 || holdsPrivate(b) {
+		return false
+	}
+	// the fields after the type, its numbers, point or key, hold no text, a curve's name and a security key's application are checked by name
+	for _, x := range f[1:] {
+		if len(x) > 16 && !noText(x) {
+			return false
+		}
+	}
+	typ := string(f[0])
+	switch typ {
+	case "ssh-rsa":
+		return len(f) == 3 && rsaNumbers(sshMPInt(f[2]), sshMPInt(f[1]))
+	case "ssh-dss":
+		return len(f) == 5 && dsaGroup(sshMPInt(f[1]), sshMPInt(f[2]), sshMPInt(f[3]), sshMPInt(f[4]))
+	case "ssh-ed25519":
+		return len(f) == 2 && len(f[1]) == 32
+	case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+		return len(f) == 3 && "ecdsa-sha2-"+string(f[1]) == typ && ecPoint(f[2], sshCurves[string(f[1])])
+	case "sk-ssh-ed25519" + openSSH:
+		return len(f) == 3 && len(f[1]) == 32 && skApplication(f[2])
+	case "sk-ecdsa-sha2-nistp256" + openSSH:
+		return len(f) == 4 && string(f[1]) == "nistp256" && ecPoint(f[2], oidP256) && skApplication(f[3])
+	}
+	return false
 }
 
-// sshSignature tells if b is an SSH signature, as ssh-keygen -Y sign writes: SSHSIG, version 1, then the public key, namespace, reserved, hash and signature,
-// the key an SSH public key and the signature its algorithm then the signature
-func sshSignature(b []byte) bool {
+// skApplication tells if b is a security key's application, ssh: and a short name
+func skApplication(b []byte) bool {
+	if !bytes.HasPrefix(b, []byte("ssh:")) || len(b) > 64 {
+		return false
+	}
+	for _, c := range b {
+		if c < 0x21 || c >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// sshMPInt gives back the magnitude of a non-negative SSH mpint, its leading zero taken off, nil when b isnt one
+func sshMPInt(b []byte) []byte {
+	if len(b) == 0 || b[0]&0x80 != 0 || b[0] == 0 && (len(b) == 1 || b[1]&0x80 == 0) {
+		return nil
+	}
+	if b[0] == 0 {
+		return b[1:]
+	}
+	return b
+}
+
+// sshSignature tells if b is an SSH signature proven from its structure, as ssh-keygen -Y sign writes: SSHSIG, version 1, a public key sshKeyBytes proves,
+// a short namespace, which is held for the judge, nothing reserved, sha256 or sha512, and a signature of the algorithm and length the key makes
+func sshSignature(b []byte, p *proof) bool {
 	rest, ok := bytes.CutPrefix(b, []byte("SSHSIG"))
 	if !ok || len(rest) < 4 || binary.BigEndian.Uint32(rest) != 1 {
 		return false
 	}
-	fields := sshStrings(rest[4:])
-	return len(fields) == 5 && sshPublicKey(fields[0]) && len(sshStrings(fields[4])) == 2
+	f := sshStrings(rest[4:])
+	if len(f) != 5 || !sshKeyBytes(f[0]) || len(f[1]) == 0 || len(f[1]) > 64 || !utf8.Valid(f[1]) || len(f[2]) != 0 || string(f[3]) != "sha256" && string(f[3]) != "sha512" {
+		return false
+	}
+	p.hold(string(f[1]))
+	sig := sshStrings(f[4])
+	if len(sig) != 2 {
+		return false
+	}
+	key, alg, s := sshStrings(f[0]), string(sig[0]), sig[1]
+	if !noText(s) {
+		return false
+	}
+	switch typ := string(key[0]); typ {
+	case "ssh-ed25519":
+		return alg == typ && len(s) == 64
+	case "ssh-rsa":
+		return (alg == "rsa-sha2-256" || alg == "rsa-sha2-512" || alg == typ) && len(s) == len(sshMPInt(key[2]))
+	case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+		rs := sshStrings(s)
+		n := curveSizes[sshCurves[string(key[1])]]
+		return alg == typ && len(rs) == 2 && len(sshMPInt(rs[0])) > 0 && len(sshMPInt(rs[0])) <= n && len(sshMPInt(rs[1])) > 0 && len(sshMPInt(rs[1])) <= n
+	}
+	return false
 }
 
 // sshStrings gives back the strings b is, each with its length before it, nil when b isnt only those

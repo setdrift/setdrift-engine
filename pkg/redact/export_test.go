@@ -15,13 +15,8 @@ func Stops(raw []byte) bool {
 	return b.refused > 0
 }
 
-// ForgetJudged empties the caches of words and pieces judged not a secret, so a speed test measures a first snapshot, as cold as the agent's
-func ForgetJudged() {
-	judgedWords.Clear()
-	plainWordCount.Store(0)
-	fillerPieces.Clear()
-	fillerCount.Store(0)
-}
+// CutPublic is cutPublic, for the tests of what a proof leaves out and what it holds for the judge
+var CutPublic = cutPublic
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

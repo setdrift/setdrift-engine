@@ -7,8 +7,6 @@ package redact
 import (
 	"regexp"
 	"strings"
-	"sync"
-	"sync/atomic"
 )
 
 const (
@@ -100,7 +98,7 @@ func (b *pieces) add(s string, src int) {
 			continue
 		}
 		// checking if its a piece already found a filler, as the same words come up in every config file
-		if _, ok := fillerPieces.Load(p); ok {
+		if fillerPiece(p) {
 			b.gap++
 			continue
 		}
@@ -113,21 +111,11 @@ func (b *pieces) add(s string, src int) {
 			b.gap = 0
 		} else {
 			b.gap++
-			// keeping it, up to maxPlainWords, only fillers are kept, never a part
-			if len(p) <= maxPlainWord && fillerCount.Load() < maxPlainWords {
-				if _, loaded := fillerPieces.LoadOrStore(strings.Clone(p), struct{}{}); !loaded {
-					fillerCount.Add(1)
-				}
-			}
+			// keeping it, only fillers are kept, never a part, invoking keepFillerPiece, its defined in runcache.go
+			keepFillerPiece(p)
 		}
 	}
 }
-
-// fillerPieces holds pieces that are neither a part nor a loose part, fillerCount how many, up to maxPlainWords
-var (
-	fillerPieces sync.Map
-	fillerCount  atomic.Int64
-)
 
 // upperOrDigit tells if p holds a capital or a digit
 func upperOrDigit(p string) bool {
@@ -427,8 +415,11 @@ func (j *payloadJudge) candidatesWhy(s string, depth int) string {
 
 // candidateWhy is candidatesWhy of a value with no config file in it, like one line of prose, a command line or an annotation
 func candidateWhy(s string) string {
-	// invoking cutPublic to leave out each certificate, public key and signature that parses as one, and withoutExamples for the vendors' example keys, theyre defined in public.go and examples.go
-	s = cutPublic(s)
+	// invoking cutPublicOf to leave out each certificate, public key and signature proven one, and find a private key in a block of any name, and withoutExamples for the vendors' example keys, theyre defined in public.go and examples.go
+	s, private := cutPublicOf(s)
+	if private {
+		return privateBlockWhy
+	}
 	s, _ = withoutExamples(s, s)
 	j := payloadJudge{value: true}
 	return j.candidatesWhy(s, 0)
@@ -436,7 +427,10 @@ func candidateWhy(s string) string {
 
 // annotationWhy is candidateWhy of an annotation, whose runs past maxAnnotationToken are files, not tokens
 func annotationWhy(s string) string {
-	s = cutPublic(s)
+	s, private := cutPublicOf(s)
+	if private {
+		return privateBlockWhy
+	}
 	s, _ = withoutExamples(s, s)
 	j := payloadJudge{value: true}
 	for i := 0; i < len(s); {

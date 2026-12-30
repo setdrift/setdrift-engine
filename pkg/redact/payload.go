@@ -14,8 +14,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -133,9 +131,12 @@ type payloadJudge struct {
 // judge takes text, how deep in decoding it is, and whether its a normalized form, and tells why its a secret, or empty when it isnt one
 // a normalized form, decoded, unescaped or parsed, is judged by the credential patterns and the assignment check too, the value as written was judged by them before this
 func (j *payloadJudge) judge(s string, depth int, normalized bool) string {
-	// invoking cutPublic to leave out each certificate, public key and signature that parses as one, its defined in public.go
+	// invoking cutPublicOf to leave out each certificate, public key and signature proven one, and find a private key in a block of any name, its defined in public.go
 	// and withoutExamples for the vendors' documented example keys, which grant nothing, its defined in examples.go
-	s = cutPublic(s)
+	s, private := cutPublicOf(s)
+	if private {
+		return privateBlockWhy
+	}
 	s, _ = withoutExamples(s, s)
 	if normalized {
 		// invoking matchValue and assignedSecret, theyre defined in patterns.go and assign.go
@@ -582,7 +583,7 @@ func (j *payloadJudge) judgeWord(w string, depth int) string {
 	// invoking innerWhy, its defined below, unless the word is the whole value judgeRestOf judged as innerWhy does
 	judged := w != j.rest || depth > 0
 	if judged {
-		// checking if its a word already judged not a secret, as the same words come up in every config file, invoking plainWord, its defined below
+		// checking if its a word already judged not a secret, as the same words come up in every config file, invoking plainWord, its defined in runcache.go
 		if plainWord(w) {
 			return ""
 		}
@@ -593,10 +594,10 @@ func (j *payloadJudge) judgeWord(w string, depth int) string {
 	decoded := false
 	// checking if it, or a flag's or a key's value after its =, decodes to text, if so the text is judged as a file, invoking decodedWord, its defined below
 	for _, x := range []string{w, w[strings.IndexByte(w, '=')+1:]} {
-		text, wrapped, ok := decodedWord(x)
-		// checking if it was wrapped, padded or UTF-16, and is still binary, if so it fails closed
-		if wrapped {
-			return "a value padded or in UTF-16 that isnt text once unwrapped"
+		text, why, ok := decodedWord(x)
+		// checking if it decodes to a private key, or was wrapped, padded or UTF-16, and is still binary, if so it fails closed
+		if why != "" {
+			return why
 		}
 		if !ok {
 			continue
@@ -612,52 +613,24 @@ func (j *payloadJudge) judgeWord(w string, depth int) string {
 		}
 		break
 	}
-	// keeping a word that innerWhy judged and that decoded to nothing, its judgement then depends on the word alone, not the depth or the caps, invoking keepPlainWord, its defined below
+	// keeping a word that innerWhy judged and that decoded to nothing, its judgement then depends on the word alone, not the depth or the caps, invoking keepPlainWord, its defined in runcache.go
 	if judged && !decoded {
 		keepPlainWord(w)
 	}
 	return ""
 }
 
-// judgedWords holds words judgeWord judged not a secret with nothing decoded, plainWordCount how many, up to maxPlainWords, only words that arent secrets are kept
-var (
-	judgedWords    sync.Map
-	plainWordCount atomic.Int64
-)
-
-const (
-	// maxPlainWords is the most words judgedWords keeps
-	maxPlainWords = 1 << 16
-	// maxPlainWord is the longest word judgedWords keeps, a longer one is rarely seen twice
-	maxPlainWord = 256
-)
-
-// plainWord tells if w is in judgedWords
-func plainWord(w string) bool {
-	_, ok := judgedWords.Load(w)
-	return ok
-}
-
-// keepPlainWord puts w in judgedWords, while theres room and its no longer than maxPlainWord
-func keepPlainWord(w string) {
-	if len(w) > maxPlainWord || plainWordCount.Load() >= maxPlainWords {
-		return
-	}
-	if _, loaded := judgedWords.LoadOrStore(strings.Clone(w), struct{}{}); !loaded {
-		plainWordCount.Add(1)
-	}
-}
-
 // decodedWord takes a word and gives back the text its base64, base64url, base32 or hex of, when that text is mostly printable once its wrapping is taken out, NUL padding or UTF-16
-// wrapped is true when the decoded bytes had such wrapping and are still binary after it, under maxWrappedBinary and of no known binary format, a value that fails closed
-func decodedWord(w string) (text string, wrapped, ok bool) {
+// why is why it fails closed when it isnt text: the decoded bytes hold a private key's DER, or had such wrapping and are still binary after it,
+// under maxWrappedBinary and of no known binary format
+func decodedWord(w string) (text, why string, ok bool) {
 	// invoking encodedShape, the cheap check first, a word that isnt in an encoding's alphabet decodes in none, its defined in decode.go
 	if !encodedShape(w) {
-		return "", false, false
+		return "", "", false
 	}
 	// invoking decodedText for the encodings the other judges read, its defined in decode.go
 	if text, _, ok := decodedText(w); ok {
-		return text, false, true
+		return text, "", true
 	}
 	var raws [][]byte
 	if hexShape.MatchString(w) {
@@ -676,14 +649,21 @@ func decodedWord(w string) (text string, wrapped, ok bool) {
 		// invoking textForms, its defined below
 		forms, unwrapped := textForms(b)
 		if len(forms) > 0 {
-			return strings.Join(forms, "\n"), false, true
+			return strings.Join(forms, "\n"), "", true
+		}
+		// invoking hidesPrivateKey, a key's DER under any name or none is a secret, its defined in public.go
+		if len(b) >= minKeyDER && hidesPrivateKey(b) {
+			return "", "a private key's DER, encoded", false
 		}
 		if unwrapped && len(b) <= maxWrappedBinary && !knownBinary(b) {
-			return "", true, false
+			return "", "a value padded or in UTF-16 that isnt text once unwrapped", false
 		}
 	}
-	return "", false, false
+	return "", "", false
 }
+
+// minKeyDER is the fewest bytes a private key's DER takes, an Ed25519 key in PKCS#8's 48
+const minKeyDER = 48
 
 // textForms takes decoded bytes and gives back each form of them thats text, as they are, with NUL and padding runs taken out, and as UTF-16 when they read as it
 // unwrapped tells if a wrapping was found, NULs, a run of padding, a byte order mark or bytes that alternate with NULs
@@ -1110,9 +1090,9 @@ func (j *payloadJudge) judgeRun(r piecesRun, depth int) string {
 			return "a random-looking value cut into pieces"
 		}
 	}
-	text, wrapped, ok := decodedWord(run)
-	if wrapped {
-		return "a value padded or in UTF-16 that isnt text once unwrapped"
+	text, why, ok := decodedWord(run)
+	if why != "" {
+		return why
 	}
 	if ok {
 		if depth >= maxPayloadDepth || j.decodes >= maxPayloadDecodes {
@@ -1155,10 +1135,6 @@ func backslashes(s string) string {
 	return b.String()
 }
 
-// sshFields are how many length-prefixed fields an SSH public key of each type holds, its type among them
-var sshFields = map[string]int{"ssh-rsa": 3, "ssh-dss": 5, "ssh-ed25519": 2, "ecdsa-sha2-nistp256": 3, "ecdsa-sha2-nistp384": 3, "ecdsa-sha2-nistp521": 3,
-	"sk-ssh-ed25519" + openSSH: 3, "sk-ecdsa-sha2-nistp256" + openSSH: 4}
-
 // openSSH ends a security key's SSH key type, an @ then OpenSSH's domain, apart from the type so it doesnt read as an address
 const openSSH = "@" + "openssh.com"
 
@@ -1180,9 +1156,8 @@ func cutPublicSSH(s string) string {
 		if err != nil {
 			return m
 		}
-		// invoking sshStrings for its fields, each with its length before it, and hidesPrivateKey for a key's DER put in a field, theyre defined in public.go
-		fields := sshStrings(b)
-		if len(fields) != sshFields[g[1]] || string(fields[0]) != g[1] || hidesPrivateKey(b) {
+		// invoking sshStrings for its fields, each with its length before it, and sshKeyBytes to prove it a key of its type, theyre defined in public.go
+		if fields := sshStrings(b); len(fields) == 0 || string(fields[0]) != g[1] || !sshKeyBytes(b) {
 			return m
 		}
 		return g[1]

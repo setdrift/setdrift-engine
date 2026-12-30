@@ -10,6 +10,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -125,9 +126,129 @@ func (m material) name(cn string) []byte {
 	return tlv(0x30, tlv(0x31, tlv(0x30, m.oid(2, 5, 4, 3), tlv(0x0c, []byte(cn)))))
 }
 
-// signed gives the DER of a signed X.509 object, what was signed, ECDSA with SHA-256 and a signature of random bytes
+// signature signs body with a new P-256 key, ECDSA with SHA-256, and gives back the signature's DER
+func (m material) signature(body []byte) []byte {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	digest := sha256.Sum256(body)
+	return m.must(ecdsa.SignASN1(rand.Reader, k, digest[:]))
+}
+
+// signed gives the DER of a signed X.509 object, what was signed, ECDSA with SHA-256 and its signature
 func (m material) signed(body []byte) []byte {
-	return tlv(0x30, body, tlv(0x30, m.oid(1, 2, 840, 10045, 4, 3, 2)), tlv(0x03, append([]byte{0}, m.random(64)...)))
+	return tlv(0x30, body, tlv(0x30, m.oid(1, 2, 840, 10045, 4, 3, 2)), tlv(0x03, append([]byte{0}, m.signature(body)...)))
+}
+
+// group makes a DSA or X9.42 group of a 1024-bit p and a 160-bit q, both prime, q dividing p-1, and g of order q
+func (m material) group() (p, q, g *big.Int) {
+	q, err := rand.Prime(rand.Reader, 160)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	one := big.NewInt(1)
+	for {
+		k := new(big.Int).SetBytes(m.random(108))
+		k.SetBit(k, 863, 1)
+		p = new(big.Int).Add(new(big.Int).Mul(k, q), one)
+		if p.BitLen() == 1024 && p.ProbablyPrime(20) {
+			break
+		}
+	}
+	e := new(big.Int).Div(new(big.Int).Sub(p, one), q)
+	for h := int64(2); ; h++ {
+		if g = new(big.Int).Exp(big.NewInt(h), e, p); g.Cmp(one) > 0 {
+			return p, q, g
+		}
+	}
+}
+
+// ecKey makes a P-256 public key
+func (m material) ecKey() *ecdsa.PublicKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return &k.PublicKey
+}
+
+// bigInteger gives the DER of a big integer
+func (m material) bigInteger(n *big.Int) []byte { return m.must(asn1.Marshal(n)) }
+
+// dsaKey makes a DSA public key in its group as SubjectPublicKeyInfo DER
+func (m material) dsaKey() []byte {
+	p, q, g := m.group()
+	x := new(big.Int).SetBytes(m.random(19))
+	y := new(big.Int).Exp(g, x, p)
+	params := tlv(0x30, m.bigInteger(p), m.bigInteger(q), m.bigInteger(g))
+	return tlv(0x30, tlv(0x30, m.oid(1, 2, 840, 10040, 4, 1), params), tlv(0x03, append([]byte{0}, m.bigInteger(y)...)))
+}
+
+// pgpPacket is one OpenPGP packet in the new format, its tag and body
+func pgpPacket(tag byte, body []byte) []byte {
+	if len(body) < 192 {
+		return append([]byte{0xc0 | tag, byte(len(body))}, body...)
+	}
+	n := len(body) - 192
+	return append([]byte{0xc0 | tag, byte(n>>8) + 192, byte(n)}, body...)
+}
+
+// pgpMPI is an OpenPGP MPI of b, its bit count then its bytes
+func pgpMPI(b []byte) []byte {
+	n := new(big.Int).SetBytes(b)
+	return append(binary.BigEndian.AppendUint16(nil, uint16(n.BitLen())), n.Bytes()...)
+}
+
+// pgpSignature makes a v4 OpenPGP signature packet's body, a positive certification by EdDSA with SHA-256, a creation time and issuer, then r and s
+func (m material) pgpSignature() []byte {
+	hashed := append([]byte{5, 2}, m.random(4)...)
+	unhashed := append([]byte{9, 16}, m.random(8)...)
+	body := []byte{4, 0x13, 22, 8}
+	body = append(binary.BigEndian.AppendUint16(body, uint16(len(hashed))), hashed...)
+	body = append(binary.BigEndian.AppendUint16(body, uint16(len(unhashed))), unhashed...)
+	body = append(body, m.random(2)...)
+	return append(append(body, pgpMPI(append([]byte{0x80}, m.random(31)...))...), pgpMPI(append([]byte{0x80}, m.random(31)...))...)
+}
+
+// pgpKey makes OpenPGP packets of a v4 Ed25519 public key, as gpg --export writes them: the key, a user id, and its signature
+func (m material) pgpKey(uid string) []byte {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	curve := m.oid(1, 3, 6, 1, 4, 1, 11591, 15, 1)[1:]
+	key := append(append([]byte{4, 0x66, 0, 0, 0, 22}, curve...), pgpMPI(append([]byte{0x40}, pub...))...)
+	return append(append(pgpPacket(6, key), pgpPacket(13, []byte(uid))...), pgpPacket(2, m.pgpSignature())...)
+}
+
+// crc24 is OpenPGP armor's checksum of b
+func crc24(b []byte) []byte {
+	crc := uint32(0xb704ce)
+	for _, c := range b {
+		crc ^= uint32(c) << 16
+		for range 8 {
+			crc <<= 1
+			if crc&0x1000000 != 0 {
+				crc ^= 0x1864cfb
+			}
+		}
+	}
+	return []byte{byte(crc >> 16), byte(crc >> 8), byte(crc)}
+}
+
+// pgpArmor writes b as gpg does, its headers, the base64 in lines of 64, then the checksum
+func pgpArmor(kind string, headers []string, b []byte) string {
+	s := "-----BEGIN " + kind + "-----\n"
+	for _, h := range headers {
+		s += h + "\n"
+	}
+	s += "\n"
+	enc := base64.StdEncoding.EncodeToString(b)
+	for len(enc) > 64 {
+		s, enc = s+enc[:64]+"\n", enc[64:]
+	}
+	return s + enc + "\n=" + base64.StdEncoding.EncodeToString(crc24(b)) + "\n-----END " + kind + "-----\n"
 }
 
 // brainpoolCertificate makes a certificate of a brainpool key, which Go refuses to parse
@@ -157,7 +278,7 @@ func (m material) signedData(signer bool, certs ...[]byte) []byte {
 	var signers []byte
 	if signer {
 		signers = tlv(0x30, m.integer(1), tlv(0x30, m.name("acme-root"), m.integer(7)), tlv(0x30, m.oid(2, 16, 840, 1, 101, 3, 4, 2, 1)),
-			tlv(0x30, m.oid(1, 2, 840, 10045, 4, 3, 2)), tlv(0x04, m.random(64)))
+			tlv(0x30, m.oid(1, 2, 840, 10045, 4, 3, 2)), tlv(0x04, m.signature(m.random(32))))
 	}
 	sd := tlv(0x30, m.integer(1), tlv(0x31, tlv(0x30, m.oid(2, 16, 840, 1, 101, 3, 4, 2, 1))), tlv(0x30, m.oid(1, 2, 840, 113549, 1, 7, 1)),
 		tlv(0xa0, certs...), tlv(0x31, signers))
@@ -176,12 +297,17 @@ func (m material) public() map[string]string {
 	}
 	cert, negative, brainpool := m.certificate(), m.negativeSerial(), m.brainpoolCertificate()
 	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "acme"}, KeyUsage: x509.KeyUsageCRLSign, SubjectKeyId: []byte{1, 2, 3, 4}}
-	p := m.integer(0x7fffffffffffffe7)
+	prime, err := rand.Prime(rand.Reader, 1024)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	gp, gq, gg := m.group()
+	j := new(big.Int).Div(new(big.Int).Sub(gp, big.NewInt(1)), gq)
 	csr := tlv(0x30, m.integer(0), m.name("shop.acme.example.com"), m.brainpoolKey(), tlv(0xa0))
-	spki := m.must(x509.MarshalPKIXPublicKey(&ek.PublicKey))
-	pgpKey := append([]byte{0x99, byte((len(spki) + 1) >> 8), byte(len(spki) + 1), 0x04}, spki...)
-	pgpArmor := base64.StdEncoding.EncodeToString(pgpKey)
 	sshBlob := base64.StdEncoding.EncodeToString(m.sshKeyBlob())
+	sshRSA := append(append(sshString([]byte("ssh-rsa")), sshString(big.NewInt(int64(rk.E)).Bytes())...), sshString(append([]byte{0}, rk.N.Bytes()...))...)
+	point := m.must(ek.PublicKey.Bytes())
+	sshECDSA := append(append(sshString([]byte("ecdsa-sha2-nistp256")), sshString([]byte("nistp256"))...), sshString(point)...)
 	return map[string]string{
 		"certificate":                   pemOf("CERTIFICATE", cert),
 		"negative serial certificate":   pemOf("CERTIFICATE", negative),
@@ -196,13 +322,16 @@ func (m material) public() map[string]string {
 		"certificate request":           pemOf("CERTIFICATE REQUEST", m.must(x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "acme"}}, ek))),
 		"brainpool certificate request": pemOf("NEW CERTIFICATE REQUEST", m.signed(csr)),
 		"CRL":                           pemOf("X509 CRL", m.must(x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1)}, ca, ek))),
-		"attribute certificate":         pemOf("ATTRIBUTE CERTIFICATE", m.signed(tlv(0x30, m.integer(1)))),
 		"p7b bundle":                    pemOf("PKCS7", m.signedData(false, cert, negative)),
 		"CMS detached signature":        pemOf("CMS", m.signedData(true, cert)),
-		"DH parameters":                 pemOf("DH PARAMETERS", tlv(0x30, p, m.integer(2))),
-		"X9.42 parameters":              pemOf("X9.42 DH PARAMETERS", tlv(0x30, p, m.integer(2), m.integer(0x7fffffff), m.integer(3), tlv(0x30, tlv(0x03, []byte{0, 0xde, 0xad}), m.integer(5)))),
+		"DH parameters":                 pemOf("DH PARAMETERS", tlv(0x30, m.bigInteger(prime), m.integer(2))),
+		"X9.42 parameters":              pemOf("X9.42 DH PARAMETERS", tlv(0x30, m.bigInteger(gp), m.bigInteger(gg), m.bigInteger(gq), m.bigInteger(j))),
+		"DSA public key":                pemOf("PUBLIC KEY", m.dsaKey()),
 		"EC parameters":                 pemOf("EC PARAMETERS", m.oid(1, 2, 840, 10045, 3, 1, 7)),
-		"PGP public key":                "-----BEGIN PGP PUBLIC KEY BLOCK-----\nComment: acme release key\n\n" + pgpArmor[:64] + "\n" + pgpArmor[64:] + "\n=Zp9L\n-----END PGP PUBLIC KEY BLOCK-----\n",
+		"PGP public key":                pgpArmor("PGP PUBLIC KEY BLOCK", []string{"Comment: acme release key"}, m.pgpKey("acme release <release@shop.acme.example.com>")),
+		"PGP signature":                 pgpArmor("PGP SIGNATURE", nil, pgpPacket(2, m.pgpSignature())),
+		"SSH RSA key":                   "ssh-rsa " + base64.StdEncoding.EncodeToString(sshRSA) + " deploy@shop\n",
+		"SSH ECDSA key":                 "ecdsa-sha2-nistp256 " + base64.StdEncoding.EncodeToString(sshECDSA) + " deploy@shop\n",
 		"SSH signature":                 pemOf("SSH SIGNATURE", m.sshSignature()),
 		"SSH2 public key":               "---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"acme\"\n" + sshBlob + "\n---- END SSH2 PUBLIC KEY ----\n",
 		"authorized key":                "ssh-ed25519 " + sshBlob + " deploy@shop\n",

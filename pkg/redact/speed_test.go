@@ -155,9 +155,8 @@ func TestSpeedConfigMaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// rate gives back how long Process takes on objs and how many MB a second that is, with the caches of judged words emptied first, as on a first snapshot
+	// rate gives back how long Process takes on objs and how many MB a second that is, each Process its own run, so its cache of judged words starts empty, as on a first snapshot
 	rate := func(objs []*resource.Object, total int) (time.Duration, float64) {
-		redact.ForgetJudged()
 		start := cputime.Process()
 		if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), objs); err != nil {
 			t.Fatal(err)
