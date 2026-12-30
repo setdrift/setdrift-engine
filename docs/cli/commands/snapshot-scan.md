@@ -30,10 +30,20 @@ The command skips these, and names each one on stderr with the reason, so none i
 | A file that isn't UTF-8 or UTF-16 with a byte order mark, like a Latin-1 `.properties` | `not UTF-8 text` |
 | A file in UTF-7 with a byte order mark, which would look clean read as ASCII | `UTF-7 text` |
 | A pipe, socket or device | `a special file` |
-| A `.pb` or `.pb.zst` snapshot over 512 MiB, or any other file over 64 MiB, like a database dump | `over 512 MiB` or `over 64 MiB` |
-| A YAML or JSON document over 16 MiB, far past the 1.5 MiB etcd allows for an object. The file's other documents are still scanned | `document 2 is over 16 MiB and wasn't scanned`, or `the document is over 16 MiB and wasn't scanned` when it's the only one |
-| A snapshot's readable JSON over 16 MiB, told by its schema or a `.pb.zst` or `.pb` of the same name beside it, or a `.pb` that holds one. Scan the `.pb.zst` instead | `the snapshot's readable JSON is over 16 MiB and wasn't scanned, scan its .pb.zst instead` |
+| Any file over 512 MiB, or a binary file over 64 MiB, like a database dump | `over 512 MiB` or `over 64 MiB` |
 | A Git checkout's `.git` directory | `a Git directory` |
+
+Parsing takes many times the size of what's parsed, so the command doesn't parse what's too big. It reads that one line at a time as text instead, and names it on stderr as `not parsed, only read line by line as text`. Read this way, a value can be missed.
+
+| Too big to parse | Named as |
+|---|---|
+| A YAML or JSON document over 16 MiB, far past the 1.5 MiB etcd allows for an object, or one holding more than 1,000,000 values. The file's other documents are parsed | `document 2 is over 16 MiB` or `document 2 is over 1000000 values`, and `the document` when it's the only one |
+| A manifest in a `.pb` or `.pb.zst` snapshot past those same limits, or the manifests past 256 MiB together | `resource 3's manifest is over 16 MiB`, or `the manifests from resource 9 on are past 256 MiB together` |
+| A snapshot's values outside its manifests over 64 MiB | `the values outside its manifests are over 64 MiB` |
+| Any other file over 64 MiB, up to 512 MiB | `the file is over 64 MiB` |
+| A snapshot's readable JSON in a `.pb` file over 16 MiB | `the snapshot's readable JSON is over 16 MiB` |
+
+A snapshot's readable `.json` that's too big is also told to `scan its .pb.zst instead`, which holds the same snapshot.
 
 | Argument | Example |
 |---|---|
@@ -52,12 +62,12 @@ A Secret is listed under `a Secret value that isn't redacted` for each key in it
 
 | Exit status | Means |
 |---|---|
-| `0` | No value looks like a credential |
-| `1` | At least one value looks like a credential, a file was skipped and you passed `--strict`, or an error, like a path that can't be read, a link to nothing, a `.pb` that isn't a snapshot, a file named on its own that the command skips, or no file scanned at all |
+| `0` | No value looks like a credential in what was read |
+| `1` | At least one value looks like a credential, a file was skipped or not parsed and you passed `--strict`, or an error, like a path that can't be read, a link to nothing, a `.pb` that isn't a snapshot, a file named on its own that the command skips, or no file scanned at all |
 
 An error prints a line starting `error:` to stderr for each path that wasn't scanned, and the scan goes on with the rest. A file that isn't counted as scanned is never called clean.
 
-A file skipped under a directory, like an export's `README.md` or a `.yaml.gz`, doesn't change the exit status unless you pass `--strict`. It's listed on stderr before the count, and the count says how many were skipped. Check that list before you share the files, since a skipped file can still hold a credential.
+A file skipped or not parsed under a directory, like an export's `README.md` or a `.yaml.gz`, doesn't change the exit status unless you pass `--strict`. It's listed on stderr before the count, and the count says how many there were. The count then reads `nothing found in what was read` instead of `no value looks like a credential`. Check that list before you share the files, since what wasn't read or parsed can still hold a credential.
 
 A manifest that doesn't parse as YAML or JSON is still read one line at a time as text, so a credential in it is listed by its line, like `app.yaml  line 7  read as text`. So is any other text file. A line of JSON is read key by key, so a minified file is read too. Read this way, a value can be missed, such as one split over several lines. Fix the file and scan it again to be sure.
 
@@ -88,7 +98,7 @@ setdrift snapshot scan setdrift-export
 
 ```
 2 paths skipped, not scanned: setdrift-export/clusters/prod/README.md (the README.md export writes, its commands name secret-like keys), setdrift-export/clusters/prod/RESTORE.md (the RESTORE.md export writes, its commands name secret-like keys)
-16 files scanned, no value looks like a credential. 2 paths skipped, not scanned, listed above
+16 files scanned, nothing found in what was read. 2 paths skipped, not scanned, listed above
 ```
 
 A Git checkout in a pipeline, which fails when any file was skipped. The `.gz` file wasn't read, so the scan can't call it clean.
@@ -99,7 +109,7 @@ setdrift snapshot scan --strict ~/src/acme-gitops/clusters/prod
 
 ```
 1 path skipped, not scanned: /home/acme/src/acme-gitops/clusters/prod/shop/app.yaml.gz (compressed)
-1 file scanned, no value looks like a credential. 1 path skipped, not scanned, listed above
+1 file scanned, nothing found in what was read. 1 path skipped, not scanned, listed above
 ```
 
 The exit status is `1`. Unpack the file, or move it out of the directory, and scan again.
@@ -116,7 +126,7 @@ Prints the command's help.
 
 *on/off · default off*
 
-Ends with exit status `1` when a file under a directory was skipped, as well as when a value looks like a credential. Use it in a pipeline, so a file the scan couldn't read stops the job. Without it, a skipped file is listed on stderr and doesn't change the exit status.
+Ends with exit status `1` when a file under a directory was skipped or not parsed, as well as when a value looks like a credential. Use it in a pipeline, so a file the scan couldn't read or parse stops the job. Without it, such a file is listed on stderr and doesn't change the exit status.
 
 ## See also
 

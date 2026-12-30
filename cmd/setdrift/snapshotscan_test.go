@@ -20,11 +20,11 @@ import (
 // check that an export this version wrote scans clean, the golden secrets case has a credential in a ConfigMap already replaced
 func TestSnapshotScanCleanExport(t *testing.T) {
 	_, stderr, err := runCmd(t, "snapshot", "scan", "../../testdata/corpus/secrets/expected")
-	// checking if it found nothing and said so
+	// checking if it found nothing and said so, the export's README.md and RESTORE.md are skipped, so it speaks for what was read only
 	if err != nil {
 		t.Fatalf("scan: %v, stderr %s", err, stderr)
 	}
-	if !strings.Contains(stderr, "no value looks like a credential") {
+	if !strings.Contains(stderr, "nothing found in what was read. 2 paths skipped") || strings.Contains(stderr, "no value looks like a credential") {
 		t.Errorf("stderr = %q", stderr)
 	}
 }
@@ -535,12 +535,12 @@ func TestSnapshotScanSnapshotDuplicateKey(t *testing.T) {
 		"json":     `{"schemaVersion":"` + snapshot.SchemaVersion + `","resources":[{"kind":"ConfigMap","manifest":` + dup + `}]}`,
 		"protobuf": pbFile(t, bin, false),
 	} {
-		_, err := scanFails(t, name, "old.pb", body, "password")
+		_, err := scanFails(t, name, "old.pb", body)
 		if err != nil && !strings.Contains(err.Error(), "has a key its mapping already has") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	_, err := scanFails(t, "zstd", "old.pb.zst", pbFile(t, bin, true), "password")
+	_, err := scanFails(t, "zstd", "old.pb.zst", pbFile(t, bin, true))
 	if err != nil && !strings.Contains(err.Error(), "resource 1's manifest, line 1 has a key its mapping already has") {
 		t.Errorf("zstd: err = %v", err)
 	}
@@ -945,13 +945,13 @@ func TestSnapshotScanTooBig(t *testing.T) {
 	if _, _, err := runCmd(t, "snapshot", "scan", "--strict", dir); !errors.As(err, &ee) || ee.code != 1 {
 		t.Errorf("--strict: err = %v, want exit status 1", err)
 	}
-	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 64 MiB, so it wasn't scanned, scan reads a snapshot up to 512 MiB and any other file up to 64 MiB") {
+	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 64 MiB, so it wasn't scanned, scan reads a file up to 512 MiB, and only text over 64 MiB") {
 		t.Errorf("named: err = %v", err)
 	}
 }
 
 // check that a YAML document over docCap isnt parsed and is listed, the file's other documents are scanned, a file of only that document is skipped whole, and so is a .pb of readable JSON over it
-// a snapshot's readable JSON, by its schema or a .pb.zst beside it, is pointed to the .pb.zst, any other JSON isnt, and --strict fails on each
+// a snapshot's readable JSON, by its schema, is pointed to the .pb.zst, any other JSON isnt, even with a .pb or .pb.zst beside it, and --strict fails on each
 func TestSnapshotScanBigDocument(t *testing.T) {
 	old := docCap
 	docCap = 1 << 20
@@ -962,19 +962,21 @@ func TestSnapshotScanBigDocument(t *testing.T) {
 	writeFiles(t, dir, map[string]string{
 		"mixed.yaml": scanSecret + huge, "huge.yaml": huge, "snap.pb": "{" + strings.Repeat(" ", 1<<20) + "}",
 		"prod.json": `{"schemaVersion": "setdrift.snapshot.v1alpha2", "pad": "` + pad + `"}`,
-		"shop.json": `{"pad": "` + pad + `"}`, "shop.pb.zst": "",
+		"shop.json": `{"pad": "` + pad + `"}`, "shop.pb.zst": "", "acme.json": `{"pad": "` + pad + `"}`, "acme.pb": "",
 		"other.json": `{"pad": "` + pad + `"}`,
 	})
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	wantExit1(t, "mixed", err)
-	pbzst := " is over 1 MiB and wasn't scanned, scan its .pb.zst instead"
+	text := " is over 1 MiB, not parsed, only read line by line as text"
+	pbzst := text + ", scan its .pb.zst instead"
 	for _, want := range []string{
-		"mixed.yaml (document 2 is over 1 MiB and wasn't scanned)",
-		"huge.yaml (the document is over 1 MiB and wasn't scanned)",
-		"snap.pb (the snapshot's readable JSON" + pbzst + ")",
-		"prod.json (the snapshot's readable JSON" + pbzst + ")",
-		"shop.json (the snapshot's readable JSON" + pbzst + ")",
-		"other.json (the document is over 1 MiB and wasn't scanned)",
+		"mixed.yaml (document 2" + text + ")",
+		"huge.yaml (the document" + text + ")",
+		"snap.pb (the snapshot's readable JSON" + text + ")",
+		"prod.json (the document" + pbzst + ")",
+		"shop.json (the document" + text + ")",
+		"acme.json (the document" + text + ")",
+		"other.json (the document" + text + ")",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr is missing %q:\n%s", want, stderr)
@@ -982,6 +984,9 @@ func TestSnapshotScanBigDocument(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "data.DB_PASSWORD") {
 		t.Errorf("the mixed file's other document wasn't scanned: %q", stdout)
+	}
+	if strings.Count(stderr, "scan its .pb.zst") != 1 {
+		t.Errorf("the .pb.zst hint is for the snapshot's JSON only: %q", stderr)
 	}
 	// a directory of only skipped files, so --strict is what fails it
 	only := t.TempDir()
@@ -994,9 +999,9 @@ func TestSnapshotScanBigDocument(t *testing.T) {
 		t.Errorf("--strict: err = %v, want exit status 1", err)
 	}
 	for name, want := range map[string]string{
-		"mixed.yaml": "mixed.yaml: document 2 is over 1 MiB and wasn't scanned",
-		"huge.yaml":  "huge.yaml: the document is over 1 MiB and wasn't scanned",
-		"prod.json":  "prod.json: the snapshot's readable JSON" + pbzst,
+		"mixed.yaml": "mixed.yaml: document 2" + text,
+		"huge.yaml":  "huge.yaml: the document" + text,
+		"prod.json":  "prod.json: the document" + pbzst,
 	} {
 		if _, _, err := runCmd(t, "snapshot", "scan", filepath.Join(dir, name)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("named %s: err = %v, want %q", name, err, want)
