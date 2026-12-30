@@ -112,18 +112,22 @@ func TestUnshownShape(t *testing.T) {
 	}
 	example := "AKIAIOSFODNN7EXAMPLE"
 	many := strings.Repeat(example+" ", maxShown+1)
+	// a webhook URL shown with \/ for its slashes, its span holds the escapes, made at run time
+	webhook := `https:\/\/hooks.slack` + `.com\/services\/T0ABCDEF1\/B0ABCDEF2\/` + strings.Repeat("Qx7", 8)
 	for name, c := range map[string]struct {
 		s    string
 		want bool
 	}{
-		"nothing shown, a key under escapes":         {esc(key), true},
-		"an example shown, a key under escapes":      {example + " " + esc(key), true},
-		"a key under escapes, then an example":       {esc(key) + " " + example, true},
-		"an example broken by an escape after it":    {example + `\u0041 ` + esc(key), true},
-		"an example shown, escapes elsewhere":        {example + ` see https:\/\/acme.io`, false},
-		"an example shown, the same example escaped": {example + " " + esc(example), true},
-		"past maxShown shown, a key under escapes":   {many + esc(key), true},
-		"past maxShown shown, the rest is judged":    {many + `\/`, true},
+		"nothing shown, a key under escapes":          {esc(key), true},
+		"an example shown, a key under escapes":       {example + " " + esc(key), true},
+		"a key under escapes, then an example":        {esc(key) + " " + example, true},
+		"an example broken by an escape after it":     {example + `\u0041 ` + esc(key), true},
+		"an example shown, escapes elsewhere":         {example + ` see https:\/\/acme.io`, false},
+		"an example shown, the same example escaped":  {example + " " + esc(example), true},
+		"a webhook URL shown with \\/":                {"see " + webhook + " for alerts", false},
+		"a webhook URL shown with \\/, a key escaped": {webhook + " " + esc(key), true},
+		"past maxShown shown, a key under escapes":    {many + esc(key), true},
+		"past maxShown shown, the rest is judged":     {many + `\/`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u, _ := unescaped(c.s, false)

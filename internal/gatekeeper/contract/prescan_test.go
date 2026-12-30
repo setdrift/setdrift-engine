@@ -41,6 +41,16 @@ func costliest(t *testing.T, i int) *snapshotv1alpha1.Resource {
 	return r
 }
 
+// widestCopy is widest with its value in an annotation, which is read once more for a Secret's copy, a layer at a time, Kubernetes caps an object's annotations at 256 KiB, so only a crafted snapshot holds it
+func widestCopy(t *testing.T, i int) *snapshotv1alpha1.Resource {
+	t.Helper()
+	r := configMap(t, map[string]any{"color": "teal"}, map[string]any{"acme.io/state": thrice(prose((MaxManifest - 256) * 27 / 64))})
+	name := fmt.Sprintf("web-%02d", i)
+	r.ManifestJson = strings.Replace(r.ManifestJson, `"name":"web"`, `"name":"`+name+`"`, 1)
+	r.Name = name
+	return r
+}
+
 // many gives back a snapshot of as many copies of one manifest as fit the contract
 func many(t *testing.T, make func(*testing.T, int) *snapshotv1alpha1.Resource) *snapshotv1alpha1.Snapshot {
 	t.Helper()
@@ -61,10 +71,7 @@ func guessOf(s *snapshotv1alpha1.Snapshot) float64 {
 	g := &guess{inflate: MaxSnapshotInflate}
 	for _, r := range s.GetResources() {
 		scanStrings(r.GetManifestJson(), func(v string, annotation bool, _ func() string) bool {
-			cost, _ := g.value(v)
-			if annotation {
-				cost += g.copyCost(v, maxPeel)
-			}
+			cost, _ := g.field(v, annotation)
 			g.total += cost
 			return true
 		})
@@ -78,8 +85,9 @@ func TestPrescanGuess(t *testing.T) {
 		make func(*testing.T, int) *snapshotv1alpha1.Resource
 		pass bool
 	}{
-		"the largest real-looking": {widest, true},
-		"the costliest crafted":    {costliest, false},
+		"the largest real-looking":                                    {widest, true},
+		"the same in annotations, past the 256 KiB Kubernetes allows": {widestCopy, false},
+		"the costliest crafted":                                       {costliest, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{c.make(t, 0)} })

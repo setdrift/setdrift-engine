@@ -71,11 +71,7 @@ func prescan(s *snapshotv1alpha1.Snapshot) *Violation {
 		}
 		// invoking scanStrings to go over every key and string of the manifest, its defined below
 		scanStrings(r.GetManifestJson(), func(v string, annotation bool, where func() string) bool {
-			cost, depth := g.value(v)
-			if annotation {
-				// invoking copyCost for what reading it for a Secret's copy costs, its defined below
-				cost += g.copyCost(v, maxPeel)
-			}
+			cost, depth := g.field(v, annotation)
 			g.total += cost
 			if cost > worst.cost {
 				worst.cost, worst.depth, worst.where = cost, depth, fmt.Sprintf("resources[%d] %s: %s", i, ref(r), where())
@@ -138,6 +134,16 @@ func messageStrings(m protoreflect.Message, path string, f func(s, where string)
 type guess struct {
 	total   float64
 	inflate float64
+}
+
+// field guesses what checking one string of a manifest reads, and for an annotation's value what reading it for a Secret's copy reads too
+func (g *guess) field(v string, annotation bool) (float64, int) {
+	cost, depth := g.value(v)
+	if annotation {
+		// invoking copyCost for what reading it for a Secret's copy costs, its defined below
+		cost += g.copyCost(v, maxPeel)
+	}
+	return cost, depth
 }
 
 // value guesses what checking one string reads, as detect reads it: as it is, with its JSON escapes taken out, then the pieces of that with its percent escapes taken out
