@@ -211,20 +211,43 @@ func TestAutoModeGroupLossPartial(t *testing.T) {
 	}
 }
 
+// check that a SwiftV2 Pod network on a source with no SwiftV2 nodes defaults to accept-unenforced, the label did nothing there, review five L-a
+func TestDefaultDenyUnsureNoMarked(t *testing.T) {
+	dep := u(t, strings.Replace(strings.Replace(denyDeployment, "{app: web, ", "{app: web, kubernetes.azure.com/pod-network: shop, ", 1), "%s", winPinned, 1))
+	r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{Nodes: swiftNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "default-deny/Deployment/shop/web"); d == nil || d.Default != AcceptUnenforced || !strings.Contains(d.What, "so the label did nothing there") {
+		t.Errorf("decision %+v", d)
+	}
+}
+
 // check that the snapshot reads as holding every Ingress only for a capture of the whole cluster that listed Ingresses, nothing unread or unreadable, review four H1
 func TestIngressesKnown(t *testing.T) {
 	listed := []*snapshotv1alpha1.ListedType{{Group: "networking.k8s.io", Kind: "Ingress"}}
+	none := &snapshotv1alpha1.OwnedDropped{}
 	for _, c := range []struct {
 		name  string
 		scope *snapshotv1alpha1.ReadScope
 		want  bool
 	}{
-		{"whole cluster", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed}, true},
-		{"before listed types were recorded", &snapshotv1alpha1.ReadScope{Mode: "cluster"}, false},
-		{"-n", &snapshotv1alpha1.ReadScope{Mode: "namespaces", Namespaces: []string{"shop"}, Listed: listed}, false},
-		{"an unreadable namespace", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unreadable: []string{"admin"}}, false},
-		{"Ingresses refused in one namespace", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unread: []*snapshotv1alpha1.Unread{{Namespace: "admin", Group: "networking.k8s.io", Kind: "Ingress"}}}, false},
-		{"a namespace left out", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unread: []*snapshotv1alpha1.Unread{{Namespace: "admin", Kind: "*"}}}, false},
+		{"whole cluster", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, OwnedDropped: none}, true},
+		{"before listed types were recorded", &snapshotv1alpha1.ReadScope{Mode: "cluster", OwnedDropped: none}, false},
+		{"-n", &snapshotv1alpha1.ReadScope{Mode: "namespaces", Namespaces: []string{"shop"}, Listed: listed, OwnedDropped: none}, false},
+		{"an unreadable namespace", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unreadable: []string{"admin"}, OwnedDropped: none}, false},
+		{"Ingresses refused in one namespace", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unread: []*snapshotv1alpha1.Unread{{Namespace: "admin", Group: "networking.k8s.io", Kind: "Ingress"}}, OwnedDropped: none}, false},
+		{"a namespace left out", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unread: []*snapshotv1alpha1.Unread{{Namespace: "admin", Kind: "*"}}, OwnedDropped: none}, false},
+		// discovery couldn't read networking.k8s.io, so its kinds aren't known, review five L-b
+		{"the group unread, its kinds unknown", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unread: []*snapshotv1alpha1.Unread{{Group: "networking.k8s.io"}}, OwnedDropped: none}, false},
+		// review five L-b
+		{"Ingresses skipped", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Skipped: []*snapshotv1alpha1.SkippedType{{Group: "networking.k8s.io", Kind: "Ingress"}}, OwnedDropped: none}, false},
+		{"every type of the group skipped", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Skipped: []*snapshotv1alpha1.SkippedType{{Group: "networking.k8s.io", Kind: "*"}}, OwnedDropped: none}, false},
+		// review five H-1
+		{"before owned drops were recorded", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed}, false},
+		{"an Ingress left out by its owner", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, OwnedDropped: &snapshotv1alpha1.OwnedDropped{Types: []*snapshotv1alpha1.DroppedType{{Group: "networking.k8s.io", Kind: "Ingress", Count: 1}}}}, false},
+		{"an old-API Ingress left out by its owner", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, OwnedDropped: &snapshotv1alpha1.OwnedDropped{Types: []*snapshotv1alpha1.DroppedType{{Group: "extensions", Kind: "Ingress", Count: 1}}}}, false},
+		{"only ReplicaSets left out by their owner", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, OwnedDropped: &snapshotv1alpha1.OwnedDropped{Types: []*snapshotv1alpha1.DroppedType{{Group: "apps", Kind: "ReplicaSet", Count: 3}}}}, true},
 		{"no scope", nil, false},
 	} {
 		if got := ShapeOf(&snapshotv1alpha1.Snapshot{Scope: c.scope}).IngressesKnown; got != c.want {
@@ -243,6 +266,8 @@ func TestDefaultDenyUnsure(t *testing.T) {
 		{"SwiftV2 Pod network", "kubernetes.azure.com/pod-network: shop, ", winPinned, swiftAll, "kubernetes.azure.com/pod-network"},
 		{"SwiftV2 Pod network instance", "kubernetes.azure.com/pod-network-instance: shop, ", winPinned, swiftAll, "kubernetes.azure.com/pod-network-instance"},
 		{"pinned to the mark, no marked nodes", "", markSpec, swiftNone, "but the source had none"},
+		// a SwiftV2 Pod network pinned to the mark on a source with none is still asked, review five L-a
+		{"SwiftV2 Pod network pinned to the mark, no marked nodes", "kubernetes.azure.com/pod-network: shop, ", markSpec, swiftNone, "but the source had none"},
 	} {
 		dep := u(t, strings.Replace(strings.Replace(denyDeployment, "{app: web, ", "{app: web, "+c.labels, 1), "%s", c.spec, 1))
 		r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{Nodes: c.nodes})
@@ -272,7 +297,7 @@ func TestDefaultDenyMarksRead(t *testing.T) {
 	if !sh.MarkedRead || sh.Marked[swiftMark] != 2 || sh.Platforms["windows/amd64"] != 2 {
 		t.Errorf("shape %+v", sh)
 	}
-	src, err := exportSource(t.TempDir(), nil, sh, Options{})
+	src, err := exportSource(t.TempDir(), nil, sh, nil, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +306,7 @@ func TestDefaultDenyMarksRead(t *testing.T) {
 	}
 	// a snapshot from before the marks were read leaves the nodes unread
 	snap.Inventory.Nodes.MarkedRead = false
-	if src, _ := exportSource(t.TempDir(), nil, ShapeOf(snap), Options{}); src.Nodes != nil {
+	if src, _ := exportSource(t.TempDir(), nil, ShapeOf(snap), nil, Options{}); src.Nodes != nil {
 		t.Errorf("unread marks read: %+v", src.Nodes)
 	}
 }

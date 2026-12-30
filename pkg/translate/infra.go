@@ -26,8 +26,11 @@ type Shape struct {
 	// Platforms are the node counts by OS and architecture, like windows/amd64, Marked by a mark label and the node's OS, as inventory.MarkLabels lists, MarkedRead tells if the snapshot read the marks
 	Platforms, Marked map[string]int
 	MarkedRead        bool
-	// IngressesKnown tells if the export holds every Ingress the source ran, a capture of the whole cluster that listed Ingresses everywhere, false for any other and for a snapshot from before listed types were recorded
+	// IngressesKnown tells if the capture read every Ingress the source ran, a capture of the whole cluster that listed Ingresses everywhere and left none out by its owner, false for any other and for a snapshot from before listed types or owned drops were recorded
+	// the export may still not have written them all, so exportSource checks Ingresses against the objects it built
 	IngressesKnown bool
+	// Ingresses are the snapshot's Ingresses, as namespace/name
+	Ingresses []string
 	// MilliCPU and MemoryBytes are the nodes' allocatable totals, Kubernetes quantities read into millicores and bytes
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64

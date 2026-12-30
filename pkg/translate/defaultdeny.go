@@ -52,13 +52,15 @@ func (t *translator) defaultDeny(objs []*unstructured.Unstructured) {
 				switch {
 				case placed == placedOff:
 					def, enforced = AcceptUnenforced, fmt.Sprintf("Its Pods are pinned off %s nodes, so %s didn't enforce it and their traffic was open there. accept-unenforced, the default, keeps them open as they were", formatParams(dd.Nodes), pl.Name)
-				case slices.ContainsFunc(dd.UnsureWith, func(k string) bool { _, ok := labels[k]; return ok }):
-					enforced = fmt.Sprintf("Its Pods carry %s, so they may take a virtual network interface of their own, and then %s doesn't read the label, their own network decides. There's no default. Choose equivalent if their traffic was denied there, accept-unenforced if it wasn't", strings.Join(slices.DeleteFunc(slices.Clone(dd.UnsureWith), func(k string) bool { _, ok := labels[k]; return !ok }), ", "), pl.Name)
+				// pinned to the mark on a source with none is asked, not accept-unenforced, a pool scaled to zero reads the same as no pool
 				case marked == markedNone && dd.Mark != "" && markPinned(spec, dd.Mark):
 					enforced = fmt.Sprintf("Its Pods are pinned to %s, but the source had none, so SetDrift can't tell where they ran. There's no default. Choose equivalent if they ran on such nodes, accept-unenforced if they didn't", where)
 				case marked == markedNone:
 					def, enforced = AcceptUnenforced, fmt.Sprintf("The source had no %s, so the label did nothing there and their traffic was open. accept-unenforced, the default, keeps them open as they were", where)
 					t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: carries %s: %s, which did nothing on the source, it had no %s, so its Pods' traffic was open there and stays open", ref, dd.Label, v, where))
+				// a Pod network of its own decides only where the label did something, so this comes after a source with no such nodes, review five L-a
+				case slices.ContainsFunc(dd.UnsureWith, func(k string) bool { _, ok := labels[k]; return ok }):
+					enforced = fmt.Sprintf("Its Pods carry %s, so they may take a virtual network interface of their own, and then %s doesn't read the label, their own network decides. There's no default. Choose equivalent if their traffic was denied there, accept-unenforced if it wasn't", strings.Join(slices.DeleteFunc(slices.Clone(dd.UnsureWith), func(k string) bool { _, ok := labels[k]; return !ok }), ", "), pl.Name)
 				case placed == placedOn && marked == markedSome && (dd.Mark == "" || all || markPinned(spec, dd.Mark)):
 					def, enforced = Equivalent, fmt.Sprintf("Its Pods are pinned to %s, so %s denied their traffic there. equivalent, the default, denies it on the target too", where, pl.Name)
 				case marked == markedUnknown:

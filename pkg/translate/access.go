@@ -938,7 +938,7 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 // the group's scheme comes from any member, so when the Ingress alone would get another, the group's is written on it, keeping a public Ingress public, and one that can't be read for certain stays a hit
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer_addons.go#L36-L80
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167
-// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L232-L284, the members of a group are listed across every namespace
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L83-L102 and #L232-L284, the members of a group are listed across every namespace
 func (t *translator) groupLoss(p *Patch, o *unstructured.Unstructured, s *capability.IngressServed, hits []capability.AccessHit) []capability.AccessHit {
 	group := t.m.IngressGroupOf(s, o.Object, t.ingressFacts)
 	if group == "" {
