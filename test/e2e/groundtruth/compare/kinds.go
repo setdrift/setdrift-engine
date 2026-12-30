@@ -80,3 +80,6 @@ func DropKinds(stream []byte, drop []GVK) ([]byte, error) {
 	}
 	return out.Bytes(), nil
 }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
