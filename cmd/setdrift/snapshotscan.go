@@ -6,7 +6,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -380,15 +380,29 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 				return "the snapshot's readable JSON is " + over + notParsed, nil, nil
 			}
 		}
-		// invoking snapshot.Parse to read the snapshot, its defined in pkg/snapshot/snapshot.go
-		// its error is left out, as the JSON decoder's text can quote a key or value
-		s, err := snapshot.Parse(b)
+		// raw is the protobuf, decompressed once here, so the parse and the check for hidden values read the same bytes
+		// invoking snapshot.Decompress and snapshot.Unmarshal, or snapshot.Parse for the rest, theyre defined in pkg/snapshot
+		// the error is left out, as the JSON decoder's text can quote a key or value
+		raw := b
+		var s *snapshotv1alpha1.Snapshot
+		if snapshot.IsCompressed(b) {
+			if raw, err = snapshot.Decompress(b); err == nil {
+				s, err = snapshot.Unmarshal(raw)
+			}
+		} else {
+			s, err = snapshot.Parse(b)
+		}
 		if err != nil {
 			return "", nil, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 		// invoking protobufHidden to refuse a value the parse hid, its defined below
-		if err := protobufHidden(b, s); err != nil {
+		if err := protobufHidden(b, raw, s); err != nil {
 			return "", nil, err
+		}
+		// checking if a large protobuf was decompressed, if so its collected now, as its not used past here, invoking runtime.GC
+		// the heap may grow to twice what it held at the last collection, which was the protobuf and its parse together, so without this a large snapshot peaks near four times its size
+		if len(raw) > bigDecompressed && snapshot.IsCompressed(b) {
+			runtime.GC()
 		}
 		// invoking snapshotRest to scan the values outside the manifests, its defined below
 		rest, unparsed, err := snapshotRest(b, s)
@@ -441,12 +455,16 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 			// invoking hiddenValue to find a value json.Unmarshal would drop, like a key given twice, as JSON is YAML, its defined below
 			h, _, err := hiddenValue(doc)
 			if err != nil || json.Unmarshal(doc, &m) != nil {
-				broken = cmp.Or(broken, fmt.Errorf("resource %d's manifest doesn't parse as JSON, so the snapshot wasn't scanned (content left out of this error, as it may hold secrets)", i+1))
+				if broken == nil {
+					broken = fmt.Errorf("resource %d's manifest doesn't parse as JSON, so the snapshot wasn't scanned (content left out of this error, as it may hold secrets)", i+1)
+				}
 				asText(object, doc)
 				continue
 			}
 			if err := hiddenError(h, object); err != nil {
-				broken = cmp.Or(broken, err)
+				if broken == nil {
+					broken = err
+				}
 				asText(object, doc)
 				continue
 			}
@@ -660,8 +678,14 @@ func tooBig(doc []byte) string {
 // mib takes a cap and says it in MiB, like 64 MiB
 func mib(n int64) string { return strconv.FormatInt(n>>20, 10) + " MiB" }
 
+// bigDecompressed is the size of decompressed protobuf past which scan collects it the moment its parsed
+const bigDecompressed = 16 << 20
+
 // specialFile is why a pipe, socket or device isnt scanned
 const specialFile = "a special file, like a pipe, socket or device"
+
+// openScanned opens a file readCapped reads, a test swaps it to see what was opened
+var openScanned = os.OpenFile
 
 // readCapped takes a file and a cap and reads it whole, giving back why when its not read, a special file or one over the cap
 // the file a path resolves to is looked at first without opening it, so a device or pipe is never opened
@@ -673,7 +697,7 @@ func readCapped(p string, max int64) ([]byte, string, error) {
 	} else if !fi.Mode().IsRegular() {
 		return nil, specialFile, nil
 	}
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := openScanned(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1251,18 +1275,24 @@ func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (rest any, unparsed []
 		}
 		return rest, nil, nil
 	}
-	c, _ := proto.Clone(s).(*snapshotv1alpha1.Snapshot)
-	for _, r := range c.GetResources() {
-		r.ManifestJson = ""
+	// each manifest is left out by clearing it and putting it back after, not by copying the snapshot, which would copy every manifest
+	manifests := make([]string, len(s.GetResources()))
+	for i, r := range s.GetResources() {
+		manifests[i], r.ManifestJson = r.GetManifestJson(), ""
 	}
-	if int64(proto.Size(c)) > textCap {
-		raw, err := proto.Marshal(c)
+	defer func() {
+		for i, r := range s.GetResources() {
+			r.ManifestJson = manifests[i]
+		}
+	}()
+	if int64(proto.Size(s)) > textCap {
+		raw, err := proto.Marshal(s)
 		if err != nil {
 			return nil, nil, errors.New("doesn't encode, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 		return nil, raw, nil
 	}
-	j, err := protojson.Marshal(c)
+	j, err := protojson.Marshal(s)
 	if err != nil {
 		return nil, nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 	}
@@ -1273,19 +1303,14 @@ func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (rest any, unparsed []
 	return v, nil, nil
 }
 
-// protobufHidden takes a snapshot file and the snapshot it parsed to, and gives back an error when its protobuf and the parse hid a value, nil for the JSON
+// protobufHidden takes a snapshot file, its protobuf decompressed, and the snapshot it parsed to, and gives back an error when its protobuf and the parse hid a value, nil for the JSON
 // a field given twice keeps only its last value, and a field this version doesnt know isnt written as JSON, so neither would be scanned
-func protobufHidden(b []byte, s *snapshotv1alpha1.Snapshot) error {
-	raw := b
-	// checking if its zstd, if so its the protobuf inside thats checked, invoking snapshot.Decompress, its defined in pkg/snapshot/seal.go
+func protobufHidden(b, raw []byte, s *snapshotv1alpha1.Snapshot) error {
+	// checking if its zstd, if so its the protobuf inside thats checked
 	// a skippable frame, or a frame after the first, could hold a value the scan wouldnt read, so its one frame only, as Compress writes, invoking oneFrame, its defined in snapshotwire.go
 	if snapshot.IsCompressed(b) {
 		if !oneFrame(b) {
 			return errors.New("can't be read as a snapshot, so it wasn't scanned: its zstd isn't one frame, as setdrift writes it, and the rest wouldn't be read (content left out of this error, as it may hold secrets)")
-		}
-		var err error
-		if raw, err = snapshot.Decompress(b); err != nil {
-			return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 	} else if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '{' {
 		return nil

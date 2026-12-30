@@ -43,5 +43,40 @@ func TestScanFileLinkToFIFO(t *testing.T) {
 	}
 }
 
+// check that a device or pipe is refused before its opened, by its look alone, not by its open handle after
+// opening a device can do something of its own, like a tape rewinding, so the look before opening is what keeps it shut
+func TestReadCappedNeverOpensSpecial(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skip(err)
+	}
+	var opened []string
+	old := openScanned
+	t.Cleanup(func() { openScanned = old })
+	openScanned = func(p string, flag int, perm os.FileMode) (*os.File, error) {
+		opened = append(opened, p)
+		return old(p, flag, perm)
+	}
+	for _, p := range []string{"/dev/null", "/dev/zero", fifo} {
+		if _, err := os.Lstat(p); err != nil {
+			continue
+		}
+		if _, why, err := readCapped(p, textCap); err != nil || why != specialFile {
+			t.Errorf("%s: got %q %v, want %q", p, why, err, specialFile)
+		}
+	}
+	if len(opened) > 0 {
+		t.Errorf("opened %q before refusing it", opened)
+	}
+	// a regular file is still opened, so the swap is whats called
+	f := filepath.Join(t.TempDir(), "cm.yaml")
+	if err := os.WriteFile(f, []byte("kind: ConfigMap\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readCapped(f, textCap); err != nil || len(opened) != 1 {
+		t.Errorf("regular file: %v, opened %q", err, opened)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
