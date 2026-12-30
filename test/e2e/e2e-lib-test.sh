@@ -195,6 +195,36 @@ expect "not a fixture by name" not own aks setdrift-fixture setdrift-fixture
 expect "not an e2e name whose context points at the fixture" not own aks setdrift-e2e-1229c setdrift-e2e-1229c
 expect "not the GKE fixture" not own gke sd-gcp-fixture-gke gke_acme_us-central1-a_sd-gcp-fixture-gke
 expect "not a context that isn't the run's cluster" not own aks setdrift-e2e-1229a shop
+# steps_run refuses a fixture before its first call: kubectl, but for reading the kubeconfig, helm and go only record, so nothing is changed whatever it tries
+steps_on() {
+  local calls=$scratch/steps-calls pid
+  : >"$calls"
+  (
+    kubectl() { if [ "$1" = config ]; then command kubectl "$@"; else echo "kubectl $*" >>"$calls"; fi; }
+    helm() { echo "helm $*" >>"$calls"; }
+    go() { echo "go $*" >>"$calls"; }
+    check() { [ "$2" != false ] || echo "check failed: $1" >>"$calls.checks"; }
+    fails=0 checks_ok=0 e2e_root=$here/../..
+    distribution=$1 name=$2 E2E_CLUSTER=$2 context=$3 steps_run
+  ) >/dev/null 2>&1 &
+  pid=$!
+  # a steps_run that got past its guard goes on with the stand-ins, so it's stopped after 10 seconds and fails
+  for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 0
+  fi
+  wait "$pid"
+}
+refused_first() {
+  rm -f "$scratch/steps-calls.checks"
+  ! steps_on "$@" && ! grep -q . "$scratch/steps-calls" && grep -q "own e2e cluster, so the split steps may change it" "$scratch/steps-calls.checks"
+}
+expect "steps_run refuses setdrift-fixture before any call that could change it" refused_first aks setdrift-fixture setdrift-fixture
+expect "and an e2e name whose context points at the fixture" refused_first aks setdrift-e2e-1229c setdrift-e2e-1229c
+expect "and the GKE fixture" refused_first gke sd-gcp-fixture-gke gke_acme_us-central1-a_sd-gcp-fixture-gke
 unset KUBECONFIG
 
 # e2e_lock lets one of two racing takers win, on a free lock and on the lock of an ended run, and the loser stops

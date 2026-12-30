@@ -171,8 +171,13 @@ split_upgrade() {
 }
 
 # steps_run takes the cluster of the script that sourced it, runs the split checks and returns 1 when one failed
+# it refuses any cluster but the run's own before its first call, since its steps create namespaces, delete pods, uninstall and delete namespaces
 steps_run() {
   local started probes public before api_svc api_eps api_port dns_ip id out
+  if ! split_own_cluster; then
+    check "split: $context is this run's own e2e cluster, so the split steps may change it" false
+    return 1
+  fi
   started=$(date +%s)
   split_work=$(mktemp -d)
   say "split: building splittest for linux/$split_arch"
@@ -361,19 +366,15 @@ YAML
 
   say "split: removing the install and its claim, so no disk outlives the cluster"
   helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
-  if split_own_cluster; then
-    # the test's own objects in the release namespace go first, its policy for the stand-in and the crafted pods, so what's left is the uninstall's
-    sk -n $split_ns delete networkpolicy gatekeeper-stand-in-ingest --ignore-not-found >/dev/null 2>&1 || true
-    sk -n $split_ns delete pod -l e2e=crafted --ignore-not-found --wait=true >/dev/null 2>&1 || true
-    ! declare -F footprint_leftovers >/dev/null || footprint_leftovers namespace "$split_ns"
-    sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
-    split_until 300 sh -c "[ -z \"\$(kubectl --context '$context' get pv -o name)\" ]" || say "split: a PersistentVolume is still there"
-    # the namespaces go too, the enrollment Secret and the stand-in with them, then the leftovers check looks at the whole cluster
-    sk delete namespace $split_ns $split_ins --ignore-not-found --timeout 180s >/dev/null 2>&1 || say "split: a namespace is still there"
-    ! declare -F footprint_leftovers >/dev/null || footprint_leftovers cluster "$split_ns"
-  else
-    check "split: $context is this run's own e2e cluster, so its namespaces may be deleted" false
-  fi
+  # the test's own objects in the release namespace go first, its policy for the stand-in and the crafted pods, so what's left is the uninstall's
+  sk -n $split_ns delete networkpolicy gatekeeper-stand-in-ingest --ignore-not-found >/dev/null 2>&1 || true
+  sk -n $split_ns delete pod -l e2e=crafted --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers namespace "$split_ns"
+  sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
+  split_until 300 sh -c "[ -z \"\$(kubectl --context '$context' get pv -o name)\" ]" || say "split: a PersistentVolume is still there"
+  # the namespaces go too, the enrollment Secret and the stand-in with them, then the leftovers check looks at the whole cluster
+  sk delete namespace $split_ns $split_ins --ignore-not-found --timeout 180s >/dev/null 2>&1 || say "split: a namespace is still there"
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers cluster "$split_ns"
   say "split: $checks_ok passed, $fails failed, $(( ($(date +%s) - started) / 60 )) minutes"
   rm -rf "$split_work"
   [ "$fails" = 0 ]
