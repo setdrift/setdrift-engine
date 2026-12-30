@@ -124,20 +124,6 @@ if [[ -n $auto && $auto != sd-gt-$gt_run-* ]]; then
   exit 1
 fi
 
-# AWS runs on the fixture's own named profile, never the default chain, and never as the account's root user
-if [[ $cloud == all || $cloud == aws ]] && [[ -f $(gt_kubeconfig aws fixture) || -n ${GT_KUBECONFIG_AWS_AUTO_MODE:-} ]]; then
-  [[ -n ${FIXTURE_AWS_PROFILE:-} ]] || { say "REFUSED: set FIXTURE_AWS_PROFILE to the fixture's AWS profile"; exit 1; }
-  arn=$(gt_aws sts get-caller-identity | jq -r .Arn) || { say "FAILED: couldnt read the AWS identity of profile $FIXTURE_AWS_PROFILE"; exit 1; }
-  [[ $arn == *:root ]] && { say "REFUSED: profile $FIXTURE_AWS_PROFILE is the account's root user"; exit 1; }
-fi
-gt_slots_reset
-(cd "$root" && make build >/dev/null)
-
-if ((release)); then
-  say "checking setdrift's catalog claims, a release runs them too"
-  GT_WORK=$gt_work/catalog "$here/catalog/catalog.sh" --cloud "$cloud" || { say "FAILED: the catalog checks, a release cant go on"; exit 1; }
-fi
-
 # gt_upper takes a name and prints it as an environment variable's part, auto-mode as AUTO_MODE
 gt_upper() { tr '[:lower:]-' '[:upper:]_' <<<"$1"; }
 
@@ -155,6 +141,20 @@ gt_kubeconfig() {
     esac
   fi
 }
+
+# AWS runs on the fixture's own named profile, never the default chain, and never as the account's root user
+if [[ $cloud == all || $cloud == aws ]] && [[ -f $(gt_kubeconfig aws fixture) || -n ${GT_KUBECONFIG_AWS_AUTO_MODE:-} ]]; then
+  [[ -n ${FIXTURE_AWS_PROFILE:-} ]] || { say "REFUSED: set FIXTURE_AWS_PROFILE to the fixture's AWS profile"; exit 1; }
+  arn=$(gt_aws sts get-caller-identity | jq -r .Arn) || { say "FAILED: couldnt read the AWS identity of profile $FIXTURE_AWS_PROFILE"; exit 1; }
+  [[ $arn == *:root ]] && { say "REFUSED: profile $FIXTURE_AWS_PROFILE is the account's root user"; exit 1; }
+fi
+gt_slots_reset
+(cd "$root" && make build >/dev/null)
+
+if ((release)); then
+  say "checking setdrift's catalog claims, a release runs them too"
+  GT_WORK=$gt_work/catalog "$here/catalog/catalog.sh" --cloud "$cloud" || { say "FAILED: the catalog checks, a release cant go on"; exit 1; }
+fi
 
 # gt_target_cloud and gt_target_cluster take a translate target, like eks/auto-mode, and print its cloud and the cluster its run applies on
 # they follow compare.TargetCloud and compare.TargetCluster, EKS's default variant is Auto Mode
