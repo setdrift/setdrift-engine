@@ -1,5 +1,5 @@
-// tests that every credential shape the gatekeeper refuses is replaced by the collector at the shape's bounds, its shortest and longest lengths, each prefix and the characters on either side of it
-// the values are built from the gatekeeper's own patterns (contract.Shapes), so a shape that changes there is tested at its new bounds with no list here to keep in step
+// tests that every credential shape the gatekeeper refuses is replaced by the collector in every place a snapshot holds it, through the agent's whole pipeline, a ConfigMap, an annotation, a CRD's description, a property's name and the groups left alone
+// the values are built from the gatekeeper's own patterns (contract.Shapes), the two detectors are compared value by value in pkg/redact's TestDetectorParity, this test adds the places
 
 package redactparity_test
 

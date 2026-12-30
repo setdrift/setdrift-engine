@@ -36,7 +36,7 @@ var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
 	// a key is upper case and digits, so a lower-case letter on either side is a boundary too, like prodAKIA…, as the gatekeeper has it, which would block a snapshot holding one it doesnt replace
 	{"an AWS access key", regexp.MustCompile(`(?:^|[^0-9A-Z])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^0-9A-Z]|$)`), nil},
-	// its header and payload are as short as the gatekeeper takes them, so a token it refuses is never kept, TestGatekeeperShapesCaught checks every shape at its bounds
+	// its header and payload are as short as the gatekeeper takes them, so a token it refuses is never kept, TestDetectorParity checks every shape against the gatekeeper
 	{"a JSON web token", alnumBound(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}`, false), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
