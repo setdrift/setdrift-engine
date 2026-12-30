@@ -187,9 +187,15 @@ jobs:
           - shard: cmd
             packages: ./cmd/setdrift
             timeout: 15m
+          # TestHydrationRaces is most of collect's time, so its all-metadata-only half runs in a shard of its own, the same pattern given to -run there and -skip here
           - shard: collect
             packages: ./pkg/collect
-            timeout: 20m
+            skip: TestHydrationRaces//all
+            timeout: 10m
+          - shard: collect-hydrate
+            packages: ./pkg/collect
+            run: TestHydrationRaces//all
+            timeout: 10m
           - shard: redact
             packages: ./pkg/redact
             timeout: 15m
@@ -222,6 +228,8 @@ jobs:
         env:
           PACKAGES: ${{ matrix.packages }}
           TIMEOUT: ${{ matrix.timeout }}
+          RUN: ${{ matrix.run }}
+          SKIP: ${{ matrix.skip }}
         # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
         run: |
           set -euo pipefail
@@ -236,7 +244,10 @@ jobs:
             while IFS= read -r p; do packages+=("$p"); done < <(go list ./... | sed "s#^$module#.#" | grep -vxF -f <(printf '%s\n' "${sharded[@]}"))
             echo "rest runs ${#packages[@]} packages, the other shards ${#sharded[@]}"
           fi
-          go test -race -shuffle=on -timeout "$TIMEOUT" "${packages[@]}"
+          filter=()
+          if [ -n "$RUN" ]; then filter+=(-run "$RUN"); fi
+          if [ -n "$SKIP" ]; then filter+=(-skip "$SKIP"); fi
+          go test -race -shuffle=on -timeout "$TIMEOUT" "${filter[@]}" "${packages[@]}"
 
   # the tests testguard.Heavy skips under -race, which finds nothing in their one goroutine and runs them about ten times slower, so they run here without it
   # every test of these packages runs, the heavy ones with them, so a skipped test is never left untested
