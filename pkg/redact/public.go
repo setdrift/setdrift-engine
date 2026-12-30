@@ -316,6 +316,8 @@ func holdStrings(b []byte, p *proof, depth int) {
 		holdRuns(b, p)
 		return
 	}
+	// names is whether b is a list of alternative names, each a tagged value, as GeneralNames is, known only once a name of a text form isnt all printable
+	all, names := b, 0
 	for len(b) > 0 {
 		var v asn1.RawValue
 		rest, err := asn1.Unmarshal(b, &v)
@@ -327,16 +329,9 @@ func holdStrings(b []byte, p *proof, depth int) {
 		switch {
 		case v.IsCompound:
 			holdStrings(v.Bytes, p, depth+1)
-		case v.Class == asn1.ClassUniversal && stringTags[v.Tag]:
-			// the decoded text and, when decoding changed the bytes, their readable runs as written, so ASCII under a BMPString's tag is read too
-			text := stringText(v.Tag, v.Bytes)
-			p.hold(text)
-			if text != string(v.Bytes) {
-				// invoking readableRuns, its defined below, each run minHeldRun long or longer, a UTF-16 or UTF-32 name's own bytes make none
-				for _, r := range readableRuns(v.Bytes) {
-					p.hold(r)
-				}
-			}
+		case v.Class == asn1.ClassUniversal && textTags[v.Tag]:
+			// invoking holdText, its defined below
+			holdText(v.Tag, v.Bytes, p)
 		case is(v, asn1.TagUTCTime) || is(v, asn1.TagGeneralizedTime):
 			if !timeText(v.Tag, v.Bytes) {
 				p.refuse(v.Bytes)
@@ -347,6 +342,12 @@ func holdStrings(b []byte, p *proof, depth int) {
 			}
 		case v.Class != asn1.ClassUniversal && printableBytes(v.Bytes):
 			p.hold(string(v.Bytes))
+		case v.Class == asn1.ClassApplication || v.Class == asn1.ClassPrivate:
+			// a value of an application's or a private tag, which no public material this proves writes, is read as text, whatever bytes cut it
+			holdText(asn1.TagIA5String, v.Bytes, p)
+		case v.Class == asn1.ClassContextSpecific && (v.Tag == 1 || v.Tag == 2 || v.Tag == 6) && generalNames(all, &names):
+			// an alternative name's mail, DNS name or URI, an IA5String under its tag, read as its UTF8String twin is, whatever bytes cut it
+			holdText(asn1.TagIA5String, v.Bytes, p)
 		case is(v, asn1.TagOctetString) && printableBytes(v.Bytes):
 			p.hold(string(v.Bytes))
 		case is(v, asn1.TagOctetString):
@@ -368,7 +369,7 @@ func holdStrings(b []byte, p *proof, depth int) {
 // a grammar broken inside holds the bytes rather than refusing the proof, as a key id's random bytes can parse as a time by chance;
 // the fields a check proves, an extension's flag, a path length, a serial, a validity or a signing time, are outside one or checked by that check
 func holdWrapped(b []byte, p *proof, depth int) bool {
-	if v, ok := one(b); ok && (v.IsCompound || v.Class == asn1.ClassUniversal && (stringTags[v.Tag] || v.Tag == asn1.TagOctetString)) {
+	if v, ok := one(b); ok && (v.IsCompound || v.Class == asn1.ClassUniversal && (textTags[v.Tag] || v.Tag == asn1.TagOctetString)) {
 		p.wrapped++
 		holdStrings(b, p, depth+1)
 		p.wrapped--
@@ -379,40 +380,123 @@ func holdWrapped(b []byte, p *proof, depth int) bool {
 
 // holdRuns holds each run of readable bytes in b longer than maxKeyText, the most a key's or a signature's bytes hold by chance, each run alone,
 // so text in a primitive the structure doesnt read as text, an INTEGER, a key id, a fingerprint or bytes that dont parse, is judged
+// bytes that are cutText, text cut by other bytes, are held whole, as a UTF8String of them is, so text cut into runs no longer than a key's may hold is judged too
 func holdRuns(b []byte, p *proof) {
-	start := -1
+	start, readable := -1, 0
+	var runs [][2]int
 	for i := 0; i <= len(b); i++ {
 		if i < len(b) && b[i] >= 0x20 && b[i] < 0x7f {
+			readable++
 			if start < 0 {
 				start = i
 			}
 			continue
 		}
 		if start >= 0 && i-start > maxKeyText {
-			p.hold(string(b[start:i]))
+			runs = append(runs, [2]int{start, i})
 		}
 		start = -1
 	}
+	if cutText(readable, len(b)) {
+		p.hold(string(b))
+		return
+	}
+	for _, r := range runs {
+		p.hold(string(b[r[0]:r[1]]))
+	}
 }
 
-// stringText gives back the text of an ASN.1 string, BMPString as UTF-16 and UniversalString as UTF-32, both big-endian, and any other string as its bytes
-// a BMPString or UniversalString of a length its code units dont fill is given back as its bytes; holdStrings holds the bytes' readable runs beside a decode
-func stringText(tag int, b []byte) string {
+// generalNames tells if all, the values holdStrings walks, is where an alternative name sits, as GeneralNames, an access description's location,
+// or a name constraint's subtree is, so its mail, DNS name or URI, tagged [1], [2] or [6], is read as text: no universal value but an object identifier,
+// no [1] that is constructed, and not first a primitive [0], so the serial in an authority key id, after its key id or its issuer's names,
+// and a certificate's unique ids, beside its serial and key, arent read as text; known caches the answer, 0 not yet known, 1 yes, 2 no
+func generalNames(all []byte, known *int) bool {
+	if *known == 0 {
+		*known = 1
+		for first := true; len(all) > 0; first = false {
+			var v asn1.RawValue
+			rest, err := asn1.Unmarshal(all, &v)
+			if err != nil || v.Class == asn1.ClassUniversal && v.Tag != asn1.TagOID || v.Class == asn1.ClassContextSpecific && (v.Tag == 1 && v.IsCompound || v.Tag == 0 && !v.IsCompound && first) {
+				*known = 2
+				break
+			}
+			all = rest
+		}
+	}
+	return *known == 1
+}
+
+// textTags are the string types holdStrings reads as text, a name's stringTags and the rest of ASN.1's, ObjectDescriptor, VideotexString, GraphicString and GeneralString
+var textTags = map[int]bool{asn1.TagUTF8String: true, asn1.TagPrintableString: true, asn1.TagIA5String: true, asn1.TagT61String: true, asn1.TagBMPString: true,
+	asn1.TagNumericString: true, 26: true, 28: true, 7: true, 21: true, 25: true, 27: true}
+
+// holdText holds a string of the tag in each text a library may read it as, so the judge reads every one of them as it reads a UTF8String of that text:
+// a string of one byte a character as its bytes, and as Latin-1 when they arent UTF-8, as T61String is read;
+// a BMPString as UTF-16 and a UniversalString as UTF-32, each in both byte orders, a decode only when it reads some ASCII, as a token is written,
+// and as its bytes when they hold ASCII, two readable bytes side by side as whole, else the readable bytes alone joined, so text cut by any byte is read;
+// a real name's UTF-16 or UTF-32 bytes, a zero or a script's high byte before each letter, give back only the name's own letters
+func holdText(tag int, b []byte, p *proof) {
 	switch {
 	case tag == asn1.TagBMPString && len(b)%2 == 0:
-		u := make([]uint16, len(b)/2)
-		for i := range u {
-			u[i] = binary.BigEndian.Uint16(b[2*i:])
+		be, le := make([]uint16, len(b)/2), make([]uint16, len(b)/2)
+		for i := range be {
+			be[i], le[i] = binary.BigEndian.Uint16(b[2*i:]), binary.LittleEndian.Uint16(b[2*i:])
 		}
-		return string(utf16.Decode(u))
+		holdBytes(b, p)
+		p.hold(string(utf16.Decode(be)))
+		holdASCII(string(utf16.Decode(le)), p)
 	case tag == tagUniversalString && len(b)%4 == 0:
-		r := make([]rune, len(b)/4)
-		for i := range r {
-			r[i] = rune(binary.BigEndian.Uint32(b[4*i:]))
+		be, le := make([]rune, len(b)/4), make([]rune, len(b)/4)
+		for i := range be {
+			be[i], le[i] = rune(binary.BigEndian.Uint32(b[4*i:])), rune(binary.LittleEndian.Uint32(b[4*i:]))
 		}
-		return string(r)
+		holdBytes(b, p)
+		p.hold(string(be))
+		holdASCII(string(le), p)
+	default:
+		// a BMPString or UniversalString of a length its code units dont fill is read as its bytes too
+		holdRaw(b, p)
 	}
-	return string(b)
+}
+
+// holdRaw holds b as a UTF8String's bytes are read, as written, and as Latin-1 when they arent UTF-8, as T61String is read
+func holdRaw(b []byte, p *proof) {
+	p.hold(string(b))
+	if !utf8.Valid(b) {
+		r := make([]rune, len(b))
+		for i, c := range b {
+			r[i] = rune(c)
+		}
+		p.hold(string(r))
+	}
+}
+
+// holdBytes holds a BMPString's or UniversalString's bytes as a reader that ignores the tag reads them: whole when two readable bytes sit side by side,
+// otherwise its readable bytes joined, when there are any, so ASCII cut into single bytes by any other byte is read as one text
+func holdBytes(b []byte, p *proof) {
+	var alone []byte
+	for i, c := range b {
+		if c < 0x20 || c >= 0x7f {
+			continue
+		}
+		if i+1 < len(b) && b[i+1] >= 0x20 && b[i+1] < 0x7f {
+			holdRaw(b, p)
+			return
+		}
+		alone = append(alone, c)
+	}
+	p.hold(string(alone))
+}
+
+// holdASCII holds s, a decode in a byte order a string's tag doesnt name, only when it reads some printable ASCII, as a token written in that order does,
+// so a real name, whose bytes read in the other order are other scripts' letters, adds nothing
+func holdASCII(s string, p *proof) {
+	for _, c := range s {
+		if c >= 0x20 && c < 0x7f {
+			p.hold(s)
+			return
+		}
+	}
 }
 
 // tagUniversalString is ASN.1's UniversalString, UTF-32, which encoding/asn1 doesnt name
@@ -500,11 +584,12 @@ func holdsPrivate(b []byte) bool {
 // so a key or signature holding one is text framed as a key, not a key
 const maxKeyText = 19
 
-// noText tells if b, a key's or signature's bytes, holds no run of readable bytes longer than maxKeyText
+// noText tells if b, a key's or signature's bytes, holds no run of readable bytes longer than maxKeyText and isnt cutText, text cut into shorter runs
 func noText(b []byte) bool {
-	run := 0
+	run, readable := 0, 0
 	for _, c := range b {
 		if c >= 0x20 && c < 0x7f {
+			readable++
 			if run++; run > maxKeyText {
 				return false
 			}
@@ -512,7 +597,13 @@ func noText(b []byte) bool {
 		}
 		run = 0
 	}
-	return true
+	return !cutText(readable, len(b))
+}
+
+// cutText tells if bytes of length n, readable of them readable, are text cut by other bytes rather than a key's, a key id's or a signature's random bytes:
+// more than maxKeyText readable, three in four of them or more, which random bytes, about three in eight readable, almost never are
+func cutText(readable, n int) bool {
+	return readable > maxKeyText && 4*readable >= 3*n
 }
 
 // opensshMagic starts an OpenSSH private key, its bytes once its base64 is decoded
