@@ -65,7 +65,7 @@ kubectl -n setdrift logs deploy/setdrift-agent | grep -E 'started|sent'
 
 ## Guarded install with your own bucket
 
-Approve the new image in the admission policy before you upgrade, then upgrade by digest, then remove the old digest once you won't [roll back](rollback.md). A release you didn't approve fails at `helm upgrade`, with the image named.
+Approve the new image in the admission policy before you upgrade, then upgrade by digest, then remove the old digest once you won't [roll back](rollback.md). A release you didn't approve fails at `helm upgrade`, with the image named. Upgrading a chart by digest needs Helm 3.17 or later, or Helm 4.
 
 1. Find the new release's digests and verify them, as in [Verify the images](install.md#verify-the-images).
 2. Compare the new `rbac.yaml` with the one you run, since a change in it is a change in what the agent can read, then apply it.

@@ -61,4 +61,4 @@ kubectl get pv | grep setdrift-agent-buffer
 
 Under Argo CD, delete the Application with cascading deletion, then the namespace and, for the guarded install with your own bucket, the RBAC and policy Application.
 
-> **To revisit:** sync with #524. Its Helm pre-delete hook Job deletes the role syncer's ClusterRole `<release>-crds`. Argo CD's prune leaves that role, since Argo CD doesn't own it, so this page needs a line for it.
+> **To revisit:** sync with #524. The role syncer's ClusterRole `<release>-crds` is owned by the `<release>-crds` binding, so `helm uninstall` removes it with its pre-delete hook Job, and after an Argo CD prune the garbage collector deletes it with the binding. Add a check line for it.

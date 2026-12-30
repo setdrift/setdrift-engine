@@ -19,7 +19,7 @@ The agent logs a JSON line for each step. A line at level `ERROR` names what fai
 | `permissions checked` | The [self-check](permissions.md#what-the-agent-must-not-do) passed, logged on the first check |
 | `the collector's NetworkPolicy is enforced` | In the guarded install from the SetDrift app, the collector may read the cluster |
 | `enrolled` | The agent, or the gatekeeper, traded its token for a certificate |
-| `snapshot` | A snapshot was taken, with its trigger, `start`, `watch`, `timer` or `request` |
+| `snapshot` | A snapshot was taken, with its trigger, `start`, `watch`, `timer` or `request`. On a fresh install from the SetDrift app, the first one comes right after enrollment and logs `timer` |
 | `sent` | The agent handed a snapshot to its destination, or the collector to the gatekeeper |
 | `forwarded` | The gatekeeper sent a snapshot to SetDrift |
 | `no change to send` | A change touched only what export leaves out, so no snapshot went |
@@ -36,7 +36,7 @@ The agent logs a JSON line for each step. A line at level `ERROR` names what fai
 | `LIST_DENIED` | The agent may not list a type in one namespace, so it wasn't read there | A webhook authorizer or policy refuses it there. Grant `list` there, or leave it |
 | `DISCOVERY_PARTIAL` | The API server couldn't list every API group, often an aggregated API that's down | Check `kubectl get apiservice` for one that isn't `Available` |
 
-> **To revisit:** sync with #524. With the role syncer, `UNREAD_GROUPS` covers the window before the syncer's next run and names its last success, its fix is no longer a `helm upgrade`, and `UNREAD_AGGREGATED_GROUP` opts in by resource with `rbac.extraApiResources`.
+> **To revisit:** sync with #524. With the role syncer, `UNREAD_GROUPS` covers the window before the syncer's next run and names its last success, its fix is no longer a `helm upgrade`, and `UNREAD_AGGREGATED_GROUP` becomes `UNREAD_AGGREGATED_RESOURCE`, which opts in by resource with `rbac.extraApiResources`. It adds `UNREAD_CRD_NEEDS_OPTIN`, for a CRD the syncer won't grant on its own, `RBAC_POLICY_MISSING`, when the admission policy that bounds the syncer is missing or changed, and `RBAC_SYNC_FAILED`, when the syncer's run fails. Add a row for each.
 
 The other findings in a snapshot are about your cluster, not the agent, and are the same as an export's (see [Snapshots](../cli/snapshots.md)).
 
@@ -176,4 +176,4 @@ The chart checks its values before anything changes in the cluster.
 | `rbac.extraApiGroups can't hold ...` | Leave out `""`, `*` and the groups the agent never reads |
 | `image.digest must be sha256: and 64 hex digits` | Give the whole digest, `sha256:` included |
 
-> **To revisit:** sync with #524, which changes the `rendered without a cluster` and `rbac.extraApiGroups can't hold` rows. `rbac.extraApiGroups` is gone and fails the install with the `rbac.extraApiResources` list to use, the role syncer makes the rendered-without-a-cluster failure apply only with `syncRoles=false`, and the chart refuses `kube-system` and `default` as its namespace.
+> **To revisit:** sync with #524, which changes the `rendered without a cluster` and `rbac.extraApiGroups can't hold` rows. `rbac.extraApiGroups` is gone and fails the install with the `rbac.extraApiResources` list to use, the role syncer makes the rendered-without-a-cluster failure apply only with `syncRoles=false`, and the chart refuses `kube-system`, `default`, `kube-public` and `kube-node-lease` as its namespace.

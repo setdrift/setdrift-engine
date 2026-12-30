@@ -93,9 +93,9 @@ The agent snapshots on events, with an hourly snapshot as a floor.
 
 | Trigger | When | Sent |
 |---|---|---|
-| Start | When the agent starts | Always |
+| Start | When the agent starts. On a fresh install from the SetDrift app it's skipped, and the first snapshot comes right after enrollment, logged as `timer` | Always |
 | Change | Once the cluster has been quiet for [`capture.settle`](settings.md#capturesettle), 60 seconds, after a change | Only when one of the manifests export writes changed, or a one-off Job ran |
-| Hourly | Every [`capture.interval`](settings.md#captureinterval), an hour, at the cluster's own point in the hour | Always, unless a start, change or hourly snapshot was taken in the 2 minutes before. A snapshot on request doesn't count |
+| Hourly | Every [`capture.interval`](settings.md#captureinterval), an hour, at the cluster's own point in the hour | Always, unless a start or change snapshot was sent, or an hourly snapshot was taken, in the 2 minutes before. A snapshot on request doesn't count |
 | On request | When someone presses **Trigger snapshot** in SetDrift, or SetDrift asks for one | Always, at most one a minute |
 
 A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count. A change only to the platform's own objects, like AKS reinstalling its add-ons, isn't sent, since export leaves those out. The hourly snapshot records those changes, along with a Kubernetes upgrade or a new node pool.
@@ -141,6 +141,6 @@ helm install setdrift-agent oci://registry.acme.example.com/charts/setdrift-agen
 
 The chart has no `imagePullSecrets` value, so the nodes must be able to pull from your registry on their own, as EKS nodes pull from ECR with their node role, AKS from an attached ACR, and GKE from Artifact Registry with the node's service account.
 
-In an air-gapped cluster, use an install with your own bucket, an S3-compatible store the cluster can reach, as in [An S3-compatible store](#an-s3-compatible-store). The Installs from the SetDrift app need HTTPS to `ingest.setdrift.io`. The agent reads a proxy from `HTTPS_PROXY` for SetDrift, but the chart has no value to set one.
+In an air-gapped cluster, use an install with your own bucket, with an S3-compatible store the cluster can reach, as in [An S3-compatible store](#an-s3-compatible-store). The installs from the SetDrift app need HTTPS to `ingest.setdrift.io`. The agent reads a proxy from `HTTPS_PROXY` for SetDrift, but the chart has no value to set one.
 
 > **To revisit:** the private registry and Pod Identity blocks weren't run here. The chart has no imagePullSecrets or proxy value, which a private registry with pull secrets or a proxied cluster needs.

@@ -112,7 +112,7 @@ The sample holds two ValidatingAdmissionPolicies, each with a binding that denie
 | Policy | Refuses |
 |---|---|
 | `setdrift-agent-images` | A Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job or CronJob in `setdrift` whose image isn't in its `approved` list, by digest. Debug containers added with `kubectl debug` too |
-| `setdrift-agent-rbac` | A RoleBinding or ClusterRoleBinding that names the agent's ServiceAccount, or the group of every ServiceAccount in `setdrift`, other than the chart's binding `setdrift-agent` to the ClusterRole `setdrift-agent`. A change to that ClusterRole that adds a verb past `get`, `list` and `watch`, reaches Secrets, a core wildcard or a subresource, or aggregates other roles |
+| `setdrift-agent-rbac` | A RoleBinding or ClusterRoleBinding that names the agent's ServiceAccount, or the group of every ServiceAccount in `setdrift`, other than the chart's binding `setdrift-agent` to the ClusterRole `setdrift-agent`. A change to that ClusterRole that adds a verb past `get`, `list` and `watch`, reaches Secrets, a core wildcard or a core subresource, or aggregates other roles |
 
 Download it, replace the zero digest in `approved` with the image digest you install, and apply it.
 

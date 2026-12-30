@@ -38,7 +38,7 @@ The agent installs exist for clusters a guarded install can't run on. The guarde
 | Requirement | Installs from the SetDrift app | Installs with your own bucket |
 |---|---|---|
 | Kubernetes | 1.30 or later | 1.30 or later |
-| Helm | 3.14 or later, or Helm 4. Every upgrade uses `--reset-then-reuse-values`, which came in Helm 3.14 | The same |
+| Helm | 3.14 or later, or Helm 4. Every upgrade uses `--reset-then-reuse-values`, which came in Helm 3.14 | The same for the agent install. The guarded install installs the chart by digest, which needs Helm 3.17 or later, or Helm 4 |
 | Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding. A cluster admin can | The same, and for the guarded install with your own bucket, ValidatingAdmissionPolicies |
 | Images | The nodes pull from `ghcr.io`, or a [mirror](topologies.md#private-registry-and-air-gapped) | The same |
 | Network out | HTTPS to `ingest.setdrift.io` on port 443, from the gatekeeper or the agent | HTTPS to S3 in the bucket's region, and to AWS STS for the pod's identity |
@@ -68,7 +68,7 @@ Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the
 
 ## Data and privacy
 
-The agent sends data to the one destination you set and nowhere else. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials. It doesn't write to the cluster, and opens no port unless you turn metrics on.
+The agent sends data to the one destination you set and nowhere else. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials. It doesn't write to the cluster, and opens no port unless you turn metrics on. In the guarded install from the SetDrift app, the gatekeeper listens on ports 8080 and 8081, for the collector only.
 
 | What leaves the cluster | When | To |
 |---|---|---|
