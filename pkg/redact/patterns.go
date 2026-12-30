@@ -1020,6 +1020,27 @@ func assignedSpan(v string, ix []int, m []string) (start, end int, ok bool) {
 	last := lastGroup(ix)
 	start, end = ix[2*last], ix[2*last+1]
 	val := m[last]
+	// checking if the name is an expansion's, like the DB_PASSWORD of ${DB_PASSWORD:-<password>} or the db.password of ${db.password:<password>}, if so its default is the value, invoking expansion, its defined in template.go
+	if k := expansionStart(v, ix[4]); k >= 0 {
+		ds, _, ok := expansion(v, k, 0)
+		for _, d := range ds {
+			if lit := v[d[0]:d[1]]; ok && lit != Placeholder && literalSecret(name, lit) {
+				return d[0], d[1], true
+			}
+		}
+		return 0, 0, false
+	}
+	// checking if its quoted and holds a template, like "${DB_PASSWORD:-<password>}" or "{{ .Values.x | default "<password>" }}", if so its defaults are judged, read to the end of the line as a template can hold quotes, invoking templateDefaults, its defined in template.go
+	if last < len(m)-1 && (strings.Contains(val, "${") || strings.Contains(val, "{{")) {
+		line := restOfLine(v, start)
+		ds, _ := templateDefaults(line)
+		for _, d := range ds {
+			if lit := line[d[0]:d[1]]; lit != Placeholder && literalSecret(name, lit) {
+				return start + d[0], start + d[1], true
+			}
+		}
+		return 0, 0, false
+	}
 	// checking if its unquoted, if so its read as code to the end of its line, invoking readCode, its defined in code.go
 	if last == len(m)-1 {
 		line := restOfLine(v, start)
@@ -1039,6 +1060,17 @@ func assignedSpan(v string, ix []int, m []string) (start, end int, ok bool) {
 		end = cutEnd(v, line, start, end)
 	}
 	return start, end, literalSecret(name, val)
+}
+
+// expansionStart takes a value and where a name starts in it, and gives back where the ${ its in starts, like the one before DB_PASSWORD or db.password, or -1 when its not in one
+func expansionStart(v string, i int) int {
+	for i > 0 && (identByte(v[i-1]) || v[i-1] == '.' || v[i-1] == '-') {
+		i--
+	}
+	if i >= 2 && v[i-2] == '$' && v[i-1] == '{' {
+		return i - 2
+	}
+	return -1
 }
 
 // literalSecret tells if a value under a name in a config file is a secret, invoking plausibleLiteral, fillIn and secretObjectName, theyre defined below and in names.go

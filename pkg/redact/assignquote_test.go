@@ -90,6 +90,13 @@ func TestAssignedValueLinear(t *testing.T) {
 		"many assignments":  func(n int) string { return strings.Repeat("password: \"$(x\" ", n/16) },
 		"many parens":       func(n int) string { return strings.Repeat("token=a(", n/8) },
 		"many lines":        func(n int) string { return strings.Repeat("password: '(\n", n/13) },
+		"open expansions":   func(n int) string { return "password: " + strings.Repeat("${A:-", n/5) },
+		"nested expansions": func(n int) string {
+			return "password: " + strings.Repeat("${A:-", n/6) + "x" + strings.Repeat("}", n/6)
+		},
+		"many expansions": func(n int) string { return "password: " + strings.Repeat("${A:-Zq8x}", n/10) },
+		"open actions":    func(n int) string { return "password: " + strings.Repeat(`{{ default "x" `, n/15) },
+		"many maps":       func(n int) string { return "password = " + strings.Repeat(`{"a": `, n/6) },
 	}
 	// judge times judging a value, the fastest of runs
 	judge := func(v string, runs int) time.Duration {

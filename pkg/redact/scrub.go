@@ -208,7 +208,8 @@ func scrubLine(ps *patternSet, l string) string {
 		}
 		candidate := cur[:start] + Placeholder + cur[end:]
 		// checking if its code, if so only the plausible values it holds are replaced, like the default of os.environ.get("X", "<password>"), invoking readCode, its defined in code.go
-		if r := readCode(cur[start:end]); r.code && start == m[4] {
+		// a quoted value is read so only when its a template, like "${X:-<password>}"
+		if r := readCode(cur[start:end]); r.code && (start == m[4] || strings.Contains(v, "${") || strings.Contains(v, "{{")) {
 			candidate = cur
 			for k := len(r.literals) - 1; k >= 0; k-- {
 				l := r.literals[k]

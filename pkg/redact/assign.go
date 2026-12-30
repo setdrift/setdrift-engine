@@ -26,6 +26,10 @@ func assignedSecret(s string) bool {
 	for _, ix := range assignment.FindAllStringSubmatchIndex(s, -1) {
 		m := []string{s[ix[0]:ix[1]], s[ix[2]:ix[3]], s[ix[4]:ix[5]]}
 		v := strings.Trim(m[2], `"'`)
+		// checking if its code or a template holding a value that could be the secret, like ${X:-<password>}, ["<password>"] or {{ .Values.x | default "<password>" }}, invoking heldSecret, its defined below
+		if heldSecret(m[1], m[2]) {
+			return true
+		}
 		// checking if the value opens a nested block or is a YAML anchor, alias or tag, if so it isnt the value itself
 		if v == "" || strings.ContainsAny(v[:1], "{[|>&*!#") {
 			continue
@@ -64,6 +68,32 @@ func assignedSecret(s string) bool {
 		}
 		// invoking secretFlag to check if the word is a secret-like flag on its own and the next word is its value, like --db-pass x, its defined below
 		if i+1 < len(words) && secretFlag(w) && !strings.HasPrefix(words[i+1], "-") && plausibleAssigned(strings.Trim(words[i+1], `"'`)) && !shellVariable(words[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// heldSecret takes a name and the value a line sets it to, and tells if the value is code or a template that holds a value that could be the secret, like the default of ${DB_PASSWORD:-<password>}
+// a value in quotes is read as a template only, as a string isnt code
+func heldSecret(name, v string) bool {
+	if !mayBeCode(v) {
+		return false
+	}
+	quoted := len(v) > 1 && strings.ContainsAny(v[:1], `"'`) && v[len(v)-1] == v[0]
+	if quoted {
+		v = v[1 : len(v)-1]
+		if _, templated := templateDefaults(v); !templated {
+			return false
+		}
+	}
+	// invoking readCode for the values it holds, its defined in code.go
+	r := readCode(v)
+	if !r.code {
+		return false
+	}
+	for _, l := range r.literals {
+		if lit := v[l[0]:l[1]]; lit != Placeholder && namedSecret(name, lit) && plausibleLiteral(lit) {
 			return true
 		}
 	}

@@ -70,21 +70,31 @@ func readCode(v string) codeRead {
 	if !mayBeCode(v) {
 		return codeRead{}
 	}
+	// invoking templateDefaults for the defaults of a shell, Spring or Helm template the value holds, like the <password> of ${DB_PASSWORD:-<password>}, its defined in template.go
+	defaults, templated := templateDefaults(v)
 	p := &codeParser{s: v}
 	n, ok := p.expr()
-	if !ok {
+	var lits [][2]int
+	if ok {
+		// checking what follows, invoking codeTail, its defined below
+		lits, ok = codeTail(p.s, p.i, n.literals)
+	}
+	if !ok || n.kind != kindCode {
+		// a value thats a template, like ${DB_PASSWORD:-<password>} or pre-${X}, holds only its defaults
+		if templated {
+			return codeRead{code: true, literals: defaults}
+		}
 		return codeRead{}
 	}
-	lits := n.literals
-	// checking what follows, invoking codeTail, its defined below
-	lits, ok = codeTail(p.s, p.i, lits)
-	if !ok {
-		return codeRead{}
+	// a string thats shaped like a name, like the "ALGO" and "pbkdf2_sha256" of getenv("ALGO", "pbkdf2_sha256"), names a setting rather than holding a secret, invoking namedSetting, its defined below
+	kept := lits[:0:0]
+	for _, l := range lits {
+		if l[0] > 0 && strings.IndexByte("\"'\x60", v[l[0]-1]) >= 0 && namedSetting(v[l[0]:l[1]]) {
+			continue
+		}
+		kept = append(kept, l)
 	}
-	if n.kind != kindCode {
-		return codeRead{}
-	}
-	return codeRead{code: true, literals: lits}
+	return codeRead{code: true, literals: append(kept, defaults...)}
 }
 
 // codeTail takes a value and where its code ends, and judges what follows, closing brackets, a colon, comma or semicolon, a comment after a space, or nothing
@@ -146,7 +156,7 @@ func (p *codeParser) binaryOp() (found, spaced bool) {
 	p.space()
 	before := p.i > save
 	after := func(n int) bool { return p.i+n < len(p.s) && (p.s[p.i+n] == ' ' || p.s[p.i+n] == '\t') }
-	for _, op := range []string{"||", "&&", "??"} {
+	for _, op := range []string{"||", "&&", "??", "?:"} {
 		if strings.HasPrefix(p.s[p.i:], op) {
 			spaced = before && after(len(op))
 			p.i += len(op)
@@ -271,6 +281,8 @@ func (p *codeParser) primary() (codeNode, bool) {
 		return codeNode{kind: kindNumber, start: start, end: j}, true
 	case c == '(' || c == '[':
 		return p.group(start, c)
+	case c == '{' && !strings.HasPrefix(p.s[p.i:], "{{"):
+		return p.dict(start)
 	case identStart(c):
 		return p.name(start)
 	}
@@ -389,6 +401,14 @@ func (p *codeParser) list(closer byte) (items []codeNode, cut, ok bool) {
 			}
 		}
 		n, ok := p.expr()
+		// checking if its a map's key in quotes, like the "db" of {"db": x}, if so the value after the colon is the item
+		if ok && closer == '}' && n.kind == kindString {
+			p.space()
+			if p.i < len(p.s) && p.s[p.i] == ':' {
+				p.i++
+				n, ok = p.expr()
+			}
+		}
 		if !ok {
 			// a value cut short inside, like the os.environ.get( of os.environ.get(" cut at its quote
 			if p.i >= len(p.s) {
@@ -446,8 +466,26 @@ func (p *codeParser) group(start int, open byte) (codeNode, bool) {
 		}
 		lits = append(lits, it.held()...)
 	}
-	if len(items) < 2 && !cut {
+	// a list of one name, like [hunter2], is a value, whole, but a list of one string or code, like ["<password>"], is code holding it
+	if len(items) < 2 && !cut && (len(items) == 0 || items[0].kind == kindName || open == '(') {
 		return codeNode{kind: kindLiteral, start: start, end: p.i}, true
+	}
+	return codeNode{kind: kindCode, start: start, end: p.i, literals: lits}, true
+}
+
+// dict reads a map, {"db": "<password>"} or {db: x}, its keys name what's held and its values are values, a map is code
+func (p *codeParser) dict(start int) (codeNode, bool) {
+	p.i++
+	items, _, ok := p.list('}')
+	if !ok {
+		return codeNode{}, false
+	}
+	var lits [][2]int
+	for _, it := range items {
+		if it.kind == kindLiteral {
+			return codeNode{kind: kindLiteral, start: start, end: p.i}, true
+		}
+		lits = append(lits, it.held()...)
 	}
 	return codeNode{kind: kindCode, start: start, end: p.i, literals: lits}, true
 }
@@ -479,14 +517,13 @@ func (p *codeParser) postfix(n codeNode) (codeNode, bool) {
 				if it.kind == kindLiteral {
 					value = true
 				}
-				// the first argument and a lookup's key name what's read, the rest are values
-				if k > 0 || it.kind == kindLiteral {
-					lits = append(lits, it.held()...)
-				} else if it.kind != kindString {
+				// the first argument and a lookup's key name what's read when shaped like a name, the rest are values, invoking lookupKey, its defined below
+				if k > 0 || it.kind != kindString || !lookupKey(p.s[it.start:it.end]) {
 					lits = append(lits, it.held()...)
 				}
 			}
-			if value || digitsOnly {
+			// a call or lookup with only digits on a name, like Summer(2024), is a value, but on code, like split(" ")[1], its code
+			if value || digitsOnly && n.kind != kindCode {
 				return codeNode{kind: kindLiteral, start: n.start, end: p.i}, true
 			}
 			lits = append(n.literals, lits...)
@@ -610,6 +647,73 @@ func codePart(s string) bool {
 				}
 			}
 			i = j
+		}
+	}
+	return true
+}
+
+// lookupKey tells if a call's first argument or a lookup's key in quotes names what's read, like DB_PASSWORD, db.password, secret/db or Authorization, or is a prompt or format, like "Password: " or "%s:%s"
+// its parts, split at . _ - / and :, are each lower case and digits with no 0 between letters, upper case and digits, or letters in camel case, so Summer2024 or Zq8xW2 isnt one
+func lookupKey(s string) bool {
+	if s == "" || strings.ContainsAny(s, " \t") || strings.Contains(s, "{}") || strings.Contains(s, "{0}") {
+		return true
+	}
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == '%' && isLetter(s[i+1]) {
+			return true
+		}
+	}
+	for part := range strings.FieldsFuncSeq(s, func(r rune) bool { return strings.ContainsRune("._-/:", r) }) {
+		if !keyPart(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// keyPart is lookupKey for one part, lower case and digits like pbkdf2, upper case and digits like K8S, or letters only like ContentType
+func keyPart(s string) bool {
+	if s == strings.ToLower(s) || s == strings.ToUpper(s) {
+		return codePart(s)
+	}
+	for i := 0; i < len(s); i++ {
+		if !isLetter(s[i]) {
+			return false
+		}
+	}
+	return codePart(s)
+}
+
+// namedSetting tells if a string a value holds, not its first argument, names a setting rather than holding a secret, like ALGO, HS256, pbkdf2_sha256, db.password or password
+// its upper case words with digits only at their ends, two or more lower case words joined by _ or ., a word a secret is named by, or an encoding or hash
+func namedSetting(s string) bool {
+	switch strings.ToLower(s) {
+	case "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "access_key", "secret_key", "private_key", "client_secret",
+		// an encoding or a hash, like the base64 of Buffer.from(x, "base64")
+		"base64", "base64url", "hex", "utf8", "utf-8", "ascii", "latin1", "binary", "md5", "sha1", "sha256", "sha384", "sha512":
+		return true
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '.' })
+	if len(parts) == 0 || len(parts) != strings.Count(s, "_")+strings.Count(s, ".")+1 {
+		return false
+	}
+	upper := s == strings.ToUpper(s)
+	if !upper && len(parts) < 2 {
+		return false
+	}
+	for _, part := range parts {
+		i := 0
+		for i < len(part) && (upper && part[i] >= 'A' && part[i] <= 'Z' || !upper && isLower(part[i])) {
+			i++
+		}
+		if i == 0 {
+			return false
+		}
+		for i < len(part) && part[i] >= '0' && part[i] <= '9' {
+			i++
+		}
+		if i < len(part) {
+			return false
 		}
 	}
 	return true
