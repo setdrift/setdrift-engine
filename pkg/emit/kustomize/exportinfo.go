@@ -187,8 +187,9 @@ func writeExportInfo(out *outDir, s *snapshotv1alpha1.Snapshot, snapshotFile str
 	if err != nil {
 		return err
 	}
-	// invoking out.write to write the header and the yaml, its defined in kustomize.go
-	return out.write(ExportInfoFile, append([]byte(exportInfoHeader), b...))
+	// invoking out.writeObject to write the header and the yaml as they are, its defined in kustomize.go
+	// verify and translate read it back, and it holds no object's keys, so a hider would only rewrite an id that matched one, like the kube-system uid the salt is made from
+	return out.writeObject(ExportInfoFile, append([]byte(exportInfoHeader), b...))
 }
 
 // ReadExportInfo reads ExportInfoFile from a cluster's directory, for setdrift verify

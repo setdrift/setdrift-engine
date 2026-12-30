@@ -80,6 +80,8 @@ var allowed = map[string]allow{
 	"cmd/setdrift/kubeconfig.go hideRequestURL: Error() of an error": {1, "takes the URL out, Scrub keeps only the forms of what it wraps"},
 	// the text is only searched for client-go's fixed words, credentials, refused and certificate, each error given back wraps the error with %w for Scrub
 	"cmd/setdrift/kubeconfig.go explainUnreachable: Error() of an error": {1, "only searched for fixed words, never given back"},
+	// hides the keys that look like secrets in the command's error, the error it gives unwraps to the one it came from, and Scrub, which prints it, keeps only the form of what it wraps
+	"cmd/setdrift/hidekeys.go hideError: Error() of an error": {2, "hides keys, Scrub keeps only the forms of what it wraps, TestVerifyHidesKeys"},
 	// reads the line number the YAML parser's text starts with, only the number is given back
 	"cmd/setdrift/snapshotscan.go parseLine: Error() of an error": {1, "reads the line number alone"},
 

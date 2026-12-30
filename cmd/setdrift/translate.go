@@ -18,6 +18,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
@@ -98,8 +99,12 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	// invoking translate.FromExport to read the export and work out the translation with the choices the flags make, its defined in pkg/translate/export.go
 	r, in, err := translate.FromExport(root, to, translate.Options{Mode: o.mode, Profile: prof, Unmatched: o.unmatched, AcceptUnenforced: o.acceptUnenforced, Map: m})
 	// checking if the export was read, if so everything printed from now on shows its keys that look like secrets as their stand-ins, hideOutput is defined in hidekeys.go
+	// an export that couldnt be read whole still gets its keys hidden in the error, with the hider verify reads it with
+	// invoking kustomize.ExportHider, its defined in pkg/emit/kustomize/hidekeys.go
 	if in != nil {
 		hideOutput(cmd, in.Hide)
+	} else if err != nil {
+		hideOutput(cmd, kustomize.ExportHider(root))
 	}
 	// checking if a flag had nothing to act on, if so its said on stderr, also when the translation then failed
 	if in != nil {

@@ -256,7 +256,8 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 
 	// everything printed from now on shows the keys that look like secrets as their stand-ins, the ones the export writes
 	// invoking SnapshotSalt and SnapshotHider, theyre defined in pkg/emit/kustomize/hidekeys.go, and hideOutput, its defined in hidekeys.go
-	hideOutput(cmd, kustomize.SnapshotHider(snap, kustomize.SnapshotSalt(snap)))
+	hider := kustomize.SnapshotHider(snap, kustomize.SnapshotSalt(snap))
+	hideOutput(cmd, hider)
 	// checking if a cluster was read, if so invoking SkipUnbuildable to leave out what a kustomization would list that wouldnt build, as --from-dir refuses it, its defined in pkg/emit/kustomize/unbuildable.go
 	if _, ok := src.collector.(*collect.ClusterCollector); ok {
 		if err := emitter.SkipUnbuildable(snap); err != nil {
@@ -281,6 +282,9 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 	if unmatched := emitter.HelmRepos.Unmatched(); len(unmatched) > 0 {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: --helm-repos: no Helm release in the export matches %s\n", strings.Join(unmatched, ", "))
 	}
+	// invoking kustomize.HideSnapshotText to hide the keys in the snapshot's text for people, its manifests keep theirs, its defined in pkg/emit/kustomize/hidekeys.go
+	// the export is written by now, so only the snapshot files take the hidden text
+	kustomize.HideSnapshotText(hider, snap)
 	// invoking writeSnapshots to write the snapshot files, its defined below
 	if err := o.writeSnapshots(snap, snapPB, snapJSON); err != nil {
 		return err

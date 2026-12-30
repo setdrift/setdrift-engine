@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // Block gives back lines as one fenced block of lang, followed by the notes it needs
@@ -400,6 +401,9 @@ var pipeEscapes = regexp.MustCompile(`(\\+)\|`)
 func CellText(s string) string {
 	return strings.NewReplacer("|", `\|`, "`", "'", "\uE001", " ", "\uE000", " ", "\uE002", " ", "\uE003", " ").Replace(OneLine(s))
 }
+
+// registering TextCell with redact, so a KeyHider hides a key in the form a table cell shows it, redact.KeyForms is defined in pkg/redact/keyhider.go
+func init() { redact.KeyForms = append(redact.KeyForms, TextCell) }
 
 // TextCell makes s safe in a table cell or a line of prose outside a code span, cell's escapes and also markdown's link and HTML syntax, so a value from the snapshot never renders as a link, an image or HTML
 // a word GFM would make a link of by itself, a web or email address, goes in a code span, where no renderer links it, escaping alone doesnt stop renderers that find them in the text after escapes

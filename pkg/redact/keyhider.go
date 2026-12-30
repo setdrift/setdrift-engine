@@ -18,8 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	"setdrift.io/setdrift-engine/internal/shellmd"
 )
 
 // KeyHider gives each key that looks like a secret its stand-in, and hides them in text
@@ -190,10 +188,18 @@ func (h *KeyHider) build() {
 	h.rep = strings.NewReplacer(pairs...)
 }
 
+// KeyForms are the ways other packages write a key in text, each registered by its package, like shellmd.TextCell for a Markdown table cell
+// theyre registered rather than called, as shellmd builds on a package that uses redact
+var KeyForms []func(string) string
+
 // keyForms gives back each way a key is written in text, as it is, as a JSON pointer writes it, inside a JSON string and in a Markdown table cell
 // and for a key whose domain or name alone looks like a secret, that part too, like the name of acme.com/<key>, so a text that shows the part shows its stand-in
 func keyForms(k string) []string {
-	forms := []string{k, strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1"), shellmd.TextCell(k)}
+	forms := []string{k, strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")}
+	// going through the forms other packages write a key in, like shellmd's Markdown table cell
+	for _, f := range KeyForms {
+		forms = append(forms, f(k))
+	}
 	if b, err := json.Marshal(k); err == nil {
 		forms = append(forms, string(b[1:len(b)-1]))
 	}

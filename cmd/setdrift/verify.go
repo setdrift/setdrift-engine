@@ -158,15 +158,15 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
+	// everything printed from now on, and the report, shows the export's keys that look like secrets as their stand-ins, and the live objects' as theyre read
+	// invoking kustomize.ExportHider for them, its defined in pkg/emit/kustomize/hidekeys.go, and hideOutput, its defined in hidekeys.go
+	hide := kustomize.ExportHider(root)
+	hideOutput(cmd, hide)
 	// invoking kustomize.ReadExportInfo to read which cluster the export came from, its defined in pkg/emit/kustomize/exportinfo.go
 	info, err := kustomize.ReadExportInfo(root)
 	if err != nil {
 		return err
 	}
-	// everything printed from now on, and the report, shows the export's keys that look like secrets as their stand-ins, and the live objects' as theyre read
-	// invoking kustomize.ExportHider for them, its defined in pkg/emit/kustomize/hidekeys.go, and hideOutput, its defined in hidekeys.go
-	hide := kustomize.ExportHider(root)
-	hideOutput(cmd, hide)
 	// invoking connect to reach the cluster, its defined above
 	kc, dc, dyn, err := o.connect(cmd)
 	if err != nil {

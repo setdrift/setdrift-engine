@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"setdrift.io/setdrift-engine/internal/shellmd"
 )
 
 // hiderTok is a random-looking, made-up key part, as an access key named after a secret would be
@@ -40,7 +38,7 @@ func TestKeyHiderForms(t *testing.T) {
 	forms := map[string]func(string) string{
 		"raw":          func(k string) string { return k },
 		"json pointer": func(k string) string { return strings.ReplaceAll(k, "/", "~1") },
-		"table cell":   shellmd.TextCell,
+		"table cell":   func(k string) string { return TableCell(k) },
 		"json string": func(k string) string {
 			b, _ := json.Marshal(k)
 			return string(b[1 : len(b)-1])

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -138,7 +139,18 @@ provisioner: ebs.csi.aws.com
 parameters:
   type: gp3
   TOK-param: g
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wm
+  namespace: shop
+data:
+  plain: "x"
 `
+
+// wholeMapB is the annotations side B adds to ConfigMap wm, a whole map only B has, its first key long enough that diff cuts its value inside the key
+var wholeMapB = "  annotations:\n    " + strings.Repeat("a", 38) + ".example.com/" + livePart + "-w: \"v\"\n    zz: \"1\"\n"
 
 // keyCarriers lists every file whose text may hold a key as it is, with why, all others must hold none
 // an object is written whole so it applies as it was, and a patch op names the key it changes, those are a cluster's input and not a text for people
@@ -148,9 +160,9 @@ var keyCarriers = []struct {
 	// rest gives back the part of the file that must still hold no key, nil when none must
 	rest func(t *testing.T, b []byte) []byte
 }{
-	{"a snapshot keeps the objects whole, and its findings as it found them", func(rel string, _ []byte) bool {
+	{"a snapshot keeps the objects whole, its text for people, like findings, hides them", func(rel string, _ []byte) bool {
 		return strings.HasPrefix(rel, "snapshots/")
-	}, nil},
+	}, withoutManifests},
 	{"a kustomization's patch ops name the keys they remove or rename", func(rel string, _ []byte) bool {
 		return filepath.Base(rel) == "kustomization.yaml"
 	}, withoutPatchOps},
@@ -207,6 +219,42 @@ func withoutPatchOps(t *testing.T, b []byte) []byte {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// withoutManifests takes a snapshot file and gives back its JSON without the objects' manifests and the inventory, which keep their keys as data translate reads back, a protobuf snapshot gives back nothing
+func withoutManifests(t *testing.T, b []byte) []byte {
+	t.Helper()
+	var s map[string]any
+	// checking if its the protobuf snapshot, if so its not read here, the JSON one holds the same
+	if json.Unmarshal(b, &s) != nil {
+		return nil
+	}
+	delete(s, "inventory")
+	rs, _ := s["resources"].([]any)
+	for _, r := range rs {
+		if m, ok := r.(map[string]any); ok {
+			delete(m, "manifestJson")
+			delete(m, "manifest_json")
+			delete(m, "manifest")
+		}
+	}
+	out, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// partShown takes where a text came from and the text, and fails the test if either half of a key part is in it, as a key cut short shows
+func partShown(t *testing.T, where, text string) {
+	t.Helper()
+	for _, tok := range []string{plantedPart, livePart} {
+		for _, half := range []string{tok[:len(tok)/2], tok[len(tok)/2:]} {
+			if i := strings.Index(text, half); i >= 0 {
+				t.Errorf("%s shows part of a key: ...%s...", where, text[max(0, i-60):min(len(text), i+len(half)+10)])
+			}
+		}
+	}
 }
 
 // keyShown takes where a text came from and the text, and fails the test with each place the key part is in it
@@ -338,6 +386,14 @@ func TestNoSecretKeyShown(t *testing.T) {
 		}
 		printed("translate --to "+to+" with decisions", stdout, stderr, err)
 	}
+	// export --to translates as it exports, its stdout carries both
+	outTo := t.TempDir()
+	stdout, stderr, err = runCmd(t, "export", "--from-dir", in, "--cluster-name", "prod", "-o", outTo, "--to", "gke")
+	printed("export --to gke", stdout, stderr, err)
+	partShown(t, "export --to gke stdout", stdout)
+	if !strings.Contains(stdout, "translate-decisions.yaml") {
+		t.Errorf("export --to gke didnt translate:\n%s", stdout)
+	}
 	stdout, stderr, err = runCmd(t, "translate", cluster, "--to", "eks", "--unmatched", "leave-out")
 	printed("translate --to eks", stdout, stderr, err)
 	prof := filepath.Join(out, "aks-profile.yaml")
@@ -352,6 +408,10 @@ func TestNoSecretKeyShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(inB, "all.yaml"), bytes.ReplaceAll(mustRead(os.ReadFile(filepath.Join(inB, "all.yaml"))), []byte(plantedPart+`-param: g`), []byte(plantedPart+`-param: h`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// ConfigMap wm gets a whole annotations map only B has, so only B's keys can hide it, and a long first key diff cuts short
+	if err := os.WriteFile(filepath.Join(inB, "all.yaml"), bytes.ReplaceAll(mustRead(os.ReadFile(filepath.Join(inB, "all.yaml"))), []byte("  name: wm\n  namespace: shop\n"), []byte("  name: wm\n  namespace: shop\n"+wholeMapB)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	setClock(t, time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC))
@@ -373,6 +433,11 @@ func TestNoSecretKeyShown(t *testing.T) {
 	} {
 		stdout, stderr, err = runCmd(t, args...)
 		printed(strings.Join(args[3:], " ")+" diff", stdout, stderr, err)
+		// a value cut short shows only the start of a key, so each half of the parts is looked for too
+		partShown(t, strings.Join(args[3:], " ")+" diff stdout", stdout)
+		if !strings.Contains(stdout, "wm") {
+			t.Errorf("%s diff doesnt name ConfigMap wm, so B's whole map wasnt in it to hide", strings.Join(args[3:], " "))
+		}
 		if strings.Contains(stdout, "redacted-key") {
 			diffs++
 		}
@@ -505,10 +570,7 @@ func TestVerifyHidesKeys(t *testing.T) {
 	if !strings.Contains(raw.String(), `data["redacted-key`) {
 		t.Fatalf("no key of the ConfigMap is in verify's output, so the test shows nothing:\n%s", raw.String())
 	}
-	// without the hider the cluster's rejection shows the live key, so the output is where the hider does its work
-	if !strings.Contains(raw.String(), livePart) {
-		t.Fatalf("the live key isnt in verify's output unhidden, so the test shows nothing:\n%s", raw.String())
-	}
+	// the cluster's rejection names the live key, verify words it by its kind and keeps none of its text, so the output holds the key only if a later change brings the text back
 	printVerify(hide.Writer(&text), doc, root, "prod")
 	keyShown(t, "verify's output", text.Bytes())
 	if err := writeSARIF(hide.Writer(&sarif), verifySARIF(doc, root, root)); err != nil {
@@ -546,6 +608,62 @@ func TestVerifyHidesKeys(t *testing.T) {
 	keyShown(t, "stderr", errOut.Bytes())
 	if !standInPattern.Match(errOut.Bytes()) {
 		t.Errorf("stderr: %q", errOut.String())
+	}
+}
+
+// check that a decision about a ServiceAccount whose name holds a key's secret-looking part keeps its feature as the export names it, so the choice made in it holds on the next translate
+func TestDecisionOnKeyShapedName(t *testing.T) {
+	// hexPart is a made-up hex part with digits, the shape taken as a secret, in two parts so secret scanners dont flag this file
+	const hexPart = "9f86d081884c" + "7d659a2feaa0"
+	in, out := t.TempDir(), t.TempDir()
+	fixture := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: shop\n---\n" +
+		"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: web-" + hexPart + "\n  namespace: shop\n  annotations:\n    eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/web\n---\n" +
+		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n  namespace: shop\n  annotations:\n    acme.com/" + hexPart + ": \"a\"\ndata:\n  plain: \"x\"\n"
+	if err := os.WriteFile(filepath.Join(in, "all.yaml"), []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "prod", "-o", out); err != nil {
+		t.Fatalf("export: %v\n%s", err, stderr)
+	}
+	cluster := filepath.Join(out, "clusters", "prod")
+	// the key is taken as a secret, or the test shows nothing
+	if _, ok := kustomize.ExportHider(cluster).StandIn("acme.com/" + hexPart); !ok {
+		t.Fatalf("acme.com/%s wasnt taken as a secret-looking key", hexPart)
+	}
+	_, _, _ = runCmd(t, "translate", cluster, "--to", "gke")
+	paths := mustGlobFiles(t, filepath.Join(cluster, "translations", "*", "translate-decisions.yaml"))
+	if len(paths) != 1 {
+		t.Fatalf("decisions files: %v", paths)
+	}
+	var ds []map[string]any
+	if err := yaml.Unmarshal(mustRead(os.ReadFile(paths[0])), &ds); err != nil { // #nosec G304 -- a file the test's own translate wrote
+		t.Fatal(err)
+	}
+	feature := ""
+	// choosing leave-out for the ServiceAccount's identity, as a person would
+	for _, d := range ds {
+		if f, _ := d["feature"].(string); strings.HasPrefix(f, "identity/") {
+			feature = f
+			d["choose"] = "leave-out"
+		}
+	}
+	if want := "identity/shop/web-" + hexPart; feature != want {
+		t.Fatalf("the identity's feature is %q, want %q as the export names it", feature, want)
+	}
+	b, err := yaml.Marshal(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths[0], b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCmd(t, "translate", cluster, "--to", "gke")
+	if strings.Contains(stdout+stderr, "Dropped") {
+		t.Errorf("translate dropped the decision:\n%s%s", stdout, stderr)
+	}
+	// the choice is still leave-out in the file the second run wrote
+	if got := string(mustRead(os.ReadFile(paths[0]))); !strings.Contains(got, "choose: leave-out") { // #nosec G304 -- a file the test's own translate wrote
+		t.Errorf("the decision isnt leave-out after the second translate (err %v):\n%s", err, got)
 	}
 }
 

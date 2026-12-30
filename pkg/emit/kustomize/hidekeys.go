@@ -4,6 +4,7 @@
 package kustomize
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/yaml"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -26,6 +28,39 @@ func SnapshotHider(s *snapshotv1alpha1.Snapshot, salt string) *redact.KeyHider {
 		h.AddManifest(r.GetManifestJson())
 	}
 	return h
+}
+
+// HideSnapshotText takes a KeyHider and a snapshot, and hides every key that looks like a secret in its text for people, in place, nil hides none
+// thats the findings' messages, the platform classification's evidence and conflicts, and the profile's evidence, nothing reads a key back from them
+// the manifests keep their keys, export, translate, verify and diff read them back as the cluster's
+func HideSnapshotText(h *redact.KeyHider, s *snapshotv1alpha1.Snapshot) {
+	if h == nil || s == nil {
+		return
+	}
+	hideFindings := func(fs []*snapshotv1alpha1.Finding) {
+		for _, f := range fs {
+			f.Message = h.Hide(f.Message)
+		}
+	}
+	hideFindings(s.Findings)
+	// going through the resources, each ones findings
+	for _, r := range s.GetResources() {
+		hideFindings(r.Findings)
+	}
+	// checking if the cluster was classified, if so its evidence and conflicts are hidden
+	if c := s.GetCluster().GetClassification(); c != nil {
+		for _, e := range c.Evidence {
+			e.Detail = h.Hide(e.Detail)
+		}
+		for i := range c.Conflicts {
+			c.Conflicts[i] = h.Hide(c.Conflicts[i])
+		}
+	}
+	// going through the profile's evidence
+	for _, e := range s.GetInventory().GetProfile().GetEvidence() {
+		e.Value = h.Hide(e.Value)
+		e.Source = h.Hide(e.Source)
+	}
 }
 
 // SnapshotSalt takes a snapshot and gives back the salt its keys' stand-ins are made with, from its cluster's identity
@@ -70,9 +105,9 @@ func ExportHider(root string) *redact.KeyHider {
 		if d.IsDir() {
 			return nil
 		}
-		// a manifest, held back ones included, like redacted/....yaml.redacted
+		// a manifest, held back ones included, like redacted/....yaml.redacted, or a JSON file
 		name := d.Name()
-		if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".redacted") {
+		if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".redacted") && !strings.HasSuffix(name, ".json") {
 			return nil
 		}
 		b, err := os.ReadFile(path) //#nosec G304 -- a file in the export the user named
@@ -86,18 +121,20 @@ func ExportHider(root string) *redact.KeyHider {
 	return h
 }
 
-// addManifests takes a file of YAML documents and adds the keys of each one thats an object
+// addManifests takes a file of YAML or JSON documents and adds the keys of each one thats an object
+// a document that cant be read is passed over, the ones after it are still read
 func addManifests(h *redact.KeyHider, b []byte) {
-	dec := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(b), 4096)
+	r := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(b)))
 	for {
-		var obj map[string]any
-		err := dec.Decode(&obj)
-		if obj != nil {
-			h.AddObject(obj)
-		}
-		// checking if its the end, or a document that cant be read, if so the rest isnt read
+		doc, err := r.Read()
+		// checking if its the end, or the file cant be split into documents, if so the rest isnt read
 		if err != nil {
 			return
+		}
+		var obj map[string]any
+		// checking if the document is an object, if so its keys are added
+		if sigsyaml.Unmarshal(doc, &obj) == nil && obj != nil {
+			h.AddObject(obj)
 		}
 	}
 }

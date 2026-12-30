@@ -44,6 +44,20 @@ func hideText(cmd *cobra.Command, b []byte) []byte {
 	return b
 }
 
+// hideCut takes a text about to be cut short and gives it back with the keys of every KeyHider handed over, by any command, hidden
+// it runs before the cut, as a key cut in half no longer matches at the writer, so every truncate goes through it
+// one process runs one command, so hiding with every command's hiders hides nothing it shouldnt
+func hideCut(s string) string {
+	outputHiders.Lock()
+	defer outputHiders.Unlock()
+	for _, hs := range outputHiders.m {
+		for _, h := range hs {
+			s = h.Hide(s)
+		}
+	}
+	return s
+}
+
 // hideError takes the command tree that ran and its error, and gives back the error with the keys of every KeyHider its command handed over hidden, then forgets them
 // the error still unwraps to the one the command gave, so its status, like diff's --exit-code, is kept
 func hideError(root *cobra.Command, err error) error {
