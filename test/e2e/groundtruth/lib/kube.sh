@@ -26,9 +26,12 @@ gt_read() {
 # its stdout is the caller's, and a call cut by e2e_deadline still says it was stopped
 gt_cli() {
   local what=${1##*/} tmp rc=0 log=${gt_cli_log:-$gt_work/raw/cli.log} limit
+  local -a ps
   [[ $what == e2e_deadline ]] && what=${2##*/}
   tmp=$(gt_raw "$what") || { say "FAILED: $what, the raw folder for its output couldnt be made"; return 1; }
-  "$@" 2>"$tmp" || rc=$?
+  # the command's stderr reaches the file through the redactor, see e2e_redact_stream in e2e-lib.sh, its stdout stays the caller's
+  { { set +e; "$@"; } 2>&1 >&3 3>&- | e2e_redact_stream >"$tmp"; ps=("${PIPESTATUS[@]}"); } 3>&1 || true
+  rc=${ps[0]:-1}
   (umask 077 && { echo "--- $what exited $rc"; cat "$tmp"; } >>"$log")
   if ((rc == 124 || rc == 137)); then
     # e2e_deadline's own message names the limit it gave the call

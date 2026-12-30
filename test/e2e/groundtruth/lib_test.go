@@ -157,7 +157,7 @@ func TestCleanupFailsOnAFailedRead(t *testing.T) {
 // fakeSecret stands for a value kubectl can echo from an object, no output of the suite may carry it
 const fakeSecret = "FAKEVALUE-sd-gt-7f3a"
 
-// check what kubectl says on a failed cleanup read, record or delete stays in a raw file only the user can read, which the output names, never prints
+// check what kubectl says on a failed cleanup read, record or delete stays in a raw file only the user can read, redacted, which the output names, never prints
 func TestCleanupKeepsKubectlTextInRawFiles(t *testing.T) {
 	for name, env := range map[string][]string{
 		"a failed list":   {"KUBECTL_FAIL=1"},
@@ -170,7 +170,8 @@ func TestCleanupKeepsKubectlTextInRawFiles(t *testing.T) {
 		"a failed second list":     {"LIST2_FAIL=1", "NS_ONLY_RUN=1"},
 	} {
 		out, _, _ := runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC
-for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSecret+` "$f" && echo "KEPT $(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")"; done`, append(env, "KUBECTL_SAY=password="+fakeSecret)...)
+for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSaidRedacted+` "$f" && echo "KEPT $(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")"; done
+grep -rq `+fakeSecret+` "$gt_work"/raw && echo LEAKED`, append(env, "KUBECTL_SAY=password="+fakeSecret)...)
 		printed, _, _ := strings.Cut(out, "KEPT")
 		if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "output is in ") {
 			t.Errorf("%s didnt fail naming the raw file:\n%s", name, out)
@@ -179,7 +180,10 @@ for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSecret+` "$f" && echo
 			t.Errorf("%s printed what kubectl said:\n%s", name, out)
 		}
 		if !strings.Contains(out, "KEPT 600") {
-			t.Errorf("%s kept kubectl's output in no file only the user can read:\n%s", name, out)
+			t.Errorf("%s kept kubectl's output, redacted, in no file only the user can read:\n%s", name, out)
+		}
+		if strings.Contains(out, "LEAKED") {
+			t.Errorf("%s kept the secret kubectl said in a raw file:\n%s", name, out)
 		}
 	}
 }

@@ -7,7 +7,8 @@
 # it runs on the bash 3.2 macOS ships, so no associative arrays or mapfile
 #
 # a script sets e2e_ctx to its kubeconfig context and e2e_keep to its folder (e2e_keep_dir makes one) before the gates and diagnostics
-# what kubectl, helm and the clouds' CLIs say on stderr goes to the run's raw folder, never the terminal or a log of the run, see e2e_cli and retry
+# what kubectl, helm and the clouds' CLIs say on stderr goes to the run's raw folder, redacted, never the terminal or a log of the run, see e2e_cli and retry
+# test/e2e/redact, built from SetDrift's own pkg/redact, redacts it as it's written, and what a step wrote from stdout at the run's end, see e2e_redact_stream
 
 # say takes a message and prints it to stderr with the UTC time, unless the script already has its own
 # a cloud id in it loses its account on the way, see e2e_redact_ids below
@@ -23,21 +24,41 @@ e2e_fd_id() { { stat -L -c '%d:%i' /dev/fd/9 || stat -L -f '%d:%i' /dev/fd/9; } 
 # it is a name, not a kept descriptor, so a process started in the background never holds the run's stderr open
 [[ -n ${e2e_stderr_id:-} ]] || e2e_stderr_id=$(e2e_fd_id) || true
 
+# e2e_null_id is /dev/null's, a call whose caller dropped stderr needs no redactor
+e2e_null_id=$({ stat -L -c '%d:%i' /dev/null || stat -L -f '%d:%i' /dev/null; } 2>/dev/null) || true
+
 # e2e_cli takes a CLI and its arguments and runs it, with its stderr appended to the raw folder's stderr.log when the caller left stderr
 # as the script started with it, since what kubectl and the clouds' CLIs say can hold a cluster's or a cloud's values
-# a caller that points stderr elsewhere, a raw file, /dev/null or a pipe it reads, gets the CLI's words where it asked
-# the log names each such call and where it ran, and its exit code when it failed, the caller's own message says what a failure means
+# a caller that points stderr elsewhere, a raw file or a pipe it reads, gets the CLI's words where it asked
+# wherever they go, they go through e2e_redact_stream first, so no file, variable or log holds a credential or a cloud account a CLI said
+# the log names each such call and where it ran, and its exit code when it failed, failed.log beside it names the failed call alone,
+# which e2e_raw_tidy shows when the run fails, the caller's own message says what a failure means
+# e2e_cli_name names the call in place of the CLI, for e2e_deadline, whose CLI is timeout
 e2e_cli() {
-  local cli=$1 log rc=0
+  local cli=$1 label log where rc=0 id
+  local -a ps
   shift
-  if [[ $(e2e_fd_id) == "${e2e_stderr_id:-}" ]]; then
-    log=$(e2e_raw_log)
-    echo "--- ${cli##*/} at $(e2e_caller)" >>"$log"
-    command "$cli" "$@" 2>>"$log" || rc=$?
-    ((rc == 0)) || echo "--- ${cli##*/} exited $rc" >>"$log"
+  label=${e2e_cli_name:-${cli##*/}}
+  id=$(e2e_fd_id)
+  if [[ -n $id && $id == "${e2e_null_id:-}" ]]; then
+    command "$cli" "$@"
+    return
+  fi
+  # the CLI's stdout stays the caller's, through fd 3, its stderr is piped through the redactor, and its own exit code is kept
+  # set +e in the pipe's own subshell keeps the status the CLI exited with, which bash 3.2 under set -e turns into 1, as a call in a || list is
+  if [[ $id == "${e2e_stderr_id:-}" ]]; then
+    log=$(e2e_raw_log) where=$(e2e_caller)
+    echo "--- $label at $where" >>"$log"
+    { { set +e; command "$cli" "$@"; } 2>&1 >&3 3>&- | e2e_redact_stream >>"$log"; ps=("${PIPESTATUS[@]}"); } 3>&1 || true
+    rc=${ps[0]:-1}
+    if ((rc != 0)); then
+      echo "--- $label exited $rc" >>"$log"
+      [[ $log == /dev/null ]] || (umask 077 && echo "$label at $where, exit $rc" >>"${log%/*}/failed.log")
+    fi
     return "$rc"
   fi
-  command "$cli" "$@"
+  { { set +e; command "$cli" "$@"; } 2>&1 >&3 3>&- | e2e_redact_stream >&2; ps=("${PIPESTATUS[@]}"); } 3>&1 || true
+  return "${ps[0]:-1}"
 }
 
 # the CLIs whose words can name a cluster's or a cloud's values run through e2e_cli, unless the script, or a test's stand-in, defined its own first
@@ -153,6 +174,68 @@ e2e_redact_ids() {
   perl -pe 'BEGIN { $| = 1 } s#/subscriptions/[^/\s\x27"]+#/subscriptions/<subscription>#gi; s#\b(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)\d{12}:#$1<account>:#g'
 }
 
+# e2e_redactor_build prints the path of the redactor, test/e2e/redact built from SetDrift's own pkg/redact, building it when its sources changed
+# it is kept in TMPDIR under a key of the Go version and every source it can be built from, so a run builds it once, a step none,
+# in a folder of the user's own, apart from the e2e cache, whose folders a run makes only once its checks passed
+e2e_redactor_build() {
+  local root dir key bin tmp
+  root=$(cd "$e2e_lib_dir/../.." && pwd) || return 1
+  command -v go >/dev/null || return 1
+  dir=${TMPDIR:-/tmp}
+  dir=${dir%/}/setdrift-e2e-redactor-$(id -u)
+  key=$({ go env GOVERSION && cd "$root" && find pkg internal test/e2e/redact -name '*.go' ! -name '*_test.go' -type f | LC_ALL=C sort | xargs cat go.mod go.sum; } 2>/dev/null | cksum | tr -c '0-9\n' -)
+  [[ -n $key ]] || return 1
+  bin=$dir/redact-$key
+  [[ -O $dir && ! -L $dir && -x $bin && -O $bin ]] && { echo "$bin"; return 0; }
+  (umask 077 && mkdir -p "$dir") || return 1
+  # a folder someone else made, or a link, in a shared TMPDIR is never built into or run from
+  [[ -O $dir && ! -L $dir ]] || return 1
+  tmp=$(mktemp "$dir/.redact.XXXXXX") || return 1
+  if (cd "$root" && go build -o "$tmp" ./test/e2e/redact) >/dev/null 2>&1 && mv -f "$tmp" "$bin"; then
+    # a build of older sources goes once its a day old, a run that started on it has it open by then
+    find "$dir" -name 'redact-*' ! -name "redact-$key" -mtime +1 -exec rm -f {} + 2>/dev/null || true
+    echo "$bin"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# E2E_REDACTOR is the redactor's path, built when the first script of a run sources this file and passed to every step it starts
+# when it cant be built, a CLI's words are dropped, never kept as they are, and the run says so
+if [[ -z ${E2E_REDACTOR:-} || ! -x ${E2E_REDACTOR:-} ]]; then
+  E2E_REDACTOR=$(e2e_redactor_build) || {
+    E2E_REDACTOR=
+    say "WARNING: the redactor couldnt be built, what kubectl and the clouds' CLIs say is dropped, not kept, go build ./test/e2e/redact says why"
+  }
+  export E2E_REDACTOR
+fi
+
+# e2e_redact_stream copies stdin to stdout through the redactor, with each credential and each cloud account in it taken out, see test/e2e/redact
+# it holds what it reads in memory alone and writes it once its input ends, or on a signal, never an unredacted copy on disk
+# without a redactor it drops stdin and says so in one line, when there was something to drop
+e2e_redact_stream() {
+  local dropped
+  if [[ -n ${E2E_REDACTOR:-} && -x $E2E_REDACTOR ]]; then
+    "$E2E_REDACTOR"
+    return
+  fi
+  dropped=$(cat)
+  [[ -z $dropped ]] || echo "--- what was said here was dropped, the redactor couldnt be built"
+}
+
+# e2e_redact_dir takes a folder and redacts in place every text file under it, for what a run wrote there from a CLI's stdout,
+# like a diagnostic dump or a kubectl logs, at the end of the run, the folder's owner alone calls it, once nothing writes there
+# a file that cant be redacted, with no redactor, is removed, so no copy is ever left as it was
+e2e_redact_dir() {
+  [[ -d $1 && ! -L $1 && -O $1 ]] || return 0
+  if [[ -n ${E2E_REDACTOR:-} && -x $E2E_REDACTOR ]]; then
+    find "$1" -type f -user "$(id -u)" ! -path '*/teardown/export/*' -exec "$E2E_REDACTOR" -w {} + 2>/dev/null && return 0
+  fi
+  say "WARNING: the files in $1 couldnt be redacted, so theyre removed"
+  find "$1" -type f -user "$(id -u)" ! -path '*/teardown/export/*' -exec rm -f {} + 2>/dev/null || true
+}
+
 # e2e_cmd_name takes a command line and prints its first word, or for an assignment like SNAP=$(...) only its name and =..., never the value
 e2e_cmd_name() {
   local w=${1%% *}
@@ -174,8 +257,10 @@ e2e_caller() {
 e2e_raw_tidy() {
   local rc=${1:-1} d=${TMPDIR:-/tmp}/setdrift-e2e-$$ root=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e} days=${E2E_RAW_DAYS:-7}
   [[ $days =~ ^[0-9]+$ ]] || days=7
+  e2e_run_redact "$rc" "$d"
   e2e_raw_keep_or_remove "$rc" "$d"
   if [[ -n ${e2e_keep:-} && ${e2e_keep_owner:-} == "$$" ]]; then
+    e2e_run_redact "$rc" "$e2e_keep"
     e2e_raw_keep_or_remove "$rc" "$e2e_keep/raw"
   fi
   # the raw/ folders of earlier runs, this user's alone, a folder a run still writes to is never that old
@@ -185,15 +270,33 @@ e2e_raw_tidy() {
   return 0
 }
 
+# e2e_run_redact takes the run's status and a run folder this process made, and redacts what is kept in it, see e2e_redact_dir
+# its diag/ and teardown/ always, its raw/ when the run failed, as a run that passed removes it
+e2e_run_redact() {
+  [[ -d $2 && ! -L $2 && -O $2 ]] || return 0
+  e2e_redact_dir "$2/diag"
+  e2e_redact_dir "$2/teardown"
+  [[ $1 == 0 ]] || e2e_redact_dir "$2/raw"
+}
+
 # e2e_raw_keep_or_remove takes the run's status and a folder this process made, and removes it when the status is 0, otherwise keeps it
-# readable by the user alone and says where it is
+# readable by the user alone and says where it is, and which CLI calls failed last, by name and where they ran, from its failed.log
 e2e_raw_keep_or_remove() {
+  local raw=$2 last
   [[ -d $2 && ! -L $2 && -O $2 ]] || return 0
   if [[ $1 == 0 ]]; then
     rm -rf "$2"
-  else
-    chmod -R go-rwx "$2" 2>/dev/null || true
-    say "the run failed, what kubectl and the clouds' CLIs said is kept in $2, readable by you alone"
+    return 0
+  fi
+  chmod -R go-rwx "$2" 2>/dev/null || true
+  say "the run failed, what kubectl and the clouds' CLIs said is kept in $2, readable by you alone"
+  # failed.log holds a CLI's name, the script and line and its exit code, never its arguments or words, see e2e_cli
+  [[ -s $raw/failed.log ]] || raw=$2/raw
+  [[ -s $raw/failed.log ]] || return 0
+  last=$(tail -n 1 "$raw/failed.log")
+  say "the last CLI call that failed: $last, what it said is in $raw/stderr.log under --- ${last%%, exit *}"
+  if (($(wc -l <"$raw/failed.log") > 1)); then
+    say "the calls that failed before it, the latest last: $(tail -n 4 "$raw/failed.log" | sed '$d' | paste -sd ';' - | sed 's/;/; /g')"
   fi
 }
 
@@ -210,6 +313,7 @@ e2e_raw_keep_or_remove() {
 # only short calls go through it, never an outer wait like helm --wait or kubectl wait, which would retry for their whole timeout
 retry() {
   local cls=$1 limit=$2 pattern end attempt=0 pause=${E2E_RETRY_FIRST_PAUSE:-5} rc err try input="" what where log
+  local -a ps
   shift 2
   [[ ${1:-} == -- ]] && shift
   case $cls in
@@ -235,11 +339,13 @@ retry() {
   while :; do
     attempt=$((attempt + 1))
     rc=0
+    # the command's stderr reaches its file through the redactor, its stdout stays the caller's, through fd 3
     if [[ -n $input ]]; then
-      "$@" <"$input" 2>"$try" || rc=$?
+      { { set +e; "$@"; } <"$input" 2>&1 >&3 3>&- | e2e_redact_stream >"$try"; ps=("${PIPESTATUS[@]}"); } 3>&1 || true
     else
-      "$@" 2>"$try" || rc=$?
+      { { set +e; "$@"; } 2>&1 >&3 3>&- | e2e_redact_stream >"$try"; ps=("${PIPESTATUS[@]}"); } 3>&1 || true
     fi
+    rc=${ps[0]:-1}
     { echo "--- $what at $where, try $attempt, exit $rc"; cat "$try"; } >>"$err"
     # checking if the command worked, if so its warnings go to stderr.log and retry is done
     if ((rc == 0)); then
@@ -267,13 +373,15 @@ retry() {
   done
 }
 
-# e2e_quiet takes a name and a command and runs it with its stdout and stderr in a raw file, like a setdrift export or verify whose words
+# e2e_quiet takes a name and a command and runs it with its stdout and stderr in a raw file, through e2e_redact_stream, like a setdrift export or verify whose words
 # name the cluster's objects, and prints the command's name, its exit code and the file, the caller's message says what it means
 e2e_quiet() {
   local n=$1 f rc=0
   shift
+  local -a ps
   f=$(e2e_raw "$n") || { say "FAILED: ${1##*/}, the raw folder for its output couldnt be made"; return 1; }
-  "$@" >"$f" 2>&1 || rc=$?
+  { { set +e; "$@"; } 2>&1 | e2e_redact_stream >"$f"; ps=("${PIPESTATUS[@]}"); } || true
+  rc=${ps[0]:-1}
   if ((rc == 0)); then say "${1##*/} $n passed, its output is in $f"; else say "${1##*/} $n exited $rc, its output is in $f"; fi
   return "$rc"
 }
@@ -501,7 +609,7 @@ e2e_deadline() {
   # a CLI e2e_cli wraps, see above, is the program on PATH, its stderr handled as e2e_cli does
   if [[ $(type -t "$1") == function && $(declare -f "$1") != *"e2e_cli $1 \"\$@\""* ]]; then "$@"; return; fi
   t=$(command -v timeout || command -v gtimeout) || { say "neither timeout nor gtimeout is installed, so $1 can't be given a deadline"; return 1; }
-  if [[ $(type -t "$1") == function ]]; then e2e_cli "$t" -k 10 "$limit" "$@" || rc=$?; else "$t" -k 10 "$limit" "$@" || rc=$?; fi
+  if [[ $(type -t "$1") == function ]]; then e2e_cli_name=${1##*/} e2e_cli "$t" -k 10 "$limit" "$@" || rc=$?; else "$t" -k 10 "$limit" "$@" || rc=$?; fi
   # 124 is timeout's status when it stopped the command, 137 when it had to kill it
   if ((rc == 124 || rc == 137)); then say "FAILED: ${1##*/} took over ${limit}s and was stopped"; fi
   return "$rc"

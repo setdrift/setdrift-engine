@@ -269,6 +269,8 @@ cleanup() {
   for c in ${gt_locks[@]+"${gt_locks[@]}"}; do
     [[ $(cat "$c/pid" 2>/dev/null || true) == "$$" ]] && rm -rf "$c"
   done
+  # the run folder isnt this process's to tidy, its raw/ stays for the facts that name it, so what a step wrote there is redacted here
+  e2e_redact_dir "$gt_work/raw"
   e2e_raw_tidy "$rc"
   exit "$rc"
 }
