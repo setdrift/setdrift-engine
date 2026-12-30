@@ -323,6 +323,9 @@ func keepAnswer(t *testing.T, m *capability.Map, objs []*unstructured.Unstructur
 			}
 			var pick string
 			switch has := func(o string) bool { return slices.Contains(ds[i].Options, o) }; {
+			// the load balancer class EKS's kinds of cluster differ on takes the oracle's default kind, Auto Mode
+			case ds[i].Feature == LoadBalancerClassFeature && has(keepDefaultVariant):
+				pick = keepDefaultVariant
 			case has(KeepSource):
 				pick = KeepSource
 			case has(truth):

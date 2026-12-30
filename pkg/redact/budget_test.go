@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -68,6 +69,7 @@ func TestManyLongKeysBounded(t *testing.T) {
 
 // check that Scan and Object of a 1 MB object of keys under the cap judge at most the budget, so the work is bounded by bytes in all, and keys past it are hidden whole
 func TestManyKeysBudget(t *testing.T) {
+	heavy(t)
 	obj := manyKeys(2048, maxLabelJudged, "password=Hunter2Hunter2x")
 	if work := judged(func() { Scan(obj) }); work > maxLabelWork {
 		t.Errorf("Scan judged %d bytes, the budget is %d", work, maxLabelWork)
@@ -89,15 +91,17 @@ func TestManyKeysBudget(t *testing.T) {
 	}
 }
 
-// check that a 1 MB object of 4 KB keys is scanned and redacted quickly, the cap on wall time is loose, the work is bounded above
+// check that a 1 MB object of 4 KB keys is scanned and redacted quickly, the cap on CPU time is loose, the work is bounded above
+// the cap is CPU time, so a busy machine doesnt stretch it
 func TestMegabyteOfLongKeys(t *testing.T) {
 	const maxTook = 10 * time.Second
 	obj := manyKeys(256, 4096, "password=Hunter2Hunter2x")
-	start := time.Now()
-	Scan(obj)
-	Object(resource.New(&unstructured.Unstructured{Object: deepCopy(obj).(map[string]any)}))
-	if took := time.Since(start); took > maxTook {
-		t.Errorf("a 1 MB object of 4 KB keys took %.2fs, the cap is %s", took.Seconds(), maxTook)
+	took := cputime.Thread(func() {
+		Scan(obj)
+		Object(resource.New(&unstructured.Unstructured{Object: deepCopy(obj).(map[string]any)}))
+	})
+	if took > maxTook {
+		t.Errorf("a 1 MB object of 4 KB keys took %.2fs of CPU, the cap is %s", took.Seconds(), maxTook)
 	}
 }
 

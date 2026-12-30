@@ -494,6 +494,7 @@ func applyOp(t *testing.T, o map[string]any, op Op) {
 
 // check that over many Services built at random, from every cloud and from one not known to every cloud, a translation writes a public load balancer only when the source is positively public
 func TestExposureNeverGuessedPublic(t *testing.T) {
+	heavy(t)
 	m := load(t)
 	r := rand.New(rand.NewPCG(2026, 1229))
 	settings := map[platform.Distribution][]string{}
@@ -708,7 +709,7 @@ func answered(t *testing.T, m *capability.Map, s lbService, from, to platform.Di
 }
 
 // check that a Service carrying GKE's external class, chosen internal for GKE from EKS or an unknown source, gets GKE's internal class, since ingress-gce reads the class before networking.gke.io/load-balancer-type
-// and the mirror, an internal class chosen external under target-defaults, gets GKE's external class
+// and the mirror, an internal class under target-defaults, whose GKE default is external, stays internal with nothing asked, a mode being a request, never proof
 func TestGKEClassFollowsExposure(t *testing.T) {
 	m := load(t)
 	cases := []struct {
@@ -724,8 +725,8 @@ func TestGKEClassFollowsExposure(t *testing.T) {
 		{"EKS, external class chosen internal", platform.EKS, "", "networking.gke.io/l4-regional-external", map[string]string{awsScheme: "internal"}, Internal, builtInternal, "networking.gke.io/l4-regional-internal"},
 		{"unknown source, external class chosen internal", platform.Unknown, "", "networking.gke.io/l4-regional-external", nil, Internal, builtInternal, "networking.gke.io/l4-regional-internal"},
 		{"EKS, external legacy class chosen internal", platform.EKS, "", "networking.gke.io/l4-regional-external-legacy", nil, Internal, builtInternal, "networking.gke.io/l4-regional-internal-legacy"},
-		{"EKS, internal class chosen external under target-defaults", platform.EKS, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, External, builtPublic, "networking.gke.io/l4-regional-external"},
-		{"unknown source, internal class chosen external under target-defaults", platform.Unknown, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, External, builtPublic, "networking.gke.io/l4-regional-external"},
+		{"EKS, internal class kept internal under target-defaults", platform.EKS, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, "", builtInternal, "networking.gke.io/l4-regional-internal"},
+		{"unknown source, internal class kept internal under target-defaults", platform.Unknown, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, "", builtInternal, "networking.gke.io/l4-regional-internal"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

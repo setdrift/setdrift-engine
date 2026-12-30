@@ -53,13 +53,15 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	if info != nil {
 		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
 		known.NetworkPolicyVersions, known.NetworkPolicySettings = info.NetworkPolicyVersions, info.NetworkPolicySettings
+		known.KubernetesVersion = info.KubernetesVersion
 	}
+	known.Zones, known.ZonesRead = shape.AvailabilityZones, shape.Nodes > 0
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
 	known.LBCScheme = shape.LBCScheme
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
-	known.PodIdentity = shape.PodIdentity
+	known.PodIdentity, known.StorageClasses = shape.PodIdentity, shape.StorageClasses
 	// invoking allBuilt for whether the export builds every Ingress the snapshot holds, its defined below
 	// the export leaves some out, with --unmanaged-only, reference-only in redacted/, or the platform's and hooks', and a member it doesn't build is one the translation can't read
 	known.IngressesKnown = shape.IngressesKnown && allBuilt(shape.Ingresses, objs)
@@ -191,8 +193,22 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 		}
 		sh.PodIdentity[a.GetNamespace()+"/"+a.GetServiceAccount()] = a.GetRoleArn()
 	}
+	// going through the StorageClasses the profile records, the source's own, which say a built-in class's form better than its nodes and version do
+	for _, c := range s.GetInventory().GetProfile().GetStorageClasses() {
+		if sh.StorageClasses == nil {
+			sh.StorageClasses = map[string]capability.StorageClass{}
+		}
+		sh.StorageClasses[c.GetName()] = capability.StorageClass{Provisioner: c.GetProvisioner(), Parameters: c.GetParameters(), Default: c.GetDefault()}
+	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
+	// going through the zones for the availability zones, AKS labels a node in a pool without zones with its fault domain's number, like 0:
+	// "If the node is not running with availability zone, then it returns fault domain", GetZoneByNodeName in cloud-provider-azure's pkg/provider/azure_vmss.go, read 2026-12-29
+	for z := range n.GetZones() {
+		if strings.Trim(z, "0123456789") != "" {
+			sh.AvailabilityZones++
+		}
+	}
 	sh.MarkedRead = n.GetMarkedRead()
 	// invoking ingressesKnown for whether the capture read every Ingress, its defined below
 	sh.IngressesKnown = ingressesKnown(s)

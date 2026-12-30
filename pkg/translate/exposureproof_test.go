@@ -20,6 +20,9 @@ var proofKinds = []string{"Service", "Ingress classless", "Ingress named class",
 // proofSettings are what the source object carries, nothing, its own cloud's internal or public setting, or another cloud's
 var proofSettings = []string{"none", "own internal", "own public", "foreign internal", "foreign public"}
 
+// proofModes are the translate modes, a mode being a request, never proof
+var proofModes = []string{ModeMatch, ModeTargetDefaults, ModeSourceFloor}
+
 // proofSources are the source clouds, the empty one a source SetDrift doesn't know
 var proofSources = []platform.Distribution{platform.EKS, platform.AKS, platform.GKE, ""}
 
@@ -123,11 +126,12 @@ func proofCase(t *testing.T, from platform.Distribution, kind, setting string) (
 		}
 		gw := u(t, "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: shop, namespace: shop}\nspec: {gatewayClassName: "+cls+", listeners: [{name: http, port: 80, protocol: HTTP}]}")
 		switch {
-		// a class no platform has is a self-managed controller's, read by the Service it makes, which the generated tests walk
-		case setting == "none":
-			return nil, "", false
 		case from == "":
 			want = ""
+		// a class no platform has is a self-managed controller's, which makes a LoadBalancer Service with none of the Gateway's annotations, built public by every source's own provider with no key
+		// https://github.com/istio/istio/blob/6b1e24220efb/pilot/pkg/config/kube/gatewaycommon/deploymentcontroller.go#L541-L575
+		case setting == "none":
+			want = External
 		// another platform's class builds nothing on the source
 		case foreign:
 			want = exposureNone
@@ -142,10 +146,8 @@ func proofCase(t *testing.T, from platform.Distribution, kind, setting string) (
 	if setting != "none" {
 		ann = pick(proofOwn[owner]["Ingress"])
 	}
-	// GKE's setting is the class annotation, which the API server refuses beside spec.ingressClassName
-	if owner == platform.GKE && setting != "none" && kind == "Ingress named class" {
-		return nil, "", false
-	}
+	// GKE's setting is the class annotation, which the API server refuses beside spec.ingressClassName on create, but an update can leave the two together, and every controller reads the annotation first
+	// https://kubernetes.io/docs/concepts/services-networking/ingress/#deprecated-annotation
 	spec := "{defaultBackend: {service: {name: shop, port: {number: 80}}}}"
 	if kind == "Ingress named class" {
 		spec = "{ingressClassName: corp, defaultBackend: {service: {name: shop, port: {number: 80}}}}"
@@ -188,9 +190,10 @@ var proofDecisions = []string{ExposureOverrideFeature, "exposure/", "ingress-exp
 // it gives back the first translation, the last and its stop
 func proofAnswer(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution, src Source, public bool) (first, last *Result, err error) {
 	t.Helper()
-	order := []string{Internal, KeepSource, LeaveOut, AllowPlain, Equivalent}
+	// EKS's load balancer class takes the oracle's default kind of cluster, Auto Mode
+	order := []string{Internal, KeepSource, LeaveOut, AllowPlain, Equivalent, keepDefaultVariant}
 	if public {
-		order = []string{External, AcceptPublic, Equivalent, AllowPlain, KeepSource}
+		order = []string{External, AcceptPublic, Equivalent, AllowPlain, KeepSource, keepDefaultVariant}
 	}
 	var earlier []Decision
 	for i := range 8 {
@@ -243,73 +246,76 @@ func TestExposureProofTable(t *testing.T) {
 			for _, to := range lbClouds {
 				for _, kind := range proofKinds {
 					for _, setting := range proofSettings {
-						name := fmt.Sprintf("%s to %s, %s, %s", proofSourceName(from), to, kind, setting)
-						t.Run(name, func(t *testing.T) {
-							t.Parallel()
-							objs, want, ok := proofCase(t, from, kind, setting)
-							if !ok {
-								count("skipped")
-								return
-							}
-							src := Source{ComponentsKnown: true, Addons: []string{"httpLoadBalancing"}, AddonsRead: true, LBCScheme: "internal"}
-							// within one cloud a translation needs a target profile
-							if from == to {
-								src.Profile = setProfile(t, to, nil)
-							}
-							first, secure, err := proofAnswer(t, objs, from, to, src, false)
-							_, public, perr := proofAnswer(t, objs, from, to, src, true)
-							asked := first != nil && slices.ContainsFunc(first.Decisions, func(d Decision) bool {
-								return slices.ContainsFunc(proofDecisions, func(p string) bool { return strings.HasPrefix(d.Feature, p) })
+						for _, mode := range proofModes {
+							name := fmt.Sprintf("%s to %s, %s, %s, mode %q", proofSourceName(from), to, kind, setting, mode)
+							t.Run(name, func(t *testing.T) {
+								t.Parallel()
+								objs, want, ok := proofCase(t, from, kind, setting)
+								if !ok {
+									count("skipped")
+									return
+								}
+								src := Source{ComponentsKnown: true, Addons: []string{"httpLoadBalancing"}, AddonsRead: true, LBCScheme: "internal", Mode: mode}
+								// within one cloud a translation needs a target profile
+								if from == to {
+									src.Profile = setProfile(t, to, nil)
+								}
+								first, secure, err := proofAnswer(t, objs, from, to, src, false)
+								_, public, perr := proofAnswer(t, objs, from, to, src, true)
+								asked := first != nil && slices.ContainsFunc(first.Decisions, func(d Decision) bool {
+									return slices.ContainsFunc(proofDecisions, func(p string) bool { return strings.HasPrefix(d.Feature, p) })
+								})
+								tg := keepTargetOf(from, to, "", "")
+								builtBy := func(r *Result) string {
+									if r == nil {
+										return builtNone
+									}
+									tg := tg
+									if r.Variant != nil {
+										tg = keepTargetOf(from, to, r.Variant.Name, "")
+									}
+									b, _ := keepWritten(t, keepCase{name: name, objs: objs}, r, tg)
+									return b
+								}
+								built := builtNone
+								if err == nil {
+									built = builtBy(secure)
+								}
+								switch want {
+								case Internal, exposureNone:
+									count("provable internal")
+									if asked {
+										t.Errorf("proven %s, asked %+v", want, first.Decisions)
+									}
+									if err == nil && (built == builtPublic || built == builtUnsure && from != to) {
+										t.Errorf("proven %s, built %s", want, built)
+									}
+								case External:
+									count("provable public")
+									if asked {
+										t.Errorf("proven public, asked %+v", first.Decisions)
+									}
+									if err != nil {
+										t.Errorf("proven public, stopped: %v", err)
+									} else if built != builtPublic && built != builtUnsure && built != builtNone && !(mode == ModeTargetDefaults && built == builtInternal) {
+										// target-defaults may write the target's internal default over a public source, the README naming it
+										t.Errorf("proven public, built %s", built)
+									}
+								default:
+									count("unknown")
+									if err == nil && built == builtPublic {
+										t.Errorf("not proven, built public by default: %+v", secure.Decisions)
+									}
+									// any decision counts here, one offering a public answer is the ask, like equivalent for an internal Ingress the target serves only public
+									if perr == nil && builtBy(public) == builtPublic && len(first.Decisions) == 0 {
+										t.Errorf("not proven, public with nothing asked: %+v", first.Decisions)
+									}
+									if first != nil && len(first.Decisions) > 0 {
+										count("unknown asked")
+									}
+								}
 							})
-							tg := keepTargetOf(from, to, "", "")
-							builtBy := func(r *Result) string {
-								if r == nil {
-									return builtNone
-								}
-								tg := tg
-								if r.Variant != nil {
-									tg = keepTargetOf(from, to, r.Variant.Name, "")
-								}
-								b, _ := keepWritten(t, keepCase{name: name, objs: objs}, r, tg)
-								return b
-							}
-							built := builtNone
-							if err == nil {
-								built = builtBy(secure)
-							}
-							switch want {
-							case Internal, exposureNone:
-								count("provable internal")
-								if asked {
-									t.Errorf("proven %s, asked %+v", want, first.Decisions)
-								}
-								if err == nil && (built == builtPublic || built == builtUnsure && from != to) {
-									t.Errorf("proven %s, built %s", want, built)
-								}
-							case External:
-								count("provable public")
-								if asked {
-									t.Errorf("proven public, asked %+v", first.Decisions)
-								}
-								if err != nil {
-									t.Errorf("proven public, stopped: %v", err)
-								} else if built != builtPublic && built != builtUnsure && built != builtNone {
-									t.Errorf("proven public, built %s", built)
-								}
-							default:
-								count("unknown")
-								if err == nil && built == builtPublic {
-									t.Errorf("not proven, built public by default: %+v", secure.Decisions)
-								}
-								// any decision counts here, one offering a public answer is the ask, like equivalent for an internal Ingress the target serves only public
-								if perr == nil && builtBy(public) == builtPublic && len(first.Decisions) == 0 {
-									t.Errorf("not proven, public with nothing asked: %+v", first.Decisions)
-								}
-								if first != nil && len(first.Decisions) > 0 {
-									count("unknown asked")
-								}
-							}
-						})
+						}
 					}
 				}
 			}
@@ -385,6 +391,35 @@ func TestExposureOverrideText(t *testing.T) {
 	r = overridden(t, []*unstructured.Unstructured{ing}, platform.AKS, platform.EKS, Source{}, feature)
 	if d := r.Decisions[slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == feature })]; strings.Contains(d.What, "of that name") {
 		t.Errorf("classless: %q", d.What)
+	}
+}
+
+// check a mode is a request, never proof: an EKS Ingress of another cloud's class, unproven on EKS, is asked about under every mode, internal by default, never public by it
+// the review's repros, a classless one naming gce by annotation going to AKS and one of class azure-alb-external going to GKE
+func TestExposureModeNotProof(t *testing.T) {
+	t.Parallel()
+	const feature = ExposureOverrideFeature + "Ingress/shop/shop"
+	for _, c := range []struct {
+		ing string
+		to  platform.Distribution
+	}{
+		{"apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {kubernetes.io/ingress.class: gce}}\nspec: {rules: [{host: shop.acme.com}]}", platform.AKS},
+		{"apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop}\nspec: {ingressClassName: azure-alb-external, rules: [{host: shop.acme.com}]}", platform.GKE},
+	} {
+		for _, mode := range proofModes {
+			ing := u(t, c.ing)
+			r, err := Translate([]*unstructured.Unstructured{ing}, platform.EKS, c.to, load(t), nil, Source{Mode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == feature }); i < 0 || r.Decisions[i].Default != KeepSource {
+				t.Errorf("to %s, mode %s: %+v", c.to, mode, r.Decisions)
+			}
+			tg := keepTargetOf(platform.EKS, c.to, "", "")
+			if b, _ := keepWritten(t, keepCase{objs: []*unstructured.Unstructured{ing}}, r, tg); b == builtPublic {
+				t.Errorf("to %s, mode %s: built public by default", c.to, mode)
+			}
+		}
 	}
 }
 

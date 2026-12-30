@@ -22,7 +22,8 @@ var narrowWebhookPatterns = map[string][]valuePattern{
 
 // narrowLocators are the locators of the narrow set, a webhook URL's token found as before
 var narrowLocators = map[string]func(m []string) (start, end int, ok bool){
-	"a webhook URL token": narrowHookPath,
+	"a webhook URL token":     narrowHookPath,
+	"a token in a URL's path": urlPathToken,
 }
 
 // narrowValuePatterns gives back valuePatterns with its webhook patterns replaced by narrowWebhookPatterns, in the same places

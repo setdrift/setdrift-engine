@@ -224,7 +224,8 @@ func TestExposureOverrideQuiet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if u := r.Undecided(); len(u) > 0 {
+			// the load balancer class EKS's kinds of cluster differ on is asked apart from the exposure
+			if u := slices.DeleteFunc(r.Undecided(), func(d Decision) bool { return d.Feature == LoadBalancerClassFeature }); len(u) > 0 {
 				t.Errorf("asked: %+v", u)
 			}
 		})
@@ -401,7 +402,8 @@ func walkPublic(t *testing.T, m *capability.Map, objs []*unstructured.Unstructur
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := walkPublic(t, m, objs, from, to, src, back, chose || opt == External || opt == AcceptPublic || opt == Equivalent)
+			// no load balancer class is a person's choice of a controller that takes the Service by its annotations
+			got := walkPublic(t, m, objs, from, to, src, back, chose || opt == External || opt == AcceptPublic || opt == Equivalent || d.Feature == LoadBalancerClassFeature && opt == NoLoadBalancerClass)
 			if rank[got] > rank[out] {
 				out = got
 			}

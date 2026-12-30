@@ -511,7 +511,7 @@ func (t *translator) writtenExposure(src *unstructured.Unstructured, out map[str
 			}
 		}
 		if v, has := ann[k]; has && len(accepted) > 0 && !slices.Contains(accepted, v) {
-			return "", "", unreadable(k, v, accepted, t.tgt.Name)
+			return "", "", unreadableExposure(k, v, accepted, t.tgt.Name)
 		}
 	}
 	// invoking IngressServedBy and ReadIngressExposure, the readers every Ingress's exposure goes by, theyre defined in pkg/capability/ingress.go
@@ -552,7 +552,7 @@ func (t *translator) writtenService(src *unstructured.Unstructured, out map[stri
 	}
 	// invoking UnknownValue for an exposure key whose value the target doesn't read, its defined in pkg/capability/readers.go
 	if k, v, accepted, ok := lb.UnknownValue(ann); ok {
-		return "", "", unreadable(k, v, accepted, t.tgt.Name)
+		return "", "", unreadableExposure(k, v, accepted, t.tgt.Name)
 	}
 	// another cloud's exposure keys go, the target's controller never reads them, so one saying internal can't make it look internal
 	own := map[string]string{}
@@ -616,8 +616,8 @@ func ingressClassOf(ing map[string]any, facts *capability.IngressFacts) string {
 	return strconv.Quote(n) + " of controller " + strconv.Quote(ctl)
 }
 
-// unreadable says a value the target can't read as an exposure, quoted and with nothing hidden, and the spellings it reads
-func unreadable(key, value string, accepted []string, target string) string {
+// unreadableExposure says a value the target can't read as an exposure, quoted and with nothing hidden, and the spellings it reads
+func unreadableExposure(key, value string, accepted []string, target string) string {
 	quoted := make([]string, len(accepted))
 	for i, a := range accepted {
 		quoted[i] = strconv.Quote(a)
@@ -626,18 +626,33 @@ func unreadable(key, value string, accepted []string, target string) string {
 }
 
 // sourceProof gives back what the source proves of a Service's, Ingress's or Gateway's exposure, internal, external, none or empty for unknown, with what it went by
-// a decision's or the mode's answer counts as proof, else only the keys and classes the source's own controllers honor, read by ExposureProof
+// only the keys and classes the source's own controllers honor are proof, read by ExposureProof, a mode or a profile is a request, never proof
+// where they prove nothing a person's answer to the source's own exposure decision stands in, a default never does
 // facts are what an Ingress's controller reads on the source
 func (t *translator) sourceProof(o *unstructured.Unstructured, facts *capability.IngressFacts) (string, string) {
-	if x, ok := t.chose[o.GetKind()+"/"+qualified(o)]; ok {
-		return x, "as you chose"
-	}
 	// invoking ExposureProof, its defined in pkg/capability/exposureproof.go
 	x, by := t.m.ExposureProof(o.Object, t.from, t.comps, facts)
-	if x == capability.ProofUnknown && by == "" {
+	if x != capability.ProofUnknown {
+		return x, by
+	}
+	if c, ok := t.chose[o.GetKind()+"/"+qualified(o)]; ok {
+		return c, "as you chose"
+	}
+	if by == "" {
 		by = "SetDrift can't read it for certain"
 	}
 	return x, by
+}
+
+// personChose tells if a decision raised since the first asked of the translation's decisions was answered by a person, in translate-decisions.yaml, not by its default
+func (t *translator) personChose(asked int) bool {
+	return slices.ContainsFunc(t.r.Decisions[asked:], func(d Decision) bool { return d.Choose != "" })
+}
+
+// answered tells if a person answered the decision of a feature, not its default
+func (t *translator) answered(feature string) bool {
+	i := slices.IndexFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature })
+	return i >= 0 && t.r.Decisions[i].Choose != ""
 }
 
 // isService, isIngress and isGateway tell an object's kind, a core Service, a networking Ingress and a Gateway API Gateway

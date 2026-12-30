@@ -27,8 +27,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
 	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
 	var rd capability.IngressReading
-	// chosen says a decision or the mode gave the exposure, rather than the source's own controllers
-	chosen := false
+	// asked counts the decisions so far, so those this Ingress raises can be told apart
+	asked := len(t.r.Decisions)
 	// checking if its served by a controller that runs as a cloud add-on, like GKE's Ingress controller, if so it serves it only while the add-on is on
 	// invoking IngressAddon for the add-on's state, its defined in pkg/capability/ingress.go
 	switch addon := t.m.IngressAddon(s, t.from, t.ingressFacts); {
@@ -51,7 +51,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 			if d := t.r.Decisions[len(t.r.Decisions)-1]; d.Choose == "" {
 				by = "internal by default, its add-on not shown, " + on.By
 			}
-			rd, chosen = capability.IngressReading{Exposure: exp, By: by}, true
+			rd = capability.IngressReading{Exposure: exp, By: by}
 		}
 	}
 	cls := "(none)"
@@ -67,7 +67,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		if exp == "" {
 			return
 		}
-		rd, chosen = capability.IngressReading{Exposure: exp, By: "your decision for " + qualified(o)}, true
+		rd = capability.IngressReading{Exposure: exp, By: "your decision for " + qualified(o)}
 	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
 	case rd.Exposure != "":
 	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
@@ -93,7 +93,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		if subject == "" {
 			subject = "class " + strings.TrimPrefix(rd.Key, capability.IngressClassFeature)
 		}
-		source, chosen = "your decision for "+subject, true
+		source = "your decision for " + subject
 	}
 	tgt := t.tgt.Translate.Ingress
 	// checking if the mode takes the target's defaults, if so its controller's default exposure is written, targetExposure is in modes.go
@@ -102,7 +102,6 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		if exp == "" {
 			return
 		}
-		chosen = true
 	}
 	// invoking ingressAccess, ingressHTTPS and ingressBackend for who it lets in, whether it refuses plain HTTP and how its backends are reached, theyre defined in access.go
 	was := exp
@@ -111,7 +110,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		return
 	}
 	if exp != was {
-		source, chosen = "your decision, "+t.tgt.Name+" can't narrow who connects as the source did", true
+		source = "your decision, " + t.tgt.Name + " can't narrow who connects as the source did"
 	}
 	// checking if its internal and the target's controller only offers public Ingresses, if so the user decides
 	if exp == "internal" && tgt.InternalUnsupported {
@@ -123,14 +122,15 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 			p.Why = append(p.Why, "left out, as decided: "+what)
 			return
 		case Equivalent:
-			exp, chosen = "external", true
+			exp = "external"
 		// with no choice yet the Ingress stays as it is until the user decides
 		default:
 			return
 		}
 	}
 	t.meant[key] = exp
-	if chosen {
+	// invoking personChose for an exposure a person answered, never a default or the mode, a class's or group's answer included, its defined in exposureoverride.go
+	if t.personChose(asked) || rd.Key != "" && t.answered(rd.Key) {
 		t.chose[key] = exp
 	}
 	httpsAnn, gone := t.ingressHTTPS(p, ref, o, s)

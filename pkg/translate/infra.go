@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/shellmd"
+	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
 // Shape is what the source cluster was built as, read from its profile and nodes, what the target's create command starts from
@@ -23,6 +24,8 @@ type Shape struct {
 	NodeCIDRs []string
 	// Nodes is how many nodes ran, Zones how many zones they ran in
 	Nodes, Zones int
+	// AvailabilityZones is how many of those zones are availability zones, not a fault domain's number like AKS's 0 on a node pool without zones
+	AvailabilityZones int
 	// Platforms are the node counts by OS and architecture, like windows/amd64, Marked by a mark label and the node's OS, as inventory.MarkLabels lists, MarkedRead tells if the snapshot read the marks
 	Platforms, Marked map[string]int
 	MarkedRead        bool
@@ -50,6 +53,8 @@ type Shape struct {
 	AddonsRead bool
 	// PodIdentity are the EKS Pod Identity associations the snapshot's --cloud read, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	PodIdentity map[string]string
+	// StorageClasses are the StorageClasses the snapshot's profile records, their driver and parameters by name, empty when it records none
+	StorageClasses map[string]capability.StorageClass
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9

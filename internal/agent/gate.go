@@ -168,7 +168,7 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 	case http.StatusOK:
 		return Delivered, nil
 	case http.StatusUnprocessableEntity:
-		return Drop, errors.New("the gatekeeper refused it for good: ingest wouldn't take it, or it's the snapshot whose lockdown was acknowledged")
+		return Drop, errors.New("the gatekeeper refused it for good: ingest wouldn't take it, its check would cost more than a check may (the gatekeeper's log names the value), or it's the snapshot whose lockdown was acknowledged")
 	case http.StatusUnauthorized:
 		return Retry, errors.New("the gatekeeper didn't accept the collector's token. The gatekeeper's log says why; " +
 			"if the cluster rotated its ServiceAccount signing keys, run kubectl get --raw /openid/v1/jwks > keys.json and helm upgrade with --set-file gatekeeper.serviceAccountKeys=keys.json")

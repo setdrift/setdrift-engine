@@ -108,7 +108,7 @@ func TestModeZoneRedundancy(t *testing.T) {
 	}
 }
 
-// check that target-defaults writes the target's default exposure, but never makes an internal load balancer public without asking
+// check that target-defaults writes the target's default exposure, but never makes an internal load balancer public, asking nothing
 func TestTargetDefaultsExposure(t *testing.T) {
 	svc := func(ann string) *unstructured.Unstructured {
 		return u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, annotations: {"+ann+"}}\nspec: {type: LoadBalancer}")
@@ -119,9 +119,9 @@ func TestTargetDefaultsExposure(t *testing.T) {
 	if err != nil || decisionFor(r, "exposure/shop/web") != nil || opAt(patchFor(r, "Service", "web"), "/metadata/annotations/service.beta.kubernetes.io~1aws-load-balancer-scheme").Value != "internal" {
 		t.Errorf("to EKS %v %+v", err, r.Decisions)
 	}
-	// checking if GKE's default, external, is asked about for an internal one
+	// checking if GKE's default, external, leaves an internal one internal, with nothing asked
 	r, _ = Translate([]*unstructured.Unstructured{internal}, platform.AKS, platform.GKE, load(t), nil, Source{Mode: ModeTargetDefaults})
-	if d := decisionFor(r, "exposure/shop/web"); d == nil || d.Default != "" {
+	if decisionFor(r, "exposure/shop/web") != nil || opAt(patchFor(r, "Service", "web"), "/metadata/annotations/networking.gke.io~1load-balancer-type").Value != "Internal" {
 		t.Errorf("to GKE %+v", r.Decisions)
 	}
 	// checking if an external one takes EKS's default, internal

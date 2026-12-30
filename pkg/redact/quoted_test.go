@@ -3,11 +3,11 @@
 package redact
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // quotedCases are URLs only quotedURLPattern finds, each password split at its @ so secret scanners dont flag this file, the gatekeeper's and the parity tests have the same
@@ -100,28 +100,13 @@ func TestQuotedURLKept(t *testing.T) {
 // check that values dense with quotes, colons and @ after one URL start are judged in linear time, a value 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestQuotedURLLinear(t *testing.T) {
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	judgeTime := func(unit string, n, runs int) time.Duration {
+	// judge gives back judging a value of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	judge := func(unit string, n int) func() {
 		v := "a://" + strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
-			CredentialKind(v)
-			best = min(best, time.Since(start))
-		}
-		return best
+		return func() { CredentialKind(v) }
 	}
 	for _, unit := range []string{"'@", "',',", "\"@:", "'a://", "%27%40", "',%40", "x'\"`:"} {
-		base := max(judgeTime(unit, small, 5), time.Microsecond)
-		var took time.Duration
-		var ratio float64
-		for range 3 {
-			took = judgeTime(unit, large, 1)
-			ratio = float64(took) / float64(base)
-			if took > maxLarge || ratio <= maxRatio {
-				break
-			}
-		}
+		ratio, base, took := cputime.Growth(judge(unit, small), judge(unit, large), 5, maxRatio)
 		t.Logf("%q: %d units %.1fms, %d units %.1fms, ratio %.1f", unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
 		if ratio > maxRatio || took > maxLarge {
 			t.Errorf("%q took %.2fs at %d units, %.1f times as long as at %d", unit, took.Seconds(), large, ratio, small)

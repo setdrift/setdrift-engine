@@ -53,8 +53,19 @@ func TestFromSnapshotMatchesTranslate(t *testing.T) {
 				t.Fatalf("export: %v\n%s", err, stderr)
 			}
 			cluster := filepath.Join(cli, "clusters", "local")
+			// checking if it stopped for the load balancer class, which has no default for EKS, if so auto-mode is chosen, translate runs again, and FromSnapshot gets the same choices
+			// invoking answerLoadBalancerClass, its defined in roundtrip_cli_test.go
 			if out, stderr, err := runCmd(t, append([]string{"translate", cluster, "--to", string(c.to)}, c.flags...)...); err != nil {
-				t.Fatalf("translate: %v\n%s%s", err, out, stderr)
+				if !answerLoadBalancerClass(t, cluster) {
+					t.Fatalf("translate: %v\n%s%s", err, out, stderr)
+				}
+				if out, stderr, err := runCmd(t, append([]string{"translate", cluster, "--to", string(c.to)}, c.flags...)...); err != nil {
+					t.Fatalf("translate, with the load balancer class chosen: %v\n%s%s", err, out, stderr)
+				}
+				// invoking translate.ReadDecisions for the choices the CLI ran with, its defined in pkg/translate/write.go
+				if c.opts.Earlier, err = translate.ReadDecisions(translationOf(t, cluster)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			// the platform's way, from the snapshot the export took
 			pbs, err := filepath.Glob(filepath.Join(cli, snapshotsDir, "*.pb"))
