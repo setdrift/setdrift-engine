@@ -11,6 +11,8 @@ import (
 	"io"
 	"maps"
 	"net/url"
+	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,14 +83,19 @@ func unreadText(s string, why map[string]bool) {
 	unreadMatches(s, why)
 }
 
+// pastWords is what unreadEncoded says of a value with more encoded words than are decoded
+var pastWords = "more than " + strconv.Itoa(maxEncodedWords) + " encoded words in one value"
+
 // unreadEncoded adds the limits of decoding, the words past maxEncodedWords, the inflating, and the one layer of encoding thats undone
 func unreadEncoded(s string, why map[string]bool) {
 	words := encodedWordsUpTo(s, -1)
 	for i, w := range slices.Concat([]string{s}, words) {
 		// checking if its past the words the detector decodes, the whole value is the first here and isnt counted
+		// once its said, the words left arent decoded, as theyre all past it too
 		if i > maxEncodedWords {
 			if _, _, ok := decodedText(w); ok {
-				why["more than "+strconv.Itoa(maxEncodedWords)+" encoded words in one value"] = true
+				why[pastWords] = true
+				break
 			}
 			continue
 		}
@@ -195,26 +202,100 @@ func jsonNames(s string) bool {
 	return slices.ContainsFunc(nameWords, func(w string) bool { return strings.Contains(lower, w) })
 }
 
+// limitedPattern is a pattern whose matches are checked only up to limit, its gate, and the fewest bytes limit+1 of its matches take
+type limitedPattern struct {
+	re      *regexp.Regexp
+	limit   int
+	gate    *kindGate
+	pastLen int
+}
+
+// limitedPatterns are the current patterns with a limit on their matches and no locator, the ones unreadMatches checks, listed once
+var limitedPatterns = func() []limitedPattern {
+	var out []limitedPattern
+	for i, p := range currentSet.patterns {
+		limit := matchLimit(p)
+		if limit < 0 || currentSet.locators[p.what] != nil {
+			continue
+		}
+		// matches dont overlap, so a value shorter than limit+1 of the shortest match cant hold more than limit
+		out = append(out, limitedPattern{re: p.re, limit: limit, gate: &currentSet.gates[i], pastLen: (limit + 1) * minMatchLen(p.re)})
+	}
+	return out
+}()
+
+// minMatchLen takes a pattern and gives back the fewest bytes a match of it can take, 0 when it cant tell
+func minMatchLen(re *regexp.Regexp) int {
+	r, err := syntax.Parse(re.String(), syntax.Perl)
+	if err != nil {
+		return 0
+	}
+	return minLen(r.Simplify())
+}
+
+// minLen gives back the fewest bytes a match of r can take, each rune counted as one byte, as a rune is at least one
+func minLen(r *syntax.Regexp) int {
+	switch r.Op {
+	case syntax.OpLiteral:
+		return len(r.Rune)
+	case syntax.OpCharClass, syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return 1
+	case syntax.OpCapture, syntax.OpPlus:
+		return minLen(r.Sub[0])
+	case syntax.OpRepeat:
+		return r.Min * minLen(r.Sub[0])
+	case syntax.OpConcat:
+		n := 0
+		for _, s := range r.Sub {
+			n += minLen(s)
+		}
+		return n
+	case syntax.OpAlternate:
+		n := -1
+		for _, s := range r.Sub {
+			if m := minLen(s); n < 0 || m < n {
+				n = m
+			}
+		}
+		return max(n, 0)
+	}
+	// empty, a star, a quest, and the assertions like ^ and \b take nothing
+	return 0
+}
+
 // unreadMatches adds the limits of the pattern search, the matches of a pattern past matchLimit, and the URLs inside one run past maxResumeTries
+// a value too short to hold more than a limit is passed over without being lowered or searched, as most are
 func unreadMatches(s string, why map[string]bool) {
-	lower := strings.ToLower(s)
-	// checking for a run with no space in it holding more URLs than are tried
-	if strings.Count(lower, "://")+strings.Count(lower, "%3a%2f%2f") > maxResumeTries {
-		for _, run := range strings.Fields(lower) {
-			if strings.Count(run, "://")+strings.Count(run, "%3a%2f%2f") > maxResumeTries {
-				why["more than "+strconv.Itoa(maxResumeTries)+" URLs in one value"] = true
-				break
+	var lower string
+	// checking for a run with no space in it holding more URLs than are tried, each takes at least the 3 bytes of ://
+	if len(s) > 3*maxResumeTries {
+		lower = strings.ToLower(s)
+		if strings.Count(lower, "://")+strings.Count(lower, "%3a%2f%2f") > maxResumeTries {
+			for _, run := range strings.Fields(lower) {
+				if strings.Count(run, "://")+strings.Count(run, "%3a%2f%2f") > maxResumeTries {
+					why["more than "+strconv.Itoa(maxResumeTries)+" URLs in one value"] = true
+					break
+				}
 			}
 		}
 	}
-	present := presentKeywords(lower)
-	for i, p := range currentSet.patterns {
-		limit := matchLimit(p)
-		if limit < 0 || currentSet.locators[p.what] != nil || !currentSet.gates[i].mayMatch(lower, present) {
+	var present []bool
+	for _, p := range limitedPatterns {
+		if len(s) < p.pastLen {
 			continue
 		}
-		if len(p.re.FindAllStringIndex(s, limit+1)) > limit && matchValue(s) == "" {
-			why["more than "+strconv.Itoa(limit)+" matches of one pattern in a value"] = true
+		// the value is lowered and its keywords found only once a pattern could be past its limit
+		if present == nil {
+			if lower == "" {
+				lower = strings.ToLower(s)
+			}
+			present = presentKeywords(lower)
+		}
+		if !p.gate.mayMatch(lower, present) {
+			continue
+		}
+		if len(p.re.FindAllStringIndex(s, p.limit+1)) > p.limit && matchValue(s) == "" {
+			why["more than "+strconv.Itoa(p.limit)+" matches of one pattern in a value"] = true
 			return
 		}
 	}

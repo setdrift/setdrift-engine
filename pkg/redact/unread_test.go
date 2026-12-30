@@ -7,9 +7,12 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"setdrift.io/setdrift-engine/internal/racebuild"
 )
 
 // unreadGzip gzips s and encodes it as base64
@@ -23,6 +26,10 @@ func unreadGzip(s string) string {
 
 // check each limit at its edge, the value at it gives no reason and the value past it gives the one for that limit
 func TestUnreadEdges(t *testing.T) {
+	// checking if the race detector is on, if so its skipped, the edges are megabytes read in one goroutine
+	if racebuild.On {
+		t.Skip("reads megabytes in one goroutine, run without the race detector, as make test does")
+	}
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	secret := "password: Hunter2Hunter2\n"
 	// words are runs that could be encoded and decode to nothing readable, then one that decodes
@@ -69,6 +76,33 @@ func matchLimitOf(word string) int {
 		}
 	}
 	return 32
+}
+
+// check that minMatchLen never gives more than the shortest match, so a value unreadMatches passes over by its length cant be past a limit
+func TestMinMatchLen(t *testing.T) {
+	for re, want := range map[string]int{
+		`abc`:                     3,
+		`a{3}b+c*`:                4,
+		`(?:x|yz)\d?`:             1,
+		`(?:^|[^0-9A-Za-z])(tok)`: 3,
+		`(?i)bearer\s+[a-z]{20,}`: 27,
+		`é`:                       1,
+	} {
+		if got := minMatchLen(regexp.MustCompile(re)); got != want {
+			t.Errorf("%s: got %d, want %d", re, got, want)
+		}
+	}
+	// every limited pattern's matches, in the values the edges test builds, are at least its shortest
+	for _, p := range limitedPatterns {
+		short := p.pastLen / (p.limit + 1)
+		for _, v := range []string{strings.Repeat("Bearer aaaaaaaaaaaaaaaaaaaaaaaa ", 40), "redis://u:pw@cache ghp_abcdefghijklmnopqrstuvwxyz0123456789"} {
+			for _, ix := range p.re.FindAllStringIndex(v, -1) {
+				if ix[1]-ix[0] < short {
+					t.Errorf("%s: a match of %d bytes, under %d", p.re, ix[1]-ix[0], short)
+				}
+			}
+		}
+	}
 }
 
 // Copyright The SetDrift Authors
