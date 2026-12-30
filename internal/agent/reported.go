@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"log/slog"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -35,9 +36,14 @@ func (a *Agent) blankReported(ctx context.Context, s *snapshotv1alpha1.Snapshot)
 	if found.Fields > 0 {
 		a.Log.Info("reported values blanked", "fields", found.Fields)
 	}
-	// each container blanked whole, or left, because a value couldnt be found in it, so the gap shows
-	for _, fb := range found.Fallbacks {
-		a.Log.Warn("a reported value wasnt found where it was reported", "kind", fb.Kind, "namespace", fb.Namespace, "name", fb.Name,
+	// invoking logFallbacks, its defined below
+	logFallbacks(a.Log, found.Fallbacks)
+}
+
+// logFallbacks logs each container blanked whole, or left, because a value couldnt be found in it, so the gap shows, an object's names as shown gives them
+func logFallbacks(log *slog.Logger, fallbacks []redact.Fallback) {
+	for _, fb := range fallbacks {
+		log.Warn("a reported value wasnt found where it was reported", "kind", shown(fb.Kind), "namespace", shown(fb.Namespace), "name", shown(fb.Name),
 			"container", fb.Path, "reason", fb.Reason, "fields", fb.Fields)
 	}
 }

@@ -248,8 +248,12 @@ func TestFoundEmptyMarkLikeNoMark(t *testing.T) {
 			if !proto.Equal(s, floor) || f.Fields != nf.Fields {
 				t.Errorf("%s: an empty mark differs from no mark:\n  %s\n  %s", name, s.GetResources()[0].GetManifestJson(), floor.GetResources()[0].GetManifestJson())
 			}
-			if len(f.Fallbacks) == 0 || len(f.Fallbacks) < len(nf.Fallbacks) {
+			if (f.Fields > 0 && len(f.Fallbacks) == 0) || len(f.Fallbacks) < len(nf.Fallbacks) {
 				t.Errorf("%s: fallbacks %+v, no mark %+v", name, f.Fallbacks, nf.Fallbacks)
+			}
+			// nothing handled, nothing named
+			if f.Fields == 0 && len(nf.Fallbacks) == 0 && !strings.Contains(captured, val) && len(f.Fallbacks) != 0 {
+				t.Errorf("%s: a record for an empty mark that handled nothing: %+v", name, f.Fallbacks)
 			}
 			for _, fb := range f.Fallbacks {
 				if fb.Reason != redact.FallbackMarkEmpty && fb.Reason != redact.FallbackLabelsKept {
@@ -271,6 +275,125 @@ func TestFoundEmptyMarkLikeNoMark(t *testing.T) {
 				t.Errorf("%s, another key's empty mark: %+v", name, uf.Fallbacks)
 			}
 		}
+	}
+}
+
+// check that a mark that checks, whole or anchors alone, is never less safe than no mark, every way the value moves and every way its form changes: what the value with no mark blanks is blanked too, unless the mark found the value, which is then gone and the values around it kept
+func TestFoundMarkedNoLessThanNone(t *testing.T) {
+	key := foundKey(t)
+	cases := foundmatrix.Cases()
+	// the value's form changed, joined to its flag, inside a shell line, a newline after it, the flag renamed too
+	args := []string{"f:args", "i:3"}
+	src := `{"args":["--user","admin","--password","V"]}`
+	for _, c := range []struct{ name, captured string }{
+		{"joined to its flag", `{"args":["--user","admin","--password=V"]}`},
+		{"a newline after it", `{"args":["--user","admin","--password","V\n"]}`},
+		{"the flag renamed, a newline after it", `{"args":["--user","admin","--pass","V\n"]}`},
+		{"inside a shell line", `{"args":["-c","run --user admin --password V"]}`},
+		{"in a URL", `{"args":["--user","admin","--db","postgres://admin:V@db/shop"]}`},
+		{"removed", `{"args":["--user","admin"]}`},
+	} {
+		cases = append(cases, foundmatrix.Case{Name: c.name, Reported: src, Captured: c.captured, Keys: args, Kept: []string{"--user", "admin"}})
+	}
+	for _, tc := range cases {
+		for kind, val := range foundmatrix.Values() {
+			reported, captured := tc.Manifests(val)
+			marked, err := tc.Report(reported, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unmarked := marked
+			unmarked.Mark = nil
+			floor := foundmatrix.Snapshot(captured)
+			if _, err := redact.BlankFound(floor, []agentprotocol.ReportedValue{unmarked}, key); err != nil {
+				t.Fatal(err)
+			}
+			states := map[string]agentprotocol.ReportedValue{"whole": marked}
+			// the mark the platform makes again from a source it blanked, after the key changed
+			if ao, ok := redact.MarkReported(strings.ReplaceAll(reported, val, redact.Placeholder), marked.Keys, key); ok {
+				x := marked
+				x.Mark = ao
+				states["anchors alone"] = x
+			}
+			for how, v := range states {
+				name := tc.Name + ", " + kind + ", " + how
+				s := foundmatrix.Snapshot(captured)
+				if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil {
+					t.Fatal(err)
+				}
+				r := s.GetResources()[0]
+				left := strings.Contains(r.GetManifestJson(), val)
+				if left && !strings.Contains(floor.GetResources()[0].GetManifestJson(), val) {
+					t.Errorf("%s: the value is left where no mark blanks it: %s", name, r.GetManifestJson())
+				}
+				got := map[string]bool{}
+				for _, red := range r.GetRedactions() {
+					got[red.GetPath()] = true
+				}
+				superset := true
+				for _, red := range floor.GetResources()[0].GetRedactions() {
+					superset = superset && got[red.GetPath()]
+				}
+				if !superset && (left || len(tc.Unkept(r)) != 0) {
+					t.Errorf("%s: blanks less than no mark without finding the value: %s", name, r.GetManifestJson())
+				}
+			}
+		}
+	}
+}
+
+// check that a marked value whose form changed is found by its hash as a token of a string, split at = : @ / and whitespace, and only that string is blanked
+func TestFoundMarkedByToken(t *testing.T) {
+	key := foundKey(t)
+	val := "fake-acme-" + "pw1secret"
+	tc := foundmatrix.Case{Keys: []string{"f:data", "f:PASSWORD"}}
+	v, err := tc.Report(`{"data":{"PASSWORD":"`+val+`","color":"teal"}}`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, moved := range []string{"--password=" + val, "run --user admin --password " + val, val + "\\n", "postgres://admin:" + val + "@db/shop"} {
+		s := foundmatrix.Snapshot(`{"data":{"ARGS":"` + moved + `","color":"teal","user":"admin"}}`)
+		f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"data":{"ARGS":"SETDRIFT_REDACTED","color":"teal","user":"admin"}}`
+		if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, want) || len(f.Fallbacks) != 0 {
+			t.Errorf("got %s %+v, want %s", got, f.Fallbacks, want)
+		}
+	}
+}
+
+// check that an empty mark whose steps reach nothing blanks nothing and names nothing, and one whose steps reach the value names it once
+func TestFoundEmptyMarkRecordsHandled(t *testing.T) {
+	key := foundKey(t)
+	empty, _ := redact.EmptyMark(key)
+	v := agentprotocol.ReportedValue{Kind: "ConfigMap", Namespace: "shop", Name: "web", Keys: []string{"f:data", "f:PASSWORD"}, Path: "data.PASSWORD", Mark: empty}
+	s := foundmatrix.Snapshot(`{"metadata":{"name":"web"}}`)
+	if f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil || f.Fields != 0 || len(f.Fallbacks) != 0 {
+		t.Errorf("steps that reach nothing: %+v %v", f, err)
+	}
+	s = foundmatrix.Snapshot(`{"data":{"PASSWORD":"fake-acme-pw1"}}`)
+	if f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil || f.Fields != 1 || len(f.Fallbacks) != 1 || f.Fallbacks[0].Reason != redact.FallbackMarkEmpty || f.Fallbacks[0].Path != "data.PASSWORD" {
+		t.Errorf("steps that reach the value: %+v %v", f, err)
+	}
+}
+
+// check that only a map is a label map, a string or a list under a selector or labels key is blanked when the object is
+func TestFoundLabelMapsOnlyMaps(t *testing.T) {
+	val := "fake-acme-" + "pw1secret"
+	tc := foundmatrix.Case{Keys: []string{"f:metadata", "f:annotations", "f:token"}}
+	v, err := tc.Report(`{"metadata":{"name":"web","annotations":{"token":"`+val+`"}}}`, foundKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := foundmatrix.Snapshot(`{"metadata":{"name":"web","labels":{"app":"web"}},"spec":{"selector":"token=` + val + `","labels":["` + val + `"],"template":{"metadata":{"labels":{"app":"web"}}}}}`)
+	if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"metadata":{"name":"web","labels":{"app":"web"}},"spec":{"selector":"SETDRIFT_REDACTED","labels":["SETDRIFT_REDACTED"],"template":{"metadata":{"labels":{"app":"web"}}}}}`
+	if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, want) {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }
 
@@ -457,12 +580,13 @@ func TestFoundFallbacks(t *testing.T) {
 		// want is the manifest blanked, reason and path the one fallback, empty for none
 		want, reason, path string
 	}{
+		// a value the mark finds nowhere is followed by its steps as written, as with no mark and as main did, so a mark is never less safe than none
 		{"the flag and its value removed", `{"args":["--password","pw1","--color","teal","--port","8080"]}`, `{"args":["--color","teal","--port","8080"]}`,
-			[]string{"f:args", "i:1"}, `{"args":["--color","teal","--port","8080"]}`, "", ""},
+			[]string{"f:args", "i:1"}, `{"args":["--color","SETDRIFT_REDACTED","--port","8080"]}`, "", ""},
 		{"a stand-in key removed beside a number", `{"spec":{"` + idKey + `":"pw1","replicas":3,"color":"teal"}}`, `{"spec":{"replicas":3,"color":"teal"}}`,
-			[]string{"f:spec", "f:" + idKey}, `{"spec":{"replicas":3,"color":"teal"}}`, "", ""},
+			[]string{"f:spec", "f:" + idKey}, `{"spec":{"replicas":3,"color":"SETDRIFT_REDACTED"}}`, redact.FallbackMarkNotFound, "spec"},
 		{"an env item renamed and rotated", `{"env":[{"name":"DB_PASS","value":"pw1"},{"name":"LOG","value":"info"}]}`, `{"env":[{"name":"LOG","value":"info"},{"name":"DATABASE_PASS","value":"pw2"}]}`,
-			[]string{"f:env", "i:0", "f:value"}, `{"env":[{"name":"LOG","value":"info"},{"name":"DATABASE_PASS","value":"pw2"}]}`, "", ""},
+			[]string{"f:env", "i:0", "f:value"}, `{"env":[{"name":"LOG","value":"SETDRIFT_REDACTED"},{"name":"DATABASE_PASS","value":"pw2"}]}`, "", ""},
 		{"an env item renamed, the value kept", `{"env":[{"name":"DB_PASS","value":"pw1"},{"name":"LOG","value":"info"}]}`, `{"env":[{"name":"LOG","value":"info"},{"name":"DATABASE_PASS","value":"pw1"}]}`,
 			[]string{"f:env", "i:0", "f:value"}, `{"env":[{"name":"LOG","value":"SETDRIFT_REDACTED"},{"name":"DATABASE_PASS","value":"SETDRIFT_REDACTED"}]}`, redact.FallbackAnchorGone, "env"},
 		{"an unnamed item inserted, numbers and bools beside it", `{"items":[{"value":"pw1","weight":5,"on":true}]}`, `{"items":[{"value":"teal","weight":7,"on":false},{"value":"pw1","weight":5,"on":true}]}`,
@@ -471,7 +595,7 @@ func TestFoundFallbacks(t *testing.T) {
 			[]string{"f:containers", "i:0", "f:args", "i:1"}, `{"containers":[{"args":["proxy","--password","x"],"name":"istio-proxy"},{"args":["-v","--password","SETDRIFT_REDACTED"],"name":"web"}]}`, "", ""},
 		{"a template label's stand-in removed", `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","` + idKey + `":"pw1"}}}}}`,
 			`{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}}}}}`,
-			[]string{"f:spec", "f:template", "f:metadata", "f:labels", "f:" + idKey}, `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}}}}}`, "", ""},
+			[]string{"f:spec", "f:template", "f:metadata", "f:labels", "f:" + idKey}, `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}}}}}`, redact.FallbackLabelsKept, "spec.template.metadata.labels"},
 		{"a template label's value moved to another label", `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","` + idKey + `":"pw1"}}}}}`,
 			`{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","copy":"pw1"}}}}}`,
 			[]string{"f:spec", "f:template", "f:metadata", "f:labels", "f:" + idKey}, `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","copy":"SETDRIFT_REDACTED"}}}}}`,

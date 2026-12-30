@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -42,6 +43,8 @@ const (
 	FallbackAnchorGone = "anchor-gone"
 	// FallbackValueChanged is a drifting step with nothing beside it to name it, that reaches another value or none
 	FallbackValueChanged = "value-changed"
+	// FallbackMarkNotFound is a marked value its mark found nowhere, its form changed or it was removed, so its steps are followed as written, as with no mark
+	FallbackMarkNotFound = "mark-not-found"
 	// FallbackLabelsKept is a container that is a label map, left as it is so a selector still matches its pod template
 	FallbackLabelsKept = "labels-kept"
 	// FallbackMarkUnverifiable is a marked value whose mark cant be checked with the key at hand, no key, a key of the wrong length, or another key than the one that made it, a stale or rotated key or another cluster's
@@ -56,7 +59,30 @@ const (
 var identityFields = []string{"name", "key", "id"}
 
 // labelSteps are the label maps a fallback never blanks, a pod template's labels have to stay what its selector matches
+// only a map under one of these keys is a label map, a string or a list named selector or labels is blanked like any other field
 var labelSteps = map[string]bool{"f:labels": true, "f:matchLabels": true, "f:selector": true}
+
+// labelMap tells if v, at step, is a label map
+func labelMap(step string, v any) bool {
+	_, isMap := v.(map[string]any)
+	return isMap && labelSteps[step]
+}
+
+// throughLabelMap tells if steps from root pass through a label map
+func throughLabelMap(root any, steps []string) bool {
+	v := root
+	for _, k := range steps {
+		x, ok := child(v, k)
+		if !ok {
+			return false
+		}
+		if labelMap(k, x) {
+			return true
+		}
+		v = x
+	}
+	return false
+}
 
 // WholeObjectPath is the Path of a Fallback that blanked every string of an object but its identity fields and label maps, a mark that couldnt be used
 const WholeObjectPath = "(whole object)"
@@ -410,7 +436,7 @@ func blankObject(r *snapshotv1alpha1.Resource, values []agentprotocol.ReportedVa
 		switch {
 		case w.record != "":
 			// named only, its value was blanked where its steps reach
-		case !w.object && slices.ContainsFunc(w.steps, func(k string) bool { return labelSteps[k] }):
+		case !w.object && throughLabelMap(root, w.steps):
 			fb.Reason = FallbackLabelsKept
 		default:
 			// the fields the steps could name first, by the names they name them by, before the object's strings blank those names
@@ -583,11 +609,26 @@ func newSums(root any, m *marker) *sums {
 		case string:
 			if len(steps) > 0 && !blanked(c) {
 				s.at, s.sum = append(s.at, steps), append(s.sum, m.sum(markValueDomain, c))
+				// a value joined to its flag, inside a shell line or with a newline after it is a token of the string, so each token is hashed too and its string blanked whole
+				// invoking tokens, its defined below
+				for _, t := range tokens(c) {
+					s.at, s.sum = append(s.at, steps), append(s.sum, m.sum(markValueDomain, t))
+				}
 			}
 		}
 	}
 	walk(root, nil)
 	return s
+}
+
+// tokens gives back the parts of s split at = : @ / and whitespace, each once, none when s is one part
+func tokens(s string) []string {
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '=' || r == ':' || r == '@' || r == '/' || unicode.IsSpace(r) })
+	if len(parts) == 1 && parts[0] == s {
+		return nil
+	}
+	slices.Sort(parts)
+	return slices.Compact(parts)
 }
 
 // find gives back the steps of every string whose hash is want
@@ -663,8 +704,8 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 			for i := range out.whole {
 				out.whole[i].reason = FallbackMarkEmpty
 			}
-			// a value its steps still reach is blanked there, and named once so the empty mark is on record
-			if len(out.whole) == 0 {
+			// a value its steps still reach is blanked there, and named once so the empty mark is on record, nothing named when its steps reach nothing
+			if len(out.whole) == 0 && len(out.fields) > 0 {
 				out.whole = []whole{{reason: FallbackMarkEmpty, record: SafePath(v.Path)}}
 			}
 			return out
@@ -777,6 +818,18 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 		}
 	}
 	out.fields = append(out.fields, bySum...)
+	// checking if the mark found no field, if so what the value with no mark blanks is blanked too, a mark is never less safe than none, a value whose form changed matches no hash and no anchor
+	if mark != nil && len(out.fields) == 0 {
+		plain := v
+		plain.Mark = nil
+		// invoking locate with no mark, the steps followed as written
+		none := locate(root, plain, m, ss)
+		out.fields = append(out.fields, none.fields...)
+		for _, w := range none.whole {
+			w.reason = FallbackMarkNotFound
+			out.whole = append(out.whole, w)
+		}
+	}
 	// sorting and keeping each field once, so every side blanks the same fields in the same order
 	slices.SortFunc(out.fields, func(a, b []string) int { return slices.Compare(a, b) })
 	out.fields = slices.CompactFunc(out.fields, slices.Equal)
@@ -851,14 +904,14 @@ func objectStrings(root any, fields *[][]string) {
 	}
 	for _, k := range sortedKeys(m) {
 		step := "f:" + k
-		if objectIdentity[step] || labelSteps[step] {
+		if objectIdentity[step] || labelMap(step, m[k]) {
 			continue
 		}
 		// checking if its the metadata, if so its name and the fields like it are kept
 		if md, ok := m[k].(map[string]any); ok && k == "metadata" {
 			for _, mk := range sortedKeys(md) {
 				s := "f:" + mk
-				if metadataIdentity[s] || labelSteps[s] {
+				if metadataIdentity[s] || labelMap(s, md[mk]) {
 					continue
 				}
 				leaves(md[mk], []string{step, s}, fields)
@@ -958,7 +1011,7 @@ func expand(c any, steps, rest []string, fields *[][]string) {
 
 // follow goes down rest from v, at steps, and adds the strings reached
 func follow(v any, steps, rest []string, fields *[][]string) {
-	if labelSteps[steps[len(steps)-1]] {
+	if labelMap(steps[len(steps)-1], v) {
 		return
 	}
 	switch v.(type) {
@@ -987,7 +1040,7 @@ func leaves(v any, steps []string, fields *[][]string) {
 	switch c := v.(type) {
 	case map[string]any:
 		for _, k := range sortedKeys(c) {
-			if labelSteps["f:"+k] {
+			if labelMap("f:"+k, c[k]) {
 				continue
 			}
 			leaves(c[k], append(slices.Clone(steps), "f:"+k), fields)
