@@ -4,7 +4,7 @@ What SetDrift needs on AWS, at the level of each IAM action, with the feature ea
 
 ## AWS API calls
 
-Only `export --cloud` calls AWS; no other command or flag does. It reads with your AWS credentials (the default chain, or the AWS profile the kubeconfig context uses), and every call is read-only.
+In the `setdrift` CLI, only `export --cloud` calls AWS, and no other command or flag does. It reads with your AWS credentials (the default chain, or the AWS profile the kubeconfig context uses), and every call it makes is read-only. The SetDrift agent is a separate program that writes snapshots to S3, with its own permissions, listed in the [agent install](../../agent/install.md) docs.
 
 | Action | Resource | Feeds | Without it |
 |---|---|---|---|
