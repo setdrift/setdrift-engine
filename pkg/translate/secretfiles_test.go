@@ -731,7 +731,7 @@ spec:
 		}
 	}
 	// a cloud whose class has no value in angle brackets isn't told to fill any in, and is told where to set what the dropped settings did
-	m := load(t)
+	m := own(t)
 	m.Cloud(capability.AWS).SecretManager.Parameters = nil
 	objs := []*unstructured.Unstructured{u(t, gcp)}
 	r, err := Translate(objs, platform.GKE, platform.EKS, m, nil, Source{})

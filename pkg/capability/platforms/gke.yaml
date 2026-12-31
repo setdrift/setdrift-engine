@@ -324,6 +324,22 @@ translate:
     # https://cloud.google.com/kubernetes-engine/docs/how-to/internal-load-balancing-across-vpc-net#ilb_psc
     privateLink:
       set: publish the internal load balancer through Private Service Connect with a ServiceAttachment object (networking.gke.io/v1), a separate resource that names this Service and a Private Service Connect NAT subnet
+  # the exposure each of GKE's GatewayClasses builds, the internal ones on an internal Application Load Balancer, the rest on an external one, the -mc ones for multi-cluster Gateways, read 2026-12-29
+  # gke-td, Cloud Service Mesh's, says no exposure, so a Gateway of it is asked about
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api
+  gateway:
+    internalClass: gke-l7-rilb
+    classes:
+      gke-l7-rilb: internal
+      gke-l7-rilb-mc: internal
+      gke-l7-cross-regional-internal-managed-mc: internal
+      gke-l7-global-external-managed: external
+      gke-l7-global-external-managed-mc: external
+      gke-l7-regional-external-managed: external
+      gke-l7-regional-external-managed-mc: external
+      gke-l7-gxlb: external
+      gke-l7-gxlb-mc: external
+      asm-l7-gxlb: external
   ingress:
     # GKE reads its class from the annotation, not ingressClassName
     classAnnotation: true

@@ -370,7 +370,8 @@ func TestSnapshotScanAliasKeyTypes(t *testing.T) {
 			t.Errorf("%s: err = %v, stderr = %q, want a merge that hides a value", name, err, stderr)
 			continue
 		}
-		out := stdout + stderr + err.Error()
+		// leaving out the temp folder's path, its random number can hold 8080 or true
+		out := strings.ReplaceAll(stdout+stderr+err.Error(), dir, "")
 		if strings.Contains(out, "Hunter2") || strings.Contains(out, "DB_PASS") || strings.Contains(out, "8080") || strings.Contains(out, "true") {
 			t.Errorf("%s: err = %v, printed a key or value", name, err)
 		}

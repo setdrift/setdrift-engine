@@ -39,7 +39,7 @@ func TestOlderExposureKeys(t *testing.T) {
 	// going through the cases
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r, err := Translate([]*unstructured.Unstructured{u(t, serviceDoc(c.ann, c.class))}, c.from, c.to, load(t), nil, Source{})
+			r, err := Translate([]*unstructured.Unstructured{u(t, serviceDoc(c.ann, c.class))}, c.from, c.to, load(t), nil, Source{LBCScheme: "internal"})
 			if err != nil {
 				t.Fatal(err)
 			}
