@@ -2,8 +2,6 @@
 
 Every value the chart takes, from [charts/setdrift-agent/values.yaml](../../charts/setdrift-agent/values.yaml). Set them with `--set` on `helm install` or `helm upgrade`, or in a values file with `-f`. Each example is a line to add to the commands in [Install](install.md) or [Upgrade](upgrade.md). A duration is like `60s`, `15m` or `24h`, and a size like `200Mi` or `1Gi`.
 
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
-
 The values come in nine groups, the basics, the schedule, what it reads, SetDrift, S3, the buffer, RBAC, the network, and the pod.
 
 ## The basics
@@ -50,12 +48,12 @@ The image the agent runs, and the collector in the guarded install from the SetD
 
 ### `image.tag`
 
-*text · default the chart's `appVersion`, like `v0.6.1`*
+*text · default the chart's `appVersion`, like `v0.7.0`*
 
 The image tag. Leave it empty to run the version the chart was released with. A tag you set means the chart no longer checks that the collector fits the gatekeeper (see [Gatekeeper upgrades](upgrade.md#gatekeeper-upgrades)).
 
 ```sh
---set image.tag=v0.6.1
+--set image.tag=v0.7.0
 ```
 
 ### `image.digest`
@@ -65,7 +63,7 @@ The image tag. Leave it empty to run the version the chart was released with. A 
 Runs the image by digest, `repository@digest`, and the tag is ignored, so a moved tag can't change what runs. The chart fails on a value that isn't a digest. [Verify the images](install.md#verify-the-images) shows how to find it.
 
 ```sh
---set image.digest=sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00
+--set image.digest=sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4
 ```
 
 ### `image.pullPolicy`
@@ -226,12 +224,12 @@ The image the gatekeeper runs, released apart from the agent.
 
 ### `gatekeeper.image.tag`
 
-*text · default the gatekeeper release the chart was tested with, like `v0.1.1`*
+*text · default the gatekeeper release the chart was tested with, like `v0.2.1`*
 
 The gatekeeper's image tag, for people. The digest is what runs. With no digest set, the tag runs, and the chart refuses a tag on its retired list beside its own collector.
 
 ```sh
---set gatekeeper.image.tag=v0.1.1
+--set gatekeeper.image.tag=v0.2.1
 ```
 
 ### `gatekeeper.image.digest`
@@ -241,7 +239,7 @@ The gatekeeper's image tag, for people. The digest is what runs. With no digest 
 The gatekeeper's image digest. The pod runs it, and the tag is ignored. The digest is the contract the gatekeeper checks snapshots against, so leave it at the chart's default unless you've verified another. The chart refuses a retired digest beside its own collector.
 
 ```sh
---set gatekeeper.image.digest=sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16
+--set gatekeeper.image.digest=sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196
 ```
 
 ### `gatekeeper.image.pullPolicy`

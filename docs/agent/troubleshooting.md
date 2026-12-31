@@ -2,8 +2,6 @@
 
 Every finding the agent puts in a snapshot, and every error it or the gatekeeper stops on, with what it means and the fix. Start with the pods and their logs.
 
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
-
 ```sh
 kubectl -n setdrift get pods
 kubectl -n setdrift logs deploy/setdrift-agent --tail=50
@@ -78,7 +76,7 @@ To recover, put a new enrollment token in the Secret, then delete the claim and 
 kubectl -n setdrift delete pvc setdrift-agent-buffer --wait=false
 kubectl -n setdrift delete pod -l 'app.kubernetes.io/name in (setdrift-agent,setdrift-gatekeeper)'
 kubectl -n setdrift wait --for=delete pvc/setdrift-agent-buffer
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values
 ```
 
@@ -155,7 +153,7 @@ Look at the object first. Move a credential into a Secret, or leave the object o
 
 ```sh
 kubectl get --raw /openid/v1/jwks > service-account-keys.json
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values \
   --set-file gatekeeper.serviceAccountKeys=service-account-keys.json \
   --set gatekeeper.acknowledge=4f9c2e1a
