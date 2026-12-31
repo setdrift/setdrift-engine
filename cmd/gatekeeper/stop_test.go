@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"testing/cryptotest"
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/uplink"
@@ -59,7 +58,6 @@ func TestStopFinishesWhatIsInFlight(t *testing.T) {
 
 // check that run listens and answers while ingest hasnt answered the first health report, which it sends at once rather than at the first tick
 func TestListensBeforeIngestAnswers(t *testing.T) {
-	cryptotest.SetGlobalRandom(t, 1)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	write := func(name string, b []byte) string {

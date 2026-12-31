@@ -16,11 +16,17 @@ import (
 	"time"
 )
 
-// unseededAllowed are the tests and helpers, by file and function, that may read input no seed fixes, each with why and until when
-// an entry with a pull request in its reason is that pull request's to take out, it fails here once its date has passed
-var unseededAllowed = map[string]struct{ why, until string }{
-	"internal/gatekeeper/contract/budget_test.go": {"#598 seeds this file's runs, it's in a fix round, so it isn't changed here", "2027-01-15"},
-	"pkg/redact/inflate_test.go":                  {"#598 seeds this file's runs, it's in a fix round, so it isn't changed here", "2027-01-15"},
+// unseededAllowed are the test files that may read input no seed fixes, each with who owns it, why, and until when, it fails here once its date has passed
+// an entry naming a pull request is that pull request's to take out, so it isnt failed for reading only seeded input once that pull request lands
+var unseededAllowed = map[string]struct{ owner, why, until string }{
+	"internal/gatekeeper/contract/budget_test.go": {"#598", "#598 seeds this file's runs, it's in a fix round, so it isnt changed here", "2027-01-15"},
+	"pkg/redact/inflate_test.go":                  {"#598", "#598 seeds this file's runs, it's in a fix round, so it isnt changed here", "2027-01-15"},
+	// the gatekeeper's tests leave TLS connections writing after they end, so a later test's cryptotest.SetGlobalRandom races them under -race
+	// their keys only sign and carry the test's traffic, no judged input is random, the cluster key is fixed in auth_test.go
+	"cmd/gatekeeper/stop_test.go":         {"dhselman", "a transport key only, and its TLS connections run past the test, which SetGlobalRandom races", "2027-03-31"},
+	"internal/gatekeeper/auth_test.go":    {"dhselman", "transport keys only, and the package's tests leave TLS connections running, which SetGlobalRandom races", "2027-03-31"},
+	"internal/gatekeeper/gate_test.go":    {"dhselman", "transport keys only, and its tests leave TLS connections running, which SetGlobalRandom races", "2027-03-31"},
+	"internal/gatekeeper/request_test.go": {"dhselman", "transport keys only, and the package's tests leave TLS connections running, which SetGlobalRandom races", "2027-03-31"},
 }
 
 // globalRand are math/rand's and math/rand/v2's functions that draw from the package's own source, which the runtime seeds at random
@@ -77,9 +83,9 @@ func TestRandomIsSeeded(t *testing.T) {
 	today := todayUTC()
 	for file, a := range unseededAllowed {
 		if a.until < today {
-			t.Errorf("%s is allowed unseeded input until %s, past now: seed it or take the entry out (%s)", file, a.until, a.why)
+			t.Errorf("%s is allowed unseeded input until %s, past now, %s owns seeding it or taking the entry out (%s)", file, a.until, a.owner, a.why)
 		}
-		if !used[file] && !strings.Contains(a.why, "#") {
+		if !used[file] && !strings.HasPrefix(a.owner, "#") {
 			t.Errorf("%s is in unseededAllowed but reads only seeded input, take it out", file)
 		}
 	}
