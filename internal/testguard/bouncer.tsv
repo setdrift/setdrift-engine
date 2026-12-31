@@ -14,6 +14,8 @@ internal/gatekeeper/contract/budget_test.go	TestLayersRead	unseeded	yes	408c19be
 internal/gatekeeper/contract/budget_test.go	TestManyRunsRead	unseeded	yes	65d91b139825
 internal/gatekeeper/contract/budget_test.go	TestRawDeflateRead	unseeded	yes	651109f9efcc
 internal/gatekeeper/contract/budget_test.go	TestZstdPastBudget	unseeded	yes	ee05c02b8737
+internal/gatekeeper/contract/schema_test.go	TestDefaultGatekeeperKnowsSchema	skip	yes	ca44fbc991d9
+internal/gatekeeper/contract/schema_test.go	TestSchemaRecord	write	yes	940d87165372
 internal/gatekeeper/gate_test.go	TestAcknowledgeWithoutRecord	unseeded	yes	68843ee9fe88
 internal/gatekeeper/gate_test.go	TestBackoffWithoutRetryAfter	unseeded	yes	6030eec0b4fe
 internal/gatekeeper/gate_test.go	TestBodyOnePastLimit	unseeded	yes	c8a46ca3175e
