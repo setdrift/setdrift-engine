@@ -95,7 +95,7 @@ func hideError(root *cobra.Command, err error) error {
 		// invoking redact.ScrubHiding for the text printError prints with each key hidden before its made safe, and the whole hidden again for what Scrub gives in its own form, its defined in pkg/redact/errtext.go
 		msg := hideAll(redact.ScrubHiding(e, hideAll))
 		// checking if no key was in the text printed, if so the error stays as it is, with all it unwraps to
-		if msg == redact.Scrub(e) {
+		if nothingHidden(e, msg, hideAll) {
 			return e
 		}
 		return &keyHiddenError{msg: msg}
@@ -106,6 +106,12 @@ func hideError(root *cobra.Command, err error) error {
 		return &exitError{code: ee.code, err: hide(ee.err)}
 	}
 	return hide(err)
+}
+
+// nothingHidden tells if hide changed nothing in an error, msg is the text printed for it with hide run over it
+// the error's own text is judged too, Scrub hides a known token itself, so msg can equal it while the error still holds the token
+func nothingHidden(err error, msg string, hide func(string) string) bool {
+	return msg == redact.Scrub(err) && hide(err.Error()) == err.Error()
 }
 
 // keyHiddenError is an error's printed text with its keys hidden, it wraps nothing, so nothing walks past it to the text it was made from

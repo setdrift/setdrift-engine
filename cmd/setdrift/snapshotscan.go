@@ -238,7 +238,7 @@ func hidePaths(err error) error {
 	// invoking redact.ScrubHiding for the text printError prints with each path's names hidden before its made safe, and the whole hidden again for what Scrub gives in its own form, its defined in pkg/redact/errtext.go
 	msg := hideNames(redact.ScrubHiding(err, hideNames))
 	// checking if no name was hidden, if so the error stays as it is, with all it unwraps to
-	if msg == redact.Scrub(err) {
+	if nothingHidden(err, msg, hideNames) {
 		return err
 	}
 	return &keyHiddenError{msg: msg}
