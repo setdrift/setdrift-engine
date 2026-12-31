@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # holds the steps of a Guarded install (topology=split) e2e on a cloud cluster, sourced by aks.sh, gke.sh or split-cloud.sh once the cluster is up
-# it installs the released agent and gatekeeper images, each by digest, from the chart in this checkout, against a stand-in ingest in the cluster,
+# it installs the agent and gatekeeper built from this checkout, each by digest from a registry of the run's own (split-images.sh), from the chart in this checkout,
+# the three that ship together at the tag, against a stand-in ingest in the cluster,
 # and checks what kind can't: that the gatekeeper accepts the collector's token by the keys the cloud's API server publishes at /openid/v1/jwks,
 # that the cloud's CNI matches the policies as written (the API server by its Service address and by its endpoints, the gatekeeper's two ports,
 # DNS and the stand-in ingest blocked for the collector), a forged submit and a lockdown, and that the collector still reads the cluster
@@ -22,7 +23,11 @@ split_gk=$split_release-gatekeeper
 # SPLIT_ARCH is the architecture the splittest pods run on, amd64 unless set
 split_arch=${SPLIT_ARCH:-amd64}
 split_busybox=mirror.gcr.io/library/busybox:1.37.0
-split_agent=ghcr.io/setdrift/agent@sha256:f0fa00fe8057c220b206423cf829e30d2ecbcc6d609977c51329a29e8c114e3a
+# split_agent and split_gatekeeper, repository@digest, are set by split_images_push
+# shellcheck source=split-images.sh
+source "$(dirname "${BASH_SOURCE[0]}")/split-images.sh"
+# steps_cleanup is called by the cleanup of the script that sourced this one, before the cluster is deleted, and deletes the run's registry
+steps_cleanup() { split_images_cleanup; }
 
 sk() { kubectl --context "$context" --request-timeout=60s "$@"; }
 # split_own_cluster succeeds only when the context is this run's own e2e cluster: the cluster is named setdrift-e2e-<run>, never a fixture
@@ -188,7 +193,8 @@ split_install() {
     --set-file ingest.caBundle="$split_work/ca.pem" --set capture.settle=3s --set capture.interval=20s --set health.interval=5s \
     --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$split_ingest_ip/32,$split_ingest_svc/32}" \
     --set-file gatekeeper.serviceAccountKeys="$split_work/keys.json" --set topology=split \
-    ${split_api_cidrs:+--set "networkPolicy.apiServer.cidrs={$split_api_cidrs}"} "$@" >/dev/null
+    ${split_api_cidrs:+--set "networkPolicy.apiServer.cidrs={$split_api_cidrs}"} --set image.repository="${split_agent%@*}" \
+    --set gatekeeper.image.repository="${split_gatekeeper%@*}" --set gatekeeper.image.digest="${split_gatekeeper#*@}" --set gatekeeper.image.tag="$(split_images_tag)" "$@" >/dev/null
 }
 
 # split_upgrade takes the control plane to SPLIT_UPGRADE_TO with the cloud's own command and waits until it's done
@@ -213,7 +219,7 @@ split_upgrade() {
 # steps_run takes the cluster of the script that sourced it, runs the split checks and returns 1 when one failed
 # it refuses any cluster but the run's own before its first call, since its steps create namespaces, delete pods, uninstall and delete namespaces
 steps_run() {
-  local started probes public before api_svc api_eps api_port dns_ip id out
+  local started probes public before api_svc api_eps api_port dns_ip id out pre
   if ! split_own_cluster; then
     check "split: $context is this run's own e2e cluster, so the split steps may change it" false
     return 1
@@ -247,6 +253,12 @@ steps_run() {
   sk create ns $split_ns >/dev/null
   sk create ns $split_ins >/dev/null
   split_until 60 sk -n $split_ns get sa default
+  # the agent and gatekeeper of this checkout, pushed to the run's registry and pulled once by a probe, nothing else can pass without them
+  say "split: pushing this checkout's agent and gatekeeper to a registry of the run's own"
+  pre=$fails
+  check "split: this checkout's agent and gatekeeper are in the run's registry" split_images_push "$distribution"
+  [ "$fails" = "$pre" ] && check "split: the nodes pull both images" split_images_probe $split_ns
+  [ "$fails" = "$pre" ] || { say "split: stopping, the run can't install without both images"; rm -rf "$split_work"; return 1; }
   split_until 60 sk -n $split_ins get sa default
   # the token goes from the generator into both Secrets, held only in this shell, never read back from the cluster, written to a file, a log or the screen
   local token

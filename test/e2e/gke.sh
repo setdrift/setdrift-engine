@@ -157,6 +157,8 @@ cleanup() {
   if declare -F agent_cleanup >/dev/null; then
     agent_cleanup || left="$left"$'\n'"Artifact Registry repository $agent_repo"
   fi
+  # checking if the steps made something of their own, like split-steps.sh's registry, if so it's deleted
+  if declare -F steps_cleanup >/dev/null; then steps_cleanup || left="$left"$'\n'"what the steps of $E2E_STEPS made, see the warnings above"; fi
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   # checking if the footprint began, if so its measured before the minimum uptime and teardown, and a budget breach fails a run that passed
