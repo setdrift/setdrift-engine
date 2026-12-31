@@ -58,6 +58,12 @@ trap 'rm -f "$seen"' EXIT
       fi
     done
   done <<<"$modules"
+  # listing third-party files the source repo holds as test data, none of them go into a build
+  printf '\n\n%s\n%s\n%s\n\n' "================================================================================" "Test data in the source repository, not in the binary or the image" "================================================================================"
+  echo "testdata/corpus/secret-bar/mozilla-ca-bundle.pem is Mozilla's root certificates"
+  echo "as extracted by curl (https://curl.se/docs/caextract.html), unchanged, under the"
+  echo "Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/). The file keeps its"
+  echo "own license header."
 } >"$out"
 
 echo "wrote $out ($(grep -c . <<<"$modules") modules)"

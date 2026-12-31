@@ -1,0 +1,2897 @@
+# gitleaks' rule true positives, generated from its rule definitions at v8.30.1 with seed 1 by scripts/redact-gate.sh upstream
+# gitleaks is MIT licensed, Copyright (c) 2019 Zachary Rice, see https://github.com/gitleaks/gitleaks/blob/master/LICENSE
+# each secret is stored as the hex of its bytes reversed (hex:) and its place in text holds a marker of its length, so no line here matches a rule
+source: gitleaks
+license: "MIT"
+cases:
+- id: gl-1password-secret-key-env
+  where: env
+  name: "1PASSWORD_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule 1password-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:4d524130332d5633554d542d36323144302d4a424b53584632435643412d514b574336592d3341"]
+- id: gl-1password-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule 1password-secret-key, generated true positive, in its line"
+  text: "{\"config.ini\": \"1PASSWORD_TOKEN=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:4d524130332d5633554d542d36323144302d4a424b53584632435643412d514b574336592d3341"]
+- id: gl-1password-service-account-token-env
+  where: env
+  name: "1PASSWORD_SERVICE_ACCOUNT_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule 1password-service-account-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:3d723963306d447672764579352b67486b767661535a5a4e4e516677672f452b6f6f50375647455a634d63463664615a34657266687071676a2b7578474538673056685739714749584c326b5162524e4954696f565431576f704756302b486a4a345475385a4136456d736a56667543653232514f776677786f464c477273655a4132314770365635736c4b55554547632b4d2b5244394b4e34773768523867417937316935695976326a4e69427a31466d32466d36724a5643436a5332496f37686a5374513630477043457733684968374a79302f70664445494d365464717938735578545a4d736d465765703159372b35786f5237547049524a79655f73706f"]
+- id: gl-1password-service-account-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule 1password-service-account-token, generated true positive, in its line"
+  text: "1password_api_token = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:3d723963306d447672764579352b67486b767661535a5a4e4e516677672f452b6f6f50375647455a634d63463664615a34657266687071676a2b7578474538673056685739714749584c326b5162524e4954696f565431576f704756302b486a4a345475385a4136456d736a56667543653232514f776677786f464c477273655a4132314770365635736c4b55554547632b4d2b5244394b4e34773768523867417937316935695976326a4e69427a31466d32466d36724a5643436a5332496f37686a5374513630477043457733684968374a79302f70664445494d365464717938735578545a4d736d465765703159372b35786f5237547049524a79655f73706f"]
+- id: gl-adafruit-api-key-env
+  where: env
+  name: "ADAFRUIT_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule adafruit-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3730727a383263322d677876796d5f657361335f7373776366672d7263707975"]
+- id: gl-adafruit-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule adafruit-api-key, generated true positive, in its line"
+  text: "string adafruitToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\";"
+  values: ["hex:3730727a383263322d677876796d5f657361335f7373776366672d7263707975"]
+- id: gl-adobe-client-id-env
+  where: env
+  name: "ADOBE_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule adobe-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3061323336303861396564656439373839626236333537376538336165383363"]
+- id: gl-adobe-client-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule adobe-client-id, generated true positive, in its line"
+  text: "adobe_TOKEN ?= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:3061323336303861396564656439373839626236333537376538336165383363"]
+- id: gl-adobe-client-secret-env
+  where: env
+  name: "ADOBE_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule adobe-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:35346635316664353733326365646530383732613163633836303434666465652d653870"]
+- id: gl-adobe-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule adobe-client-secret, generated true positive, in its line"
+  text: "adobeClient := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:35346635316664353733326365646530383732613163633836303434666465652d653870"]
+- id: gl-age-secret-key-env
+  where: env
+  name: "AGE_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule age-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:51515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151312d59454b2d5445524345532d454741"]
+- id: gl-age-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule age-secret-key, generated true positive, in its line"
+  text: "ageToken := `PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL`"
+  values: ["hex:51515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151515151312d59454b2d5445524345532d454741"]
+- id: gl-airtable-api-key-env
+  where: env
+  name: "AIRTABLE_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule airtable-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAP"
+  values: ["hex:673378306b6378307a6c64793434356334"]
+- id: gl-airtable-personnal-access-token-env
+  where: env
+  name: "AIRTABLE_PERSONNAL_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule airtable-personnal-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:353962376334623332373761623462363536646635643261613730633737336463313032356365313562303265663165626634653737663366353263666665642e3474733577387572656c74617374746170"]
+- id: gl-airtable-personnal-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule airtable-personnal-access-token, generated true positive, in its line"
+  text: "airtableToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:353962376334623332373761623462363536646635643261613730633737336463313032356365313562303265663165626634653737663366353263666665642e3474733577387572656c74617374746170"]
+- id: gl-algolia-api-key-env
+  where: env
+  name: "ALGOLIA_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule algolia-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3734613830656264373038653431353665343765353161373762386333623065"]
+- id: gl-alibaba-access-key-id-env
+  where: env
+  name: "ALIBABA_ACCESS_KEY_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule alibaba-access-key-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:35396336356535623135653837353936343537384941544c"]
+- id: gl-alibaba-access-key-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule alibaba-access-key-id, generated true positive, in its line"
+  text: "alibabaKey := \"PLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:35396336356535623135653837353936343537384941544c"]
+- id: gl-alibaba-secret-key-env
+  where: env
+  name: "ALIBABA_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule alibaba-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:71326f31796a7173313169337378687963357863777262663665696d6a6c"]
+- id: gl-aws-amazon-bedrock-api-key-long-lived-env
+  where: env
+  name: "AWS_AMAZON_BEDROCK_API_KEY_LONG_LIVED"
+  secret: true
+  from: "gitleaks v8.30.1 rule aws-amazon-bedrock-api-key-long-lived, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3d4d5845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d415845454c504d4158453153656c745553514630616a396d636b566d514b534241"]
+- id: gl-aws-amazon-bedrock-api-key-long-lived-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule aws-amazon-bedrock-api-key-long-lived, generated true positive, in its line"
+  text: "bedrock_api_token = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:3d306933727673703576796a3861363766696538336b343133346d326230337579646837616a713866397466626a6a376263356e3769316a6d696c617574356934356b6c796769716b316339776b63766d6a7977616e78756c636e7267733033756e7330737a683771727239673153656c745553514630616a396d636b566d514b534241"]
+- id: gl-aws-amazon-bedrock-api-key-short-lived-env
+  where: env
+  name: "AWS_AMAZON_BEDROCK_API_KEY_SHORT_LIVED"
+  secret: true
+  from: "gitleaks v8.30.1 rule aws-amazon-bedrock-api-key-short-lived, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:74393259754d33646835326236465762683579616a396d636b566d592d79656b2d6970612d6b636f72646562"]
+- id: gl-aws-amazon-bedrock-api-key-short-lived-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule aws-amazon-bedrock-api-key-short-lived, generated true positive, in its line"
+  text: "AmazonBedrockAPIKeyShortLived_TOKEN :::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:74393259754d33646835326236465762683579616a396d636b566d592d79656b2d6970612d6b636f72646562"]
+- id: gl-anthropic-admin-api-key-env
+  where: env
+  name: "ANTHROPIC_ADMIN_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule anthropic-admin-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:41417a7978333231636261616161706f61676f61616136357962706f6e6d6c6b6a6968656b616632312d65646362393837617a79363534332d7877767574737271706f6e6d6c6b2d6a6968673938376665643635342d656b616632316362612d31306e696d64612d746e612d6b73"]
+- id: gl-anthropic-admin-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule anthropic-admin-api-key, generated true positive, in its line"
+  text: "anthropic_api_token = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:414169326a61356a757031387962696f69376d30746f66747a62616536697262706975657577686a5f77697a72757174646a6e79382d7975356a723934386f5f3670702d7a646d767a2d68787571727a6a736f6272677273763262357965702d31306e696d64612d746e612d6b73"]
+- id: gl-anthropic-api-key-env
+  where: env
+  name: "ANTHROPIC_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule anthropic-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:41417a7978333231636261616161706f61676f61616136357962706f6e6d6c6b6a69686766343332312d65646362393837617a79363534332d7877767574737271706f6e6d6c6b2d6a6968673938376665643635342d7a79783332316362612d33306970612d746e612d6b73"]
+- id: gl-anthropic-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule anthropic-api-key, generated true positive, in its line"
+  text: "anthropic_api_token = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:41415f30387071756d61356870786d7a795f756f6278696d7064666932666832376e65766a676d3671396d7730337a76666f3074736b2d71616b6b36756336726b76773274716a716f6f6e79757a38767836667a746767777576706a3366672d33306970612d746e612d6b73"]
+- id: gl-artifactory-api-key-env
+  where: env
+  name: "ARTIFACTORY_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule artifactory-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:67376870753334766f7672686d796f686c68696466626c6e35363563316c767a303634706971316e7a6d6c7a646a793574346a39656474706b68783230783430677737626c70434b41"]
+- id: gl-artifactory-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule artifactory-api-key, generated true positive, in its line"
+  text: "artifactoryApiKey := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:67376870753334766f7672686d796f686c68696466626c6e35363563316c767a303634706971316e7a6d6c7a646a793574346a39656474706b68783230783430677737626c70434b41"]
+- id: gl-artifactory-reference-token-env
+  where: env
+  name: "ARTIFACTORY_REFERENCE_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule artifactory-reference-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:787164663239346a653866706a68676b6f73686c6466716332617432346c7932313464676b6834763674767a7776316c6279636479346135667677646d566d63"]
+- id: gl-artifactory-reference-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule artifactory-reference-token, generated true positive, in its line"
+  text: "artifactoryRefToken := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:787164663239346a653866706a68676b6f73686c6466716332617432346c7932313464676b6834763674767a7776316c6279636479346135667677646d566d63"]
+- id: gl-asana-client-id-env
+  where: env
+  name: "ASANA_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule asana-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDA"
+  values: ["hex:37303330343239313630313835313031"]
+- id: gl-asana-client-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule asana-client-id, generated true positive, in its line"
+  text: "asanaToken := \"PLANTEDAPLANTEDA\""
+  values: ["hex:37303330343239313630313835313031"]
+- id: gl-asana-client-secret-env
+  where: env
+  name: "ASANA_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule asana-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:35376d326777746e766d33677a66783936773861346e7a6372707a686c333774"]
+- id: gl-asana-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule asana-client-secret, generated true positive, in its line"
+  text: "asanaToken := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:35376d326777746e766d33677a66783936773861346e7a6372707a686c333774"]
+- id: gl-atlassian-api-token-env
+  where: env
+  name: "ATLASSIAN_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule atlassian-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3461383839707535637a387378626a6a6f64726169746e32"]
+- id: gl-atlassian-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule atlassian-api-token, generated true positive, in its line"
+  text: "atlassianToken = PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3461383839707535637a387378626a6a6f64726169746e32"]
+- id: gl-authress-service-client-access-key-env
+  where: env
+  name: "AUTHRESS_SERVICE_CLIENT_ACCESS_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule authress-service-client-access-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:726c6e726566757a373666653231656432316538766e7a6571316e6377386c727978392d79796c722e6a6a696d336f373376735f6363612e676639382e75353968666a796e67695f6373"]
+- id: gl-authress-service-client-access-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule authress-service-client-access-key, generated true positive, in its line"
+  text: "authressToken = PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:726c6e726566757a373666653231656432316538766e7a6571316e6377386c727978392d79796c722e6a6a696d336f373376735f6363612e676639382e75353968666a796e67695f6373"]
+- id: gl-aws-access-token-env
+  where: env
+  name: "AWS_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule aws-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLAN"
+  values: ["hex:42494c4f33343233334c454d454c414c41494b41"]
+- id: gl-aws-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule aws-access-token, generated true positive, in its line"
+  text: "AWS_token: PLANTEDAPLANTEDAPLAN"
+  values: ["hex:42494c4f33343233334c454d454c414c41494b41"]
+- id: gl-azure-ad-client-secret-env
+  where: env
+  name: "AZURE_AD_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule azure-ad-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:52674d76382e5a695a6b6167476a336d5736376e6e483167684f7a7a6a59634263727e5138385062"]
+- id: gl-azure-ad-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule azure-ad-client-secret, generated true positive, in its line"
+  text: "client_secret=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:52674d76382e5a695a6b6167476a336d5736376e6e483167684f7a7a6a59634263727e5138385062"]
+- id: gl-bitbucket-client-id-env
+  where: env
+  name: "BITBUCKET_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule bitbucket-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:7a71726b6339733261766569316a65666d76646e357272776d6e68356c623577"]
+- id: gl-bitbucket-client-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule bitbucket-client-id, generated true positive, in its line"
+  text: "bitbucketToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:7a71726b6339733261766569316a65666d76646e357272776d6e68356c623577"]
+- id: gl-bitbucket-client-secret-env
+  where: env
+  name: "BITBUCKET_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule bitbucket-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:326d30736434757163766165667276746373616670356b3337626d677473646e7869343062787a33306e6165656b35746432756d73626d727635746f326f6b74"]
+- id: gl-bittrex-access-key-env
+  where: env
+  name: "BITTREX_ACCESS_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule bittrex-access-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:326372706a7463356876686f63636f70356935647733746b763133687a396775"]
+- id: gl-bittrex-access-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule bittrex-access-key, generated true positive, in its line"
+  text: "bittrex_TOKEN :::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:326372706a7463356876686f63636f70356935647733746b763133687a396775"]
+- id: gl-bittrex-secret-key-env
+  where: env
+  name: "BITTREX_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule bittrex-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6f6e7370753034686c77793879396d6f7335643533617933306e387034357630"]
+- id: gl-bittrex-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule bittrex-secret-key, generated true positive, in its line"
+  text: "bittrexToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:6f6e7370753034686c77793879396d6f7335643533617933306e387034357630"]
+- id: gl-beamer-api-token-env
+  where: env
+  name: "BEAMER_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule beamer-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:6b7a70777a72765f3977723674353d39646e7a676964663968686e686968332d74706d6568356770786865685f62"]
+- id: gl-beamer-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule beamer-api-token, generated true positive, in its line"
+  text: "<beamerToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\n</beamerToken>"
+  values: ["hex:6b7a70777a72765f3977723674353d39646e7a676964663968686e686968332d74706d6568356770786865685f62"]
+- id: gl-codecov-access-token-env
+  where: env
+  name: "CODECOV_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule codecov-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:33386778727465717230627575766b303776616e653962386b71716e376b7072"]
+- id: gl-codecov-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule codecov-access-token, generated true positive, in its line"
+  text: "codecovToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:33386778727465717230627575766b303776616e653962386b71716e376b7072"]
+- id: gl-coinbase-access-token-env
+  where: env
+  name: "COINBASE_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule coinbase-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6f373467765f326c73776c6e6f79377034307874323633315f3968616a5f6a396b377a7932743269633339687366646c79796f77756835786b6261376a34635f"]
+- id: gl-coinbase-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule coinbase-access-token, generated true positive, in its line"
+  text: "coinbase_TOKEN := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:6f373467765f326c73776c6e6f79377034307874323633315f3968616a5f6a396b377a7932743269633339687366646c79796f77756835786b6261376a34635f"]
+- id: gl-clickhouse-cloud-api-secret-key-env
+  where: env
+  name: "CLICKHOUSE_CLOUD_API_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule clickhouse-cloud-api-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:7a36445862314e706769486b4c5071314b47425442344d7268744c783742634f72335764526264316234"]
+- id: gl-clickhouse-cloud-api-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule clickhouse-cloud-api-secret-key, generated true positive, in its line"
+  text: "ClickHouseToken = 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL'"
+  values: ["hex:7a36445862314e706769486b4c5071314b47425442344d7268744c783742634f72335764526264316234"]
+- id: gl-clojars-api-token-env
+  where: env
+  name: "CLOJARS_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule clojars-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:716b367739676377726b79316c6b696966766a6d6e6f687230376239616b7632633435623635686b616635616172756b736a64373579687a72326e665f5352414a4f4c43"]
+- id: gl-clojars-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule clojars-api-token, generated true positive, in its line"
+  text: "{\n    \"clojars_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\"\n}"
+  values: ["hex:716b367739676377726b79316c6b696966766a6d6e6f687230376239616b7632633435623635686b616635616172756b736a64373579687a72326e665f5352414a4f4c43"]
+- id: gl-cloudflare-api-key-env
+  where: env
+  name: "CLOUDFLARE_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule cloudflare-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:78676a6c6d376d74746f7a78686d76796974377177617162763077333235326174777a7474306635"]
+- id: gl-cloudflare-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule cloudflare-api-key, generated true positive, in its line"
+  text: "{\n    \"cloudflare_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\"\n}"
+  values: ["hex:78676a6c6d376d74746f7a78686d76796974377177617162763077333235326174777a7474306635"]
+- id: gl-cloudflare-global-api-key-env
+  where: env
+  name: "CLOUDFLARE_GLOBAL_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule cloudflare-global-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:30363666343464373935623731326566616566653139613461303266383962633161396439"]
+- id: gl-cloudflare-global-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule cloudflare-global-api-key, generated true positive, in its line"
+  text: "String cloudflareToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\";"
+  values: ["hex:30363666343464373935623731326566616566653139613461303266383962633161396439"]
+- id: gl-cloudflare-origin-ca-key-env
+  where: env
+  name: "CLOUDFLARE_ORIGIN_CA_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule cloudflare-origin-ca-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:35613464353734363438653630363462356562653965326561326231343439343762373365653738333631623266653730326635343064613036656661393164373332336239363032323037356666363730343436306161316431656435656165306361386431383863343830316633663665393963363839356237326337636161303565376430393236366665383964302d3031366130616231333630336636383863643433336161612d302e3176"]
+- id: gl-cloudflare-origin-ca-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule cloudflare-origin-ca-key, generated true positive, in its line"
+  text: "cloudflareToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:35613464353734363438653630363462356562653965326561326231343439343762373365653738333631623266653730326635343064613036656661393164373332336239363032323037356666363730343436306161316431656435656165306361386431383863343830316633663665393963363839356237326337636161303565376430393236366665383964302d3031366130616231333630336636383863643433336161612d302e3176"]
+- id: gl-cohere-api-token-env
+  where: env
+  name: "COHERE_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule cohere-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:544e4859574f31764d42313577785534786e364732727a6d566270776b6a644330515231326f455a"]
+- id: gl-cohere-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule cohere-api-token, generated true positive, in its line"
+  text: "cohere_api_token = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:544e4859574f31764d42313577785534786e364732727a6d566270776b6a644330515231326f455a"]
+- id: gl-confluent-access-token-env
+  where: env
+  name: "CONFLUENT_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule confluent-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDA"
+  values: ["hex:3372617679786c647166673475346269"]
+- id: gl-confluent-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule confluent-access-token, generated true positive, in its line"
+  text: "confluent_TOKEN := \"PLANTEDAPLANTEDA\""
+  values: ["hex:3372617679786c647166673475346269"]
+- id: gl-confluent-secret-key-env
+  where: env
+  name: "CONFLUENT_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule confluent-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3031376f63786432737568647174666a747238716a6c7873696e7761776d6f756a6c6a3876397463376670727179796a6a32647a397165347975643763306263"]
+- id: gl-confluent-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule confluent-secret-key, generated true positive, in its line"
+  text: "confluentToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:3031376f63786432737568647174666a747238716a6c7873696e7761776d6f756a6c6a3876397463376670727179796a6a32647a397165347975643763306263"]
+- id: gl-contentful-delivery-api-token-env
+  where: env
+  name: "CONTENTFUL_DELIVERY_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule contentful-delivery-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:7a6b676269733272616d76647638797a646434316f386563786e74356d7236323266317a6a36746733736c"]
+- id: gl-contentful-delivery-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule contentful-delivery-api-token, generated true positive, in its line"
+  text: "System.setProperty(\"CONTENTFUL_TOKEN\", \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA\")"
+  values: ["hex:7a6b676269733272616d76647638797a646434316f386563786e74356d7236323266317a6a36746733736c"]
+- id: gl-curl-auth-header-env
+  where: env
+  name: "CURL_AUTH_HEADER"
+  secret: true
+  from: "gitleaks v8.30.1 rule curl-auth-header, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3530333233373266386237632d373665622d356536342d383030352d6533323234626535"]
+- id: gl-curl-auth-header-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule curl-auth-header, generated true positive, in its line"
+  text: "curl --header  'Authorization:  PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN'"
+  values: ["hex:3530333233373266386237632d373665622d356536342d383030352d6533323234626535"]
+- id: gl-curl-auth-user-env
+  where: env
+  name: "CURL_AUTH_USER"
+  secret: true
+  from: "gitleaks v8.30.1 rule curl-auth-user, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPL"
+  values: ["hex:312464723077737340503a63697473616c65"]
+- id: gl-curl-auth-user-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule curl-auth-user, generated true positive, in its line"
+  text: "curl --cacert ca.crt -u PLANTEDAPLANTEDAPL https://localhost:9200"
+  values: ["hex:312464723077737340503a63697473616c65"]
+- id: gl-databricks-api-token-env
+  where: env
+  name: "DATABRICKS_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule databricks-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:376432363362393739393738396137356537323538353937623362346562633769706164"]
+- id: gl-databricks-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule databricks-api-token, generated true positive, in its line"
+  text: "String databricksToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\";"
+  values: ["hex:376432363362393739393738396137356537323538353937623362346562633769706164"]
+- id: gl-datadog-access-token-env
+  where: env
+  name: "DATADOG_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule datadog-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6e6669676537626e7466766f32336b6d6963386b73657467303069303878787434646f713766776f"]
+- id: gl-datadog-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule datadog-access-token, generated true positive, in its line"
+  text: "datadog_token: \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:6e6669676537626e7466766f32336b6d6963386b73657467303069303878787434646f713766776f"]
+- id: gl-defined-networking-api-token-env
+  where: env
+  name: "DEFINED_NETWORKING_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule defined-networking-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:776c353869723d68706e7965355f383777317738767778706d6d6c3d64386865643333755f7962666435796a7679723169676e3d2d6e6b2d6678773d6375656d63667363716f3663376564336e78782d79656b6e64"]
+- id: gl-defined-networking-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule defined-networking-api-token, generated true positive, in its line"
+  text: "{\n    \"dnkey_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\"\n}"
+  values: ["hex:776c353869723d68706e7965355f383777317738767778706d6d6c3d64386865643333755f7962666435796a7679723169676e3d2d6e6b2d6678773d6375656d63667363716f3663376564336e78782d79656b6e64"]
+- id: gl-digitalocean-pat-env
+  where: env
+  name: "DIGITALOCEAN_PAT"
+  secret: true
+  from: "gitleaks v8.30.1 rule digitalocean-pat, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:363039363133373432663338653734323933666166346166313535363537656264306237643861613961613666313333333035613931373835393037373735615f31765f706f64"]
+- id: gl-digitalocean-pat-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule digitalocean-pat, generated true positive, in its line"
+  text: "System.setProperty(\"DO_TOKEN\", \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\")"
+  values: ["hex:363039363133373432663338653734323933666166346166313535363537656264306237643861613961613666313333333035613931373835393037373735615f31765f706f64"]
+- id: gl-digitalocean-access-token-env
+  where: env
+  name: "DIGITALOCEAN_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule digitalocean-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:333166653536656338623066306266663064383735643237353234393739613033623533643765313136373831356633616164393534363163333166396330375f31765f6f6f64"]
+- id: gl-digitalocean-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule digitalocean-access-token, generated true positive, in its line"
+  text: "doToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\""
+  values: ["hex:333166653536656338623066306266663064383735643237353234393739613033623533643765313136373831356633616164393534363163333166396330375f31765f6f6f64"]
+- id: gl-digitalocean-refresh-token-env
+  where: env
+  name: "DIGITALOCEAN_REFRESH_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule digitalocean-refresh-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:383162613235353462343438333039343035326638636665396462666662633134356534303834636662653433623461613263646165393035616538373138345f31765f726f64"]
+- id: gl-digitalocean-refresh-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule digitalocean-refresh-token, generated true positive, in its line"
+  text: "var doToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\""
+  values: ["hex:383162613235353462343438333039343035326638636665396462666662633134356534303834636662653433623461613263646165393035616538373138345f31765f726f64"]
+- id: gl-discord-api-token-env
+  where: env
+  name: "DISCORD_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule discord-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:34303234623962333762376237343031316666626537663661623832336362336166653263393933376663653534663139633266353564393534373037643036"]
+- id: gl-discord-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule discord-api-token, generated true positive, in its line"
+  text: "discordToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:34303234623962333762376237343031316666626537663661623832336362336166653263393933376663653534663139633266353564393534373037643036"]
+- id: gl-discord-client-id-env
+  where: env
+  name: "DISCORD_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule discord-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPL"
+  values: ["hex:373935343133373935363734363531363331"]
+- id: gl-discord-client-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule discord-client-id, generated true positive, in its line"
+  text: "  \"discordToken\" => \"PLANTEDAPLANTEDAPL\""
+  values: ["hex:373935343133373935363734363531363331"]
+- id: gl-discord-client-secret-env
+  where: env
+  name: "DISCORD_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule discord-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3439373032343034363232323139363638343233323030353337343334343032"]
+- id: gl-discord-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule discord-client-secret, generated true positive, in its line"
+  text: "System.setProperty(\"DISCORD_TOKEN\", \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\")"
+  values: ["hex:3439373032343034363232323139363638343233323030353337343334343032"]
+- id: gl-doppler-api-token-env
+  where: env
+  name: "DOPPLER_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule doppler-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:7a3631716635743068646e7033716b6731387a7567796f727663306b7069376d77616771306133777467762e74702e7064"]
+- id: gl-doppler-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule doppler-api-token, generated true positive, in its line"
+  text: "dopplerToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:7a3631716635743068646e7033716b6731387a7567796f727663306b7069376d77616771306133777467762e74702e7064"]
+- id: gl-dropbox-api-token-env
+  where: env
+  name: "DROPBOX_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule dropbox-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTED"
+  values: ["hex:3938336d7761647632343370613474"]
+- id: gl-dropbox-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule dropbox-api-token, generated true positive, in its line"
+  text: "var dropboxToken string = \"PLANTEDAPLANTED\""
+  values: ["hex:3938336d7761647632343370613474"]
+- id: gl-droneci-access-token-env
+  where: env
+  name: "DRONECI_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule droneci-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6a35367669716178347966696167746a336f7969763035387638783075616636"]
+- id: gl-droneci-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule droneci-access-token, generated true positive, in its line"
+  text: "droneciToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:6a35367669716178347966696167746a336f7969763035387638783075616636"]
+- id: gl-duffel-api-token-env
+  where: env
+  name: "DUFFEL_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule duffel-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:726d6e7476696264636e753465356f6769616c67796c35716f727936376e3361776761332d6672316a6e305f747365745f6c6566667564"]
+- id: gl-duffel-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule duffel-api-token, generated true positive, in its line"
+  text: "duffel_token: \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\""
+  values: ["hex:726d6e7476696264636e753465356f6769616c67796c35716f727936376e3361776761332d6672316a6e305f747365745f6c6566667564"]
+- id: gl-dynatrace-api-token-env
+  where: env
+  name: "DYNATRACE_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule dynatrace-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:33753361647061356331663133397272686139646b316367356b633764713372387439646162313272726e6b336a72303830666879306f6e33667378696171342e36756c63356e777069663734646c74357a316233396c64692e313063307464"]
+- id: gl-dynatrace-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule dynatrace-api-token, generated true positive, in its line"
+  text: "string dynatraceToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\";"
+  values: ["hex:33753361647061356331663133397272686139646b316367356b633764713372387439646162313272726e6b336a72303830666879306f6e33667378696171342e36756c63356e777069663734646c74357a316233396c64692e313063307464"]
+- id: gl-easypost-api-token-env
+  where: env
+  name: "EASYPOST_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule easypost-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:42466178356763614d48796e376753646f596e3330527435326d4a564c7652507834555a7249444c68444d477a77694a3278305071504b415a45"]
+- id: gl-easypost-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule easypost-api-token, generated true positive, in its line"
+  text: "EZAK_token: 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL'"
+  values: ["hex:42466178356763614d48796e376753646f596e3330527435326d4a564c7652507834555a7249444c68444d477a77694a3278305071504b415a45"]
+- id: gl-easypost-test-api-token-env
+  where: env
+  name: "EASYPOST_TEST_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule easypost-test-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:7a3070344b6641733263583148717934324864624c686d3036305455735847617a556e46774e63725979507a6f45336e50716f7851444b545a45"]
+- id: gl-easypost-test-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule easypost-test-api-token, generated true positive, in its line"
+  text: "  \"EZTKToken\" => \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:7a3070344b6641733263583148717934324864624c686d3036305455735847617a556e46774e63725979507a6f45336e50716f7851444b545a45"]
+- id: gl-etsy-access-token-env
+  where: env
+  name: "ETSY_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule etsy-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:666c3430696576737a357879666b616f3630653235703677"]
+- id: gl-etsy-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule etsy-access-token, generated true positive, in its line"
+  text: "ETSYToken=PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:666c3430696576737a357879666b616f3630653235703677"]
+- id: gl-facebook-secret-env
+  where: env
+  name: "FACEBOOK_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule facebook-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6538303532373261663732656331643664613839333331383364656132396665"]
+- id: gl-facebook-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule facebook-secret, generated true positive, in its line"
+  text: "facebook_TOKEN :::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:6538303532373261663732656331643664613839333331383364656132396665"]
+- id: gl-facebook-access-token-env
+  where: env
+  name: "FACEBOOK_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule facebook-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:674d6352374c353250694176626f4c446f4239715a4a526c2d59417c393237383434303431323036313139"]
+- id: gl-facebook-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule facebook-access-token, generated true positive, in its line"
+  text: "{\"facebook access_token\":\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA\",\"token_type\":\"bearer\"}"
+  values: ["hex:674d6352374c353250694176626f4c446f4239715a4a526c2d59417c393237383434303431323036313139"]
+- id: gl-facebook-page-access-token-env
+  where: env
+  name: "FACEBOOK_PAGE_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule facebook-page-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:445a59325655445541576c4e487a4543666a4266545135726976614b43334c72315556316f435a55724d4d7370787a39746c435a4c4e30517a4e6c43794646563942544d6850463232385131387a73614b57435a54544375746b56374467494d714c474432327451425979764f3969734657574175417755506f4e564770686455614836444579786f414171695954654756425a336d6a67435a52776c766c5531493547485854546a7468577a55664d7053523550425a71674a56666d31786d6977627365646f644e4272435a6479576c6873516c435a6e4d7a324e4757414f7a7266324f426b3942436e4f47394d414145"]
+- id: gl-facebook-page-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule facebook-page-access-token, generated true positive, in its line"
+  text: "- name: FACEBOOK_TOKEN\n\t\tvalue: \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\""
+  values: ["hex:7765614a4f4a496c657468496349677352747142514a6c6461516d4d36414667346c4d6f4549384572516f476733436f4a4d30333033377a7642415a51644f6161553146395537415a5855715841626f4e34566d5831564f435a4a3638326673666133646162314142633065736f45644543414145"]
+- id: gl-fastly-api-token-env
+  where: env
+  name: "FASTLY_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule fastly-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3474736c36727667387436393868666a726472376a343461626c797171677834"]
+- id: gl-fastly-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule fastly-api-token, generated true positive, in its line"
+  text: "var fastlyToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:3474736c36727667387436393868666a726472376a343461626c797171677834"]
+- id: gl-finicity-client-secret-env
+  where: env
+  name: "FINICITY_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule finicity-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLAN"
+  values: ["hex:67676e3170777a67366e79306335346774726c69"]
+- id: gl-finicity-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule finicity-client-secret, generated true positive, in its line"
+  text: "finicity_token: \"PLANTEDAPLANTEDAPLAN\""
+  values: ["hex:67676e3170777a67366e79306335346774726c69"]
+- id: gl-finicity-api-token-env
+  where: env
+  name: "FINICITY_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule finicity-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3233633865366433653438363235396334613262663738313439613636353366"]
+- id: gl-finicity-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule finicity-api-token, generated true positive, in its line"
+  text: "finicity_TOKEN ::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:3233633865366433653438363235396334613262663738313439613636353366"]
+- id: gl-flickr-access-token-env
+  where: env
+  name: "FLICKR_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule flickr-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:346f73676c6c3561363435327768386b76617336386e383473336968736d7731"]
+- id: gl-flickr-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule flickr-access-token, generated true positive, in its line"
+  text: "$flickrToken .= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:346f73676c6c3561363435327768386b76617336386e383473336968736d7731"]
+- id: gl-finnhub-access-token-env
+  where: env
+  name: "FINNHUB_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule finnhub-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLAN"
+  values: ["hex:61736e37766c76756a6631326c347a3735753865"]
+- id: gl-finnhub-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule finnhub-access-token, generated true positive, in its line"
+  text: "{\n    \"finnhub_token\": \"PLANTEDAPLANTEDAPLAN\"\n}"
+  values: ["hex:61736e37766c76756a6631326c347a3735753865"]
+- id: gl-flutterwave-public-key-env
+  where: env
+  name: "FLUTTERWAVE_PUBLIC_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule flutterwave-public-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:582d33313033623666663761626338633061613736633336363935353165626265622d545345545f4b425550574c46"]
+- id: gl-flutterwave-public-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule flutterwave-public-key, generated true positive, in its line"
+  text: "{\"config.ini\": \"FLUTTERWAVEPUBKEY_TOKEN=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:582d33313033623666663761626338633061613736633336363935353165626265622d545345545f4b425550574c46"]
+- id: gl-flutterwave-secret-key-env
+  where: env
+  name: "FLUTTERWAVE_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule flutterwave-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:582d36626266383734366565626339343833623335313165613864656138636663392d545345545f4b434553574c46"]
+- id: gl-flutterwave-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule flutterwave-secret-key, generated true positive, in its line"
+  text: "<flutterwavePubKeyToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\n</flutterwavePubKeyToken>"
+  values: ["hex:582d36626266383734366565626339343833623335313165613864656138636663392d545345545f4b434553574c46"]
+- id: gl-flutterwave-encryption-key-env
+  where: env
+  name: "FLUTTERWAVE_ENCRYPTION_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule flutterwave-encryption-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:3437313965393730313636392d545345545f4b434553574c46"]
+- id: gl-flutterwave-encryption-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule flutterwave-encryption-key, generated true positive, in its line"
+  text: "flutterwavePubKey_token: 'PLANTEDAPLANTEDAPLANTEDAP'"
+  values: ["hex:3437313965393730313636392d545345545f4b434553574c46"]
+- id: gl-flyio-access-token-env
+  where: env
+  name: "FLYIO_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule flyio-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:41794978333034374f47695f6c32717663795a4c6a7a4c6b557647484a756e2d416f376156637258666b7a5f316f66"]
+- id: gl-flyio-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule flyio-access-token, generated true positive, in its line"
+  text: "flyToken := `PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED`"
+  values: ["hex:41794978333034374f47695f6c32717663795a4c6a7a4c6b557647484a756e2d416f376156637258666b7a5f316f66"]
+- id: gl-frameio-api-token-env
+  where: env
+  name: "FRAMEIO_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule frameio-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:68336462386f6633643d667a6d6333706e316e36647a70633d386f6d38323037656336677a753674656965326c2d397465303835646c646c655f6735796961642d752d6f6966"]
+- id: gl-frameio-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule frameio-api-token, generated true positive, in its line"
+  text: "frameioToken = 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE'"
+  values: ["hex:68336462386f6633643d667a6d6333706e316e36647a70633d386f6d38323037656336677a753674656965326c2d397465303835646c646c655f6735796961642d752d6f6966"]
+- id: gl-freshbooks-access-token-env
+  where: env
+  name: "FRESHBOOKS_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule freshbooks-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:39646a6d786b756b6970776434346b716f6e656a613973696b726d653136366b666a763332676b67396b7965373274667a6b656b716977387675313277396236"]
+- id: gl-freshbooks-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule freshbooks-access-token, generated true positive, in its line"
+  text: "freshbooks_TOKEN ::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:39646a6d786b756b6970776434346b716f6e656a613973696b726d653136366b666a763332676b67396b7965373274667a6b656b716977387675313277396236"]
+- id: gl-gocardless-api-token-env
+  where: env
+  name: "GOCARDLESS_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gocardless-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:31677a67336a713261656971367a725f66783d68656f7667736876397936686c2d6e3336666f7a665f6576696c"]
+- id: gl-gocardless-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gocardless-api-token, generated true positive, in its line"
+  text: "gocardless_TOKEN = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\""
+  values: ["hex:31677a67336a713261656971367a725f66783d68656f7667736876397936686c2d6e3336666f7a665f6576696c"]
+- id: gl-gcp-api-key-env
+  where: env
+  name: "GCP_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule gcp-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:386a6a5a703633575f754f4130643351324479446e6537323046736264324135345238617a4941"]
+- id: gl-gcp-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gcp-api-key, generated true positive, in its line"
+  text: "String gcpToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\";"
+  values: ["hex:386a6a5a703633575f754f4130643351324479446e6537323046736264324135345238617a4941"]
+- id: gl-github-pat-env
+  where: env
+  name: "GITHUB_PAT"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-pat, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:336f383074726964347176383139336f61686d64397071746c75313963746f73737439365f706867"]
+- id: gl-github-pat-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-pat, generated true positive, in its line"
+  text: "github_TOKEN ::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:336f383074726964347176383139336f61686d64397071746c75313963746f73737439365f706867"]
+- id: gl-github-fine-grained-pat-env
+  where: env
+  name: "GITHUB_FINE_GRAINED_PAT"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-fine-grained-pat, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:7133356a6672347a317a3476756e61336a363978687a6436736a75326a7770346f32616a35636f676770696d697a6d6f31326a786a696b326a626a69753662613967356c6c3268793134737a6d733131646f5f7461705f627568746967"]
+- id: gl-github-fine-grained-pat-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-fine-grained-pat, generated true positive, in its line"
+  text: "githubToken=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:7133356a6672347a317a3476756e61336a363978687a6436736a75326a7770346f32616a35636f676770696d697a6d6f31326a786a696b326a626a69753662613967356c6c3268793134737a6d733131646f5f7461705f627568746967"]
+- id: gl-github-oauth-env
+  where: env
+  name: "GITHUB_OAUTH"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-oauth, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:36663377347475387430356966796a64687576733333746168753039736c377169366a355f6f6867"]
+- id: gl-github-oauth-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-oauth, generated true positive, in its line"
+  text: "githubToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:36663377347475387430356966796a64687576733333746168753039736c377169366a355f6f6867"]
+- id: gl-github-app-token-env
+  where: env
+  name: "GITHUB_APP_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-app-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:32686c74757a377a636a356873656d6e666a326763373470696c746339706b7530676b765f736867"]
+- id: gl-github-app-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-app-token, generated true positive, in its line"
+  text: "github_token: 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA'"
+  values: ["hex:32686c74757a377a636a356873656d6e666a326763373470696c746339706b7530676b765f736867"]
+- id: gl-github-refresh-token-env
+  where: env
+  name: "GITHUB_REFRESH_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-refresh-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:677332766868716a6d76306e627268636c7170377663327364643564646379766a61356d5f726867"]
+- id: gl-github-refresh-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule github-refresh-token, generated true positive, in its line"
+  text: "githubToken = PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:677332766868716a6d76306e627268636c7170377663327364643564646379766a61356d5f726867"]
+- id: gl-gitlab-cicd-job-token-env
+  where: env
+  name: "GITLAB_CICD_JOB_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-cicd-job-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3576666935366671667962687965386f646779395f376b6a31332d7462636c67"]
+- id: gl-gitlab-cicd-job-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-cicd-job-token, generated true positive, in its line"
+  text: "string gitlabToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\";"
+  values: ["hex:3576666935366671667962687965386f646779395f376b6a31332d7462636c67"]
+- id: gl-gitlab-deploy-token-env
+  where: env
+  name: "GITLAB_DEPLOY_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-deploy-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:79746c3530706d71367873313667356762696f712d74646c67"]
+- id: gl-gitlab-deploy-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-deploy-token, generated true positive, in its line"
+  text: "gitlab_api_token = \"PLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:79746c3530706d71367873313667356762696f712d74646c67"]
+- id: gl-gitlab-feature-flag-client-token-env
+  where: env
+  name: "GITLAB_FEATURE_FLAG_CLIENT_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-feature-flag-client-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:67796a63737473733370787361756631636e6b772d746366666c67"]
+- id: gl-gitlab-feature-flag-client-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-feature-flag-client-token, generated true positive, in its line"
+  text: "  \"gitlabToken\" => \"PLANTEDAPLANTEDAPLANTEDAPLA\""
+  values: ["hex:67796a63737473733370787361756631636e6b772d746366666c67"]
+- id: gl-gitlab-feed-token-env
+  where: env
+  name: "GITLAB_FEED_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-feed-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:3771726f377a30787769393162696374753732652d74666c67"]
+- id: gl-gitlab-feed-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-feed-token, generated true positive, in its line"
+  text: "gitlabToken = \"PLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:3771726f377a30787769393162696374753732652d74666c67"]
+- id: gl-gitlab-incoming-mail-token-env
+  where: env
+  name: "GITLAB_INCOMING_MAIL_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-incoming-mail-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:736839393674626f76666a6276707337676672396e763435772d746d696c67"]
+- id: gl-gitlab-incoming-mail-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-incoming-mail-token, generated true positive, in its line"
+  text: "gitlab_TOKEN = \"PLANTEDAPLANTEDAPLANTEDAPLANTED\""
+  values: ["hex:736839393674626f76666a6276707337676672396e763435772d746d696c67"]
+- id: gl-gitlab-kubernetes-agent-token-env
+  where: env
+  name: "GITLAB_KUBERNETES_AGENT_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-kubernetes-agent-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:72683462386e796d613979327a76666633796d73396c3132623377753261626b6f7a68746537793833316f7876326778716c2d746e6567616c67"]
+- id: gl-gitlab-kubernetes-agent-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-kubernetes-agent-token, generated true positive, in its line"
+  text: "  \"gitlabToken\" => \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:72683462386e796d613979327a76666633796d73396c3132623377753261626b6f7a68746537793833316f7876326778716c2d746e6567616c67"]
+- id: gl-gitlab-oauth-app-secret-env
+  where: env
+  name: "GITLAB_OAUTH_APP_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-oauth-app-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:7a746a6d75736437726f6d667870646571706d6f61316b3572306b36337474636e657564786d30713465797335706c32616b676871637368773166726c6673712d73616f6c67"]
+- id: gl-gitlab-oauth-app-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-oauth-app-secret, generated true positive, in its line"
+  text: "$gitlabToken .= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:7a746a6d75736437726f6d667870646571706d6f61316b3572306b36337474636e657564786d30713465797335706c32616b676871637368773166726c6673712d73616f6c67"]
+- id: gl-gitlab-pat-env
+  where: env
+  name: "GITLAB_PAT"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-pat, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:6d68386567736e6635617863346a7834796b38632d7461706c67"]
+- id: gl-gitlab-pat-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-pat, generated true positive, in its line"
+  text: "gitlabToken = \"PLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:6d68386567736e6635617863346a7834796b38632d7461706c67"]
+- id: gl-gitlab-pat-routable-env
+  where: env
+  name: "GITLAB_PAT_ROUTABLE"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-pat-routable, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:6e6b743768756531382e74366a766a6b6933736d7835616562617039683039797030646d692d7461706c67"]
+- id: gl-gitlab-pat-routable-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-pat-routable, generated true positive, in its line"
+  text: "gitlab_token: 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA'"
+  values: ["hex:6e6b743768756531382e74366a766a6b6933736d7835616562617039683039797030646d692d7461706c67"]
+- id: gl-gitlab-ptt-env
+  where: env
+  name: "GITLAB_PTT"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-ptt, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:316661326331396635386165343465363563393330313133323331306138373964393165303634662d7474706c67"]
+- id: gl-gitlab-ptt-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-ptt, generated true positive, in its line"
+  text: "var gitlabToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:316661326331396635386165343465363563393330313133323331306138373964393165303634662d7474706c67"]
+- id: gl-gitlab-rrt-env
+  where: env
+  name: "GITLAB_RRT"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-rrt, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:71626b6a653334396e6f64706d616578356f6370313439383433315247"]
+- id: gl-gitlab-rrt-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-rrt, generated true positive, in its line"
+  text: "gitlab_TOKEN = \"PLANTEDAPLANTEDAPLANTEDAPLANT\""
+  values: ["hex:71626b6a653334396e6f64706d616578356f6370313439383433315247"]
+- id: gl-gitlab-runner-authentication-token-env
+  where: env
+  name: "GITLAB_RUNNER_AUTHENTICATION_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-runner-authentication-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:3037303778316c727263707078326f37667469322d74726c67"]
+- id: gl-gitlab-runner-authentication-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-runner-authentication-token, generated true positive, in its line"
+  text: "gitlabToken = \"PLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:3037303778316c727263707078326f37667469322d74726c67"]
+- id: gl-gitlab-runner-authentication-token-routable-env
+  where: env
+  name: "GITLAB_RUNNER_AUTHENTICATION_TOKEN_ROUTABLE"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-runner-authentication-token-routable, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:3430367768347867372e7277787a7569337767683963766f64733133646d323630713672695f31742d74726c67"]
+- id: gl-gitlab-runner-authentication-token-routable-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-runner-authentication-token-routable, generated true positive, in its line"
+  text: "gitlab_TOKEN ::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\""
+  values: ["hex:3430367768347867372e7277787a7569337767683963766f64733133646d323630713672695f31742d74726c67"]
+- id: gl-gitlab-scim-token-env
+  where: env
+  name: "GITLAB_SCIM_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-scim-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:6437766e726f6b6a66676c32627139686d7136652d74616f736c67"]
+- id: gl-gitlab-scim-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-scim-token, generated true positive, in its line"
+  text: "$gitlabToken .= \"PLANTEDAPLANTEDAPLANTEDAPLA\""
+  values: ["hex:6437766e726f6b6a66676c32627139686d7136652d74616f736c67"]
+- id: gl-gitlab-session-cookie-env
+  where: env
+  name: "GITLAB_SESSION_COOKIE"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-session-cookie, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:32657375776e756c686f7575753074337077627532766e706a7a6e627a37396e3d6e6f69737365735f62616c7469675f"]
+- id: gl-gitlab-session-cookie-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitlab-session-cookie, generated true positive, in its line"
+  text: "gitlabToken := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:32657375776e756c686f7575753074337077627532766e706a7a6e627a37396e3d6e6f69737365735f62616c7469675f"]
+- id: gl-gitter-access-token-env
+  where: env
+  name: "GITTER_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitter-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:34347431716d6e646b5f69693534337774376671776b65332d6d6c2d387430383874747a6f666266"]
+- id: gl-gitter-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule gitter-access-token, generated true positive, in its line"
+  text: "var gitterToken string = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:34347431716d6e646b5f69693534337774376671776b65332d6d6c2d387430383874747a6f666266"]
+- id: gl-grafana-api-key-env
+  where: env
+  name: "GRAFANA_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule grafana-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:7a7a736c666633306875653031757278746d316d7635793866713172357432376f767869797831796f687835306a326f347370336561316476676737766f77716479716f7376696f6a49724a7965"]
+- id: gl-grafana-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule grafana-api-key, generated true positive, in its line"
+  text: "{\"config.ini\": \"GRAFANA-API-KEY_TOKEN=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:7a7a736c666633306875653031757278746d316d7635793866713172357432376f767869797831796f687835306a326f347370336561316476676737766f77716479716f7376696f6a49724a7965"]
+- id: gl-grafana-cloud-api-token-env
+  where: env
+  name: "GRAFANA_CLOUD_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule grafana-cloud-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3331733977317769387365697272746c78396e79736b666963333230337167775f636c67"]
+- id: gl-grafana-cloud-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule grafana-cloud-api-token, generated true positive, in its line"
+  text: "{\n    \"grafana-cloud-api-token_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\"\n}"
+  values: ["hex:3331733977317769387365697272746c78396e79736b666963333230337167775f636c67"]
+- id: gl-grafana-service-account-token-env
+  where: env
+  name: "GRAFANA_SERVICE_ACCOUNT_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule grafana-service-account-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:31613935366335395f71626237767a6a30773561667a69626777663730786f6f6468346c70683878375f61736c67"]
+- id: gl-grafana-service-account-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule grafana-service-account-token, generated true positive, in its line"
+  text: "grafana-service-account-token_token: 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE'"
+  values: ["hex:31613935366335395f71626237767a6a30773561667a69626777663730786f6f6468346c70683878375f61736c67"]
+- id: gl-harness-api-key-env
+  where: env
+  name: "HARNESS_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule harness-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:62366f396132746c39623738796a35766667706d2e6c6a67613239373270347333756a63747564346171306f702e63637a62727a3231327238767379646e7a666b7434712e746170"]
+- id: gl-harness-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule harness-api-key, generated true positive, in its line"
+  text: "$harnessToken .= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:62366f396132746c39623738796a35766667706d2e6c6a67613239373270347333756a63747564346171306f702e63637a62727a3231327238767379646e7a666b7434712e746170"]
+- id: gl-hashicorp-tf-api-token-env
+  where: env
+  name: "HASHICORP_TF_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule hashicorp-tf-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:7075616a787638655f37695f77396b3562357a706d663176647565793d376b667736327364693d7a646a39746b33787064356571686e3638356e34362e317673616c74612e6465336663306262353130646336"]
+- id: gl-hashicorp-tf-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule hashicorp-tf-api-token, generated true positive, in its line"
+  text: "hashicorpTokenToken = PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:7075616a787638655f37695f77396b3562357a706d663176647565793d376b667736327364693d7a646a39746b33787064356571686e3638356e34362e317673616c74612e6465336663306262353130646336"]
+- id: gl-heroku-api-key-env
+  where: env
+  name: "HEROKU_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule heroku-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3762383437313230613131302d643463652d363131642d356165392d6365303266363861"]
+- id: gl-heroku-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule heroku-api-key, generated true positive, in its line"
+  text: "herokuToken = PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3762383437313230613131302d643463652d363131642d356165392d6365303266363861"]
+- id: gl-heroku-api-key-v2-env
+  where: env
+  name: "HEROKU_API_KEY_V2"
+  secret: true
+  from: "gitleaks v8.30.1 rule heroku-api-key-v2, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:7a57745a61487368767a6d73386d4b7930502d665778775331756433584c3147474d50617576544a5f69674e5647646d3775777268515739785241412d554b5248"]
+- id: gl-heroku-api-key-v2-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule heroku-api-key-v2, generated true positive, in its line"
+  text: "string herokuToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\";"
+  values: ["hex:7a57745a61487368767a6d73386d4b7930502d665778775331756433584c3147474d50617576544a5f69674e5647646d3775777268515739785241412d554b5248"]
+- id: gl-hubspot-api-key-env
+  where: env
+  name: "HUBSPOT_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule hubspot-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3366663337663832316138352d316331352d643238302d343963392d3530363236663839"]
+- id: gl-hubspot-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule hubspot-api-key, generated true positive, in its line"
+  text: "hubspotToken=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3366663337663832316138352d316331352d643238302d343963392d3530363236663839"]
+- id: gl-huggingface-access-token-env
+  where: env
+  name: "HUGGINGFACE_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule huggingface-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:745a4b6c7945486768426c794c79624641527669726a61626f6d597866686641636d5f6668"]
+- id: gl-huggingface-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule huggingface-access-token, generated true positive, in its line"
+  text: "String huggingfaceToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\";"
+  values: ["hex:745a4b6c7945486768426c794c79624641527669726a61626f6d597866686641636d5f6668"]
+- id: gl-huggingface-organization-api-token-env
+  where: env
+  name: "HUGGINGFACE_ORGANIZATION_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule huggingface-organization-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:61797a41666c76596c67526e457364444251734d5253564845706f667449637164555f67726f5f697061"]
+- id: gl-huggingface-organization-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule huggingface-organization-api-token, generated true positive, in its line"
+  text: "huggingface_TOKEN :::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:61797a41666c76596c67526e457364444251734d5253564845706f667449637164555f67726f5f697061"]
+- id: gl-intercom-api-key-env
+  where: env
+  name: "INTERCOM_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule intercom-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:70383774736c6a6c326a7238783d776b6a39626d6366713833366a67346e316c65397a316430687570623362766f3964646e38326968306d392d676e"]
+- id: gl-intercom-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule intercom-api-key, generated true positive, in its line"
+  text: "  \"intercomToken\" => \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:70383774736c6a6c326a7238783d776b6a39626d6366713833366a67346e316c65397a316430687570623362766f3964646e38326968306d392d676e"]
+- id: gl-intra42-client-secret-env
+  where: env
+  name: "INTRA42_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule intra42-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:323561376265653831316539616133363135643934626163343634386362666266346534653134633038613662313832393630366161303236656366393063392d6475327434732d73"]
+- id: gl-intra42-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule intra42-client-secret, generated true positive, in its line"
+  text: "clientSecret := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:323561376265653831316539616133363135643934626163343634386362666266346534653134633038613662313832393630366161303236656366393063392d6475327434732d73"]
+- id: gl-jfrog-api-key-env
+  where: env
+  name: "JFROG_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule jfrog-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:796564696c73636f317271656474396d72616638773034746b6d7a6b3574703077667a636966616869626b327668737536677466726b6664717376663463353079327833366e6a756f"]
+- id: gl-jfrog-identity-token-env
+  where: env
+  name: "JFROG_IDENTITY_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule jfrog-identity-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:7a65386d706f3879326873706677346437683567336361346a7536703662776e38306233733263367831776b6a33346b786d68397866657879756a6370737635"]
+- id: gl-jfrog-identity-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule jfrog-identity-token, generated true positive, in its line"
+  text: "{\n    \"jfrog_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\"\n}"
+  values: ["hex:7a65386d706f3879326873706677346437683567336361346a7536703662776e38306233733263367831776b6a33346b786d68397866657879756a6370737635"]
+- id: gl-jwt-env
+  where: env
+  name: "JWT"
+  secret: true
+  from: "gitleaks v8.30.1 rule jwt, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:4546546a534c756e70642e43796a4b676a6d31695151464a756f567579652e455a59527344625932694638385a6a704b7965"]
+- id: gl-jwt-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule jwt, generated true positive, in its line"
+  text: "var jwtToken string = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:4546546a534c756e70642e43796a4b676a6d31695151464a756f567579652e455a59527344625932694638385a6a704b7965"]
+- id: gl-jwt-base64-env
+  where: env
+  name: "JWT_BASE64"
+  secret: true
+  from: "gitleaks v8.30.1 rule jwt-base64, generated true positive, bare"
+  text: "PLANTEDAPLAN"
+  values: ["hex:69426e614a424462744e6d61"]
+- id: gl-jwt-base64-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule jwt-base64, generated true positive, in its line"
+  text: "ZXlKPLANTEDAPLANSW1WNGNDSmRmUS5leUpwYzNNaU9pSnFiMlVpTEEwS0lDSmxlSEFpT2pFek1EQTRNVGt6T0RBc0RRb2dJbWgwZEhBNkx5OWxlR0Z0Y0d4bExtTnZiUzlwYzE5eWIyOTBJanAwY25WbGZRLmRCamZ0SmVaNENWUC1tQjkySzI3dWhiVUpVMXAxcl93VzFnRldGT0VqWGs="
+  values: ["hex:69426e614a424462744e6d61"]
+- id: gl-kraken-access-token-env
+  where: env
+  name: "KRAKEN_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule kraken-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:7862723862662d3574393472717568717972376f2f6c312b78326e6f372f71656c78747437763830656e7a663339782b7667323964672d382f76637236302d61366a6c722b2f3030316f397761762b5f"]
+- id: gl-kucoin-access-token-env
+  where: env
+  name: "KUCOIN_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule kucoin-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:363435396361666434633437653937393063633361653435"]
+- id: gl-kucoin-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule kucoin-access-token, generated true positive, in its line"
+  text: "kucoin_TOKEN ?= \"PLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:363435396361666434633437653937393063633361653435"]
+- id: gl-kucoin-secret-key-env
+  where: env
+  name: "KUCOIN_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule kucoin-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:6562646561303966663861332d653637342d343731332d636562392d3935646362326366"]
+- id: gl-kucoin-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule kucoin-secret-key, generated true positive, in its line"
+  text: "kucoinToken := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:6562646561303966663861332d653637342d343731332d636562392d3935646362326366"]
+- id: gl-launchdarkly-access-token-env
+  where: env
+  name: "LAUNCHDARKLY_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule launchdarkly-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:62326e646c686877786f327669783764686e6e37666c777a6a667a737632306f5f753d63643d6561"]
+- id: gl-linear-api-key-env
+  where: env
+  name: "LINEAR_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule linear-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:33727576776e6669766d74756c656c6f316468316f326b627638736d7664766d70657863686173715f6970615f6e696c"]
+- id: gl-linear-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule linear-api-key, generated true positive, in its line"
+  text: "linear_TOKEN := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:33727576776e6669766d74756c656c6f316468316f326b627638736d7664766d70657863686173715f6970615f6e696c"]
+- id: gl-linear-client-secret-env
+  where: env
+  name: "LINEAR_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule linear-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3131366139646366356530393661336239346562303032396131363666376433"]
+- id: gl-linear-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule linear-client-secret, generated true positive, in its line"
+  text: "linearToken = 'PLANTEDAPLANTEDAPLANTEDAPLANTEDA'"
+  values: ["hex:3131366139646366356530393661336239346562303032396131363666376433"]
+- id: gl-linkedin-client-id-env
+  where: env
+  name: "LINKEDIN_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule linkedin-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTE"
+  values: ["hex:7835736366717939333270337370"]
+- id: gl-linkedin-client-secret-env
+  where: env
+  name: "LINKEDIN_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule linkedin-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDA"
+  values: ["hex:67696b716f6375743271776a7163387a"]
+- id: gl-lob-api-key-env
+  where: env
+  name: "LOB_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule lob-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:37383830643864386561383232613062393038313533303334643261646465666439305f74736574"]
+- id: gl-lob-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule lob-api-key, generated true positive, in its line"
+  text: "lob_TOKEN := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:37383830643864386561383232613062393038313533303334643261646465666439305f74736574"]
+- id: gl-lob-pub-api-key-env
+  where: env
+  name: "LOB_PUB_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule lob-pub-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:333561336662326166333165643231373031636639363133366238353363655f6275705f74736574"]
+- id: gl-lob-pub-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule lob-pub-api-key, generated true positive, in its line"
+  text: "lobToken := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:333561336662326166333165643231373031636639363133366238353363655f6275705f74736574"]
+- id: gl-looker-client-id-env
+  where: env
+  name: "LOOKER_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule looker-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLAN"
+  values: ["hex:6669646b3030753662316e6d63323867616a7434"]
+- id: gl-looker-client-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule looker-client-id, generated true positive, in its line"
+  text: "looker_TOKEN ?= \"PLANTEDAPLANTEDAPLAN\""
+  values: ["hex:6669646b3030753662316e6d63323867616a7434"]
+- id: gl-looker-client-secret-env
+  where: env
+  name: "LOOKER_CLIENT_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule looker-client-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6b7a6b7275733338793179696f6437316638683233387435"]
+- id: gl-looker-client-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule looker-client-secret, generated true positive, in its line"
+  text: "looker_token: \"PLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:6b7a6b7275733338793179696f6437316638683233387435"]
+- id: gl-mailchimp-api-key-env
+  where: env
+  name: "MAILCHIMP_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailchimp-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:303273752d3833303566646263313435373330646566656234346333613332323134303465"]
+- id: gl-mailchimp-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailchimp-api-key, generated true positive, in its line"
+  text: "string mailchimpToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\";"
+  values: ["hex:303273752d3833303566646263313435373330646566656234346333613332323134303465"]
+- id: gl-mailgun-pub-key-env
+  where: env
+  name: "MAILGUN_PUB_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailgun-pub-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:61626431336366373938353335393536643861313034393934396661616465302d79656b627570"]
+- id: gl-mailgun-pub-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailgun-pub-key, generated true positive, in its line"
+  text: "mailgunToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\""
+  values: ["hex:61626431336366373938353335393536643861313034393934396661616465302d79656b627570"]
+- id: gl-mailgun-private-api-token-env
+  where: env
+  name: "MAILGUN_PRIVATE_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailgun-private-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:66396362666337643735346436333165643331333362663263333832623030652d79656b"]
+- id: gl-mailgun-private-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailgun-private-api-token, generated true positive, in its line"
+  text: "mailgunToken=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:66396362666337643735346436333165643331333362663263333832623030652d79656b"]
+- id: gl-mailgun-signing-key-env
+  where: env
+  name: "MAILGUN_SIGNING_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailgun-signing-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:33333333323232322d31313131303030302d3966393765656538663962643737633535613037303033313564616138353562"]
+- id: gl-mailgun-signing-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule mailgun-signing-key, generated true positive, in its line"
+  text: "mailgunToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:33333333323232322d31313131303030302d3966393765656538663962643737633535613037303033313564616138353562"]
+- id: gl-mapbox-api-token-env
+  where: env
+  name: "MAPBOX_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule mapbox-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:30336230746f6338706538357a35717a7333766167712e76367566396c367163703135616969636275686d616e3076386b3777626973313966326a727830343634717366787161386f6e6539393373323934352e6b70"]
+- id: gl-mapbox-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule mapbox-api-token, generated true positive, in its line"
+  text: "mapbox_token: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:30336230746f6338706538357a35717a7333766167712e76367566396c367163703135616969636275686d616e3076386b3777626973313966326a727830343634717366787161386f6e6539393373323934352e6b70"]
+- id: gl-mattermost-access-token-env
+  where: env
+  name: "MATTERMOST_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule mattermost-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:357479726c357069786e6d6735676c6335616539643131663673"]
+- id: gl-mattermost-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule mattermost-access-token, generated true positive, in its line"
+  text: "{\"config.ini\": \"MATTERMOST_TOKEN=PLANTEDAPLANTEDAPLANTEDAPL\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:357479726c357069786e6d6735676c6335616539643131663673"]
+- id: gl-maxmind-license-key-env
+  where: env
+  name: "MAXMIND_LICENSE_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule maxmind-license-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6b6d6d5f34614f3946497533616e4d67734b79336267777638754c596773555a385f5a7572663577"]
+- id: gl-maxmind-license-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule maxmind-license-key, generated true positive, in its line"
+  text: "maxmindToken=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6b6d6d5f34614f3946497533616e4d67734b79336267777638754c596773555a385f5a7572663577"]
+- id: gl-cisco-meraki-api-key-env
+  where: env
+  name: "CISCO_MERAKI_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule cisco-meraki-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:32333865363436343037373031633162656265656666626262366265316331396433656366303465"]
+- id: gl-cisco-meraki-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule cisco-meraki-api-key, generated true positive, in its line"
+  text: "meraki_TOKEN ::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:32333865363436343037373031633162656265656666626262366265316331396433656366303465"]
+- id: gl-messagebird-api-token-env
+  where: env
+  name: "MESSAGEBIRD_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule messagebird-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:61756b6671687765693932356d706b71653265676172753166"]
+- id: gl-messagebird-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule messagebird-api-token, generated true positive, in its line"
+  text: "messagebird_TOKEN ?= \"PLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:61756b6671687765693932356d706b71653265676172753166"]
+- id: gl-messagebird-client-id-env
+  where: env
+  name: "MESSAGEBIRD_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule messagebird-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:4241303938373635343332312d444342412d444342412d444342412d3837363534333231"]
+- id: gl-messagebird-client-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule messagebird-client-id, generated true positive, in its line"
+  text: "MessageBird_TOKEN := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:4241303938373635343332312d444342412d444342412d444342412d3837363534333231"]
+- id: gl-netlify-access-token-env
+  where: env
+  name: "NETLIFY_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule netlify-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:3d636833763462706b686b7232347973316b7778326b775f7a626e686734676279777231396c7839"]
+- id: gl-netlify-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule netlify-access-token, generated true positive, in its line"
+  text: "netlify_token: \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:3d636833763462706b686b7232347973316b7778326b775f7a626e686734676279777231396c7839"]
+- id: gl-new-relic-user-api-key-env
+  where: env
+  name: "NEW_RELIC_USER_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-user-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:327a697a686e6568766a7a33313562317778316a386335686d6a6b2d4b41524e"]
+- id: gl-new-relic-user-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-user-api-key, generated true positive, in its line"
+  text: "new-relicToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:327a697a686e6568766a7a33313562317778316a386335686d6a6b2d4b41524e"]
+- id: gl-new-relic-user-api-id-env
+  where: env
+  name: "NEW_RELIC_USER_API_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-user-api-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:69786a3737686a6f6b64383672786e6431797962306b326f39716e34616975356d326e747965633839746972783968773374347073773232736531776d716869"]
+- id: gl-new-relic-user-api-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-user-api-id, generated true positive, in its line"
+  text: "{\n    \"new-relic_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\"\n}"
+  values: ["hex:69786a3737686a6f6b64383672786e6431797962306b326f39716e34616975356d326e747965633839746972783968773374347073773232736531776d716869"]
+- id: gl-new-relic-browser-api-token-env
+  where: env
+  name: "NEW_RELIC_BROWSER_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-browser-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:656237656262363837373138326138383739622d534a524e"]
+- id: gl-new-relic-browser-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-browser-api-token, generated true positive, in its line"
+  text: "new-relicToken = PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:656237656262363837373138326138383739622d534a524e"]
+- id: gl-new-relic-insert-key-env
+  where: env
+  name: "NEW_RELIC_INSERT_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-insert-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:64386634396139656536333831363337653637333662626138623432396230392d4949524e"]
+- id: gl-new-relic-insert-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule new-relic-insert-key, generated true positive, in its line"
+  text: "String new-relicToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\";"
+  values: ["hex:64386634396139656536333831363337653637333662626138623432396230392d4949524e"]
+- id: gl-notion-api-token-env
+  where: env
+  name: "NOTION_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule notion-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:763761557a736f32744e6664387776507766656b644a4531323463415454454257763932373135313637343635345f6e746e"]
+- id: gl-npm-access-token-env
+  where: env
+  name: "NPM_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule npm-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:776374746279633479693470306d7865723734693969793031333639703273796d7361755f6d706e"]
+- id: gl-npm-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule npm-access-token, generated true positive, in its line"
+  text: "npmAccessTokenToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:776374746279633479693470306d7865723734693969793031333639703273796d7361755f6d706e"]
+- id: gl-nytimes-access-token-env
+  where: env
+  name: "NYTIMES_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule nytimes-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:687765657475347874796c6435313431353732366c693136687a74626f396763"]
+- id: gl-nytimes-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule nytimes-access-token, generated true positive, in its line"
+  text: "{\"config.ini\": \"NYTIMES_TOKEN=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:687765657475347874796c6435313431353732366c693136687a74626f396763"]
+- id: gl-octopus-deploy-api-key-env
+  where: env
+  name: "OCTOPUS_DEPLOY_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule octopus-deploy-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:53384c4e364f4d455a4f30564a464649504c353337514b4f54352d495041"]
+- id: gl-octopus-deploy-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule octopus-deploy-api-key, generated true positive, in its line"
+  text: "octopus_api_token = \"PLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:53384c4e364f4d455a4f30564a464649504c353337514b4f54352d495041"]
+- id: gl-okta-access-token-env
+  where: env
+  name: "OKTA_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule okta-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:3545746d59646d6651315558564c4f72305770725854766948746d34784d375830515275644973563030"]
+- id: gl-okta-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule okta-access-token, generated true positive, in its line"
+  text: "<oktaToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\n</oktaToken>"
+  values: ["hex:3545746d59646d6651315558564c4f72305770725854766948746d34784d375830515275644973563030"]
+- id: gl-openai-api-key-env
+  where: env
+  name: "OPENAI_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule openai-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:6b646d7a6a686b6e66766c716133616c6b6564614a466b626c4233547979776a7a7461787538376d75616c6f763077702d6b73"]
+- id: gl-openai-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule openai-api-key, generated true positive, in its line"
+  text: "openaiApiKeyToken := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA\""
+  values: ["hex:6b646d7a6a686b6e66766c716133616c6b6564614a466b626c4233547979776a7a7461787538376d75616c6f763077702d6b73"]
+- id: gl-openshift-user-token-env
+  where: env
+  name: "OPENSHIFT_USER_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule openshift-user-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:7146755f456f62425649397073457a466764515a78645369436c58487961764276543165427a6831796b637e363532616873"]
+- id: gl-openshift-user-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule openshift-user-token, generated true positive, in its line"
+  text: "{\n    \"oc_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\"\n}"
+  values: ["hex:7146755f456f62425649397073457a466764515a78645369436c58487961764276543165427a6831796b637e363532616873"]
+- id: gl-perplexity-api-key-env
+  where: env
+  name: "PERPLEXITY_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule perplexity-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:546532544c4256473267586243414a794b51454f4765517a57456133373438327869735852374a7534303069396d37642d786c7070"]
+- id: gl-perplexity-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule perplexity-api-key, generated true positive, in its line"
+  text: "$perplexityToken .= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT'\""
+  values: ["hex:546532544c4256473267586243414a794b51454f4765517a57456133373438327869735852374a7534303069396d37642d786c7070"]
+- id: gl-plaid-client-id-env
+  where: env
+  name: "PLAID_CLIENT_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule plaid-client-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:4374656d5532636445533172756d753258694b6368567458"]
+- id: gl-plaid-client-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule plaid-client-id, generated true positive, in its line"
+  text: "plaidToken = \"PLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:4374656d5532636445533172756d753258694b6368567458"]
+- id: gl-plaid-secret-key-env
+  where: env
+  name: "PLAID_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule plaid-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:72326132776e726569686d34373464776a6e653236376e34726275613864"]
+- id: gl-plaid-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule plaid-secret-key, generated true positive, in its line"
+  text: "plaidToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:72326132776e726569686d34373464776a6e653236376e34726275613864"]
+- id: gl-plaid-api-token-env
+  where: env
+  name: "PLAID_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule plaid-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:3361356435333932303265352d353463642d383738312d363931652d61633234663737312d786f62646e61732d737365636361"]
+- id: gl-plaid-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule plaid-api-token, generated true positive, in its line"
+  text: "plaid_token: 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA'"
+  values: ["hex:3361356435333932303265352d353463642d383738312d363931652d61633234663737312d786f62646e61732d737365636361"]
+- id: gl-planetscale-password-env
+  where: env
+  name: "PLANETSCALE_PASSWORD"
+  secret: true
+  from: "gitleaks v8.30.1 rule planetscale-password, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:7435346a6c3474776833347335717078386a6a6162337a396b743d68726e63795f77705f656c61637370"]
+- id: gl-planetscale-password-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule planetscale-password, generated true positive, in its line"
+  text: "System.setProperty(\"PLANETSCALE_TOKEN\", \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\")"
+  values: ["hex:7435346a6c3474776833347335717078386a6a6162337a396b743d68726e63795f77705f656c61637370"]
+- id: gl-planetscale-api-token-env
+  where: env
+  name: "PLANETSCALE_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule planetscale-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:79386d6c686e70717374356a317a692d6678736f357a717a7a6b6e35326a71335f6e6b745f656c61637370"]
+- id: gl-planetscale-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule planetscale-api-token, generated true positive, in its line"
+  text: "String planetScaleToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA\";"
+  values: ["hex:79386d6c686e70717374356a317a692d6678736f357a717a7a6b6e35326a71335f6e6b745f656c61637370"]
+- id: gl-planetscale-oauth-token-env
+  where: env
+  name: "PLANETSCALE_OAUTH_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule planetscale-oauth-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:326234737a6a39373161387236767965382d61633d33643679697a306e3266655f687475616f5f656c61637370"]
+- id: gl-planetscale-oauth-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule planetscale-oauth-token, generated true positive, in its line"
+  text: "{\"config.ini\": \"PLANETSCALE_TOKEN=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:326234737a6a39373161387236767965382d61633d33643679697a306e3266655f687475616f5f656c61637370"]
+- id: gl-postman-api-token-env
+  where: env
+  name: "POSTMAN_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule postman-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:633038353130376239346266663362336461323461333339313266393564363962302d6362663261613733326533656532633265653836613439322d4b414d50"]
+- id: gl-postman-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule postman-api-token, generated true positive, in its line"
+  text: "postmanAPItokenToken=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:633038353130376239346266663362336461323461333339313266393564363962302d6362663261613733326533656532633265653836613439322d4b414d50"]
+- id: gl-prefect-api-token-env
+  where: env
+  name: "PREFECT_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule prefect-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6967796561383532666d317a6a6a737a3176333163776c776d6c793637746d35676364655f756e70"]
+- id: gl-prefect-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule prefect-api-token, generated true positive, in its line"
+  text: "<api-tokenToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\n</api-tokenToken>"
+  values: ["hex:6967796561383532666d317a6a6a737a3176333163776c776d6c793637746d35676364655f756e70"]
+- id: gl-privateai-api-token-env
+  where: env
+  name: "PRIVATEAI_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule privateai-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:34726933367577716b6f663933676d356c6a666e697869646666346e6c6f6462"]
+- id: gl-privateai-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule privateai-api-token, generated true positive, in its line"
+  text: "privateai_api_token = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:34726933367577716b6f663933676d356c6a666e697869646666346e6c6f6462"]
+- id: gl-private-key-env
+  where: env
+  name: "PRIVATE_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule private-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:2d2d2d2d2d59454b204554415649525020444e452d2d2d2d2d0a3d49587a5a36356b586f6844416759634c6552493431734b0a386453594b77646b574134434144514142496f41414567416a53676777634b4243534141464551414230773947696b68716b67424e414441424951764549494d0a2d2d2d2d2d59454b2045544156495250204e494745422d2d2d2d2d"]
+- id: gl-private-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule private-key, generated true positive, in its line"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\n"
+  values: ["hex:2d2d2d2d2d59454b20455441564952502041535220444e452d2d2d2d2d0a3d593669534543796a514d74455570427979324334674243564173327934436948505455342f374151597273525039754658734d355278790a33464532395179346633315039686f4c3744425a2b2b516d457a534b502f74594c4c38396d3458532b696c384f2f366e41455141434b4141424951704549494d0a2d2d2d2d2d59454b204554415649525020415352204e494745422d2d2d2d2d"]
+- id: gl-pulumi-api-token-env
+  where: env
+  name: "PULUMI_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule pulumi-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:313163313136623963663863363838316334323931356331663565363063303330346336663933642d6c7570"]
+- id: gl-pulumi-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule pulumi-api-token, generated true positive, in its line"
+  text: "  \"pulumi-api-tokenToken\" => \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:313163313136623963663863363838316334323931356331663565363063303330346336663933642d6c7570"]
+- id: gl-pypi-upload-token-env
+  where: env
+  name: "PYPI_UPLOAD_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule pypi-upload-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:33346332363832333334663335666438653735393039386130356237646166306535313836396338613032333461343730316535333034613863643063356365636d6376355361776c4863494567412d69707970"]
+- id: gl-pypi-upload-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule pypi-upload-token, generated true positive, in its line"
+  text: "pypiToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:33346332363832333334663335666438653735393039386130356237646166306535313836396338613032333461343730316535333034613863643063356365636d6376355361776c4863494567412d69707970"]
+- id: gl-rapidapi-access-token-env
+  where: env
+  name: "RAPIDAPI_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule rapidapi-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:73366b737a68725f757939346c637a306b667161646d64326169786666647471307671773775756c31632d777970397a6c6b"]
+- id: gl-readme-api-token-env
+  where: env
+  name: "README_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule readme-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:3065667666367568786b663971756e6d396173793564756571746f7a67776d373561667569723177676f67366c3069357371687173367465317a74317537353764686674687a5f656d6472"]
+- id: gl-readme-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule readme-api-token, generated true positive, in its line"
+  text: "api-tokenToken=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values: ["hex:3065667666367568786b663971756e6d396173793564756571746f7a67776d373561667569723177676f67366c3069357371687173367465317a74317537353764686674687a5f656d6472"]
+- id: gl-rubygems-api-token-env
+  where: env
+  name: "RUBYGEMS_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule rubygems-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:6163666463666430333062356133393436643364306165626139353962323165353839613463383231313233313637395f736d656779627572"]
+- id: gl-rubygems-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule rubygems-api-token, generated true positive, in its line"
+  text: "rubygemsAPIToken_token: \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:6163666463666430333062356133393436643364306165626139353962323165353839613463383231313233313637395f736d656779627572"]
+- id: gl-scalingo-api-token-env
+  where: env
+  name: "SCALINGO_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule scalingo-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:6179783036356634676930726a7668325f6b6232633269636665706474712d3269376e6b387571637267656d7935616d2d73752d6b74"]
+- id: gl-scalingo-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule scalingo-api-token, generated true positive, in its line"
+  text: "scalingoToken = 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE'"
+  values: ["hex:6179783036356634676930726a7668325f6b6232633269636665706474712d3269376e6b387571637267656d7935616d2d73752d6b74"]
+- id: gl-sendbird-access-id-env
+  where: env
+  name: "SENDBIRD_ACCESS_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendbird-access-id, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3538333735393764336239662d646435352d636165632d353830312d6135393438373338"]
+- id: gl-sendbird-access-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendbird-access-id, generated true positive, in its line"
+  text: "String sendbirdToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\";"
+  values: ["hex:3538333735393764336239662d646435352d636165632d353830312d6135393438373338"]
+- id: gl-sendbird-access-token-env
+  where: env
+  name: "SENDBIRD_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendbird-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:63343363376362633630303130376338393737316639636333356264316334333264616239633965"]
+- id: gl-sendbird-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendbird-access-token, generated true positive, in its line"
+  text: "<sendbirdToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\n</sendbirdToken>"
+  values: ["hex:63343363376362633630303130376338393737316639636333356264316334333264616239633965"]
+- id: gl-sendgrid-api-token-env
+  where: env
+  name: "SENDGRID_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendgrid-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:6c703031676131306b747a396c652d74333d713d71696a367671386a61612d796f7674733562777264686168345f33627631787a616d6861706d3769713979625f362e4753"]
+- id: gl-sendgrid-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendgrid-api-token, generated true positive, in its line"
+  text: "sengridAPIToken_TOKEN ::= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\""
+  values: ["hex:6c703031676131306b747a396c652d74333d713d71696a367671386a61612d796f7674733562777264686168345f33627631787a616d6861706d3769713979625f362e4753"]
+- id: gl-sendinblue-api-token-env
+  where: env
+  name: "SENDINBLUE_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendinblue-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:793333706a6f6f797a7864706c7630712d333662323032353862656533363061613663376337316137346438353262386636343861333861613266643633363162326230663864386232303064383761642d62697379656b78"]
+- id: gl-sendinblue-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sendinblue-api-token, generated true positive, in its line"
+  text: "sendinblue_token: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:793333706a6f6f797a7864706c7630712d333662323032353862656533363061613663376337316137346438353262386636343861333861613266643633363162326230663864386232303064383761642d62697379656b78"]
+- id: gl-sentry-access-token-env
+  where: env
+  name: "SENTRY_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sentry-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:64363235656461376234666664386364363066306631386138366163646538366336303765383562383061663730323238643632393830336232666565383738"]
+- id: gl-sentry-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sentry-access-token, generated true positive, in its line"
+  text: "sentryToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:64363235656461376234666664386364363066306631386138366163646538366336303765383562383061663730323238643632393830336232666565383738"]
+- id: gl-sentry-org-token-env
+  where: env
+  name: "SENTRY_ORG_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sentry-org-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:22496d4e695a544f6a52474e7851574f6a426a4e6c4a6d4e3245474e6a52545a794d7a4e33417a596b4a7a4e5f394a536579526e626c4e6e493649795a79396d497349434d7741444f3651336376684762684e32627339794c3641486430686d493649436279563358753957616e566d636977436273566e623649436279566e49736b544e346b6a4e754d444e31597a4d7a63444f32456a4f69515859704a79655f737972746e73"]
+- id: gl-sentry-org-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sentry-org-token, generated true positive, in its line"
+  text: "string sentryToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA;"
+  values: ["hex:22496d4e695a544f6a52474e7851574f6a426a4e6c4a6d4e3245474e6a52545a794d7a4e33417a596b4a7a4e5f394a536579526e626c4e6e493649795a79396d497349434d7741444f3651336376684762684e32627339794c3641486430686d493649436279563358753957616e566d636977436273566e623649436279566e49736b544e346b6a4e754d444e31597a4d7a63444f32456a4f69515859704a79655f737972746e73"]
+- id: gl-sentry-user-token-env
+  where: env
+  name: "SENTRY_USER_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sentry-user-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:613031393661383664306635663638633265306364666439663233373535333334656636633766646532346434323537356336663930353963616531326131385f757972746e73"]
+- id: gl-sentry-user-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sentry-user-token, generated true positive, in its line"
+  text: "  \"sentryToken\" => \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\""
+  values: ["hex:613031393661383664306635663638633265306364666439663233373535333334656636633766646532346434323537356336663930353963616531326131385f757972746e73"]
+- id: gl-settlemint-application-access-token-env
+  where: env
+  name: "SETTLEMINT_APPLICATION_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule settlemint-application-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTED"
+  values: ["hex:65336937736a78656972616d38616b715f7461615f6d73"]
+- id: gl-settlemint-application-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule settlemint-application-access-token, generated true positive, in its line"
+  text: "settlemintToken_TOKEN ::= \"PLANTEDAPLANTEDAPLANTED\""
+  values: ["hex:65336937736a78656972616d38616b715f7461615f6d73"]
+- id: gl-settlemint-personal-access-token-env
+  where: env
+  name: "SETTLEMINT_PERSONAL_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule settlemint-personal-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTED"
+  values: ["hex:3677306d326f377a7271786873757a7a5f7461705f6d73"]
+- id: gl-settlemint-personal-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule settlemint-personal-access-token, generated true positive, in its line"
+  text: "{\n    \"settlemintToken_token\": \"PLANTEDAPLANTEDAPLANTED\"\n}"
+  values: ["hex:3677306d326f377a7271786873757a7a5f7461705f6d73"]
+- id: gl-settlemint-service-access-token-env
+  where: env
+  name: "SETTLEMINT_SERVICE_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule settlemint-service-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTED"
+  values: ["hex:6274387a7a6168757a713536306668735f7461735f6d73"]
+- id: gl-settlemint-service-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule settlemint-service-access-token, generated true positive, in its line"
+  text: "String settlemintTokenToken = \"PLANTEDAPLANTEDAPLANTED\";"
+  values: ["hex:6274387a7a6168757a713536306668735f7461735f6d73"]
+- id: gl-shippo-api-token-env
+  where: env
+  name: "SHIPPO_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule shippo-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:613563393166333666343766333831303134323962393937363363626266623330323466386635345f6576696c5f6f7070696873"]
+- id: gl-shippo-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule shippo-api-token, generated true positive, in its line"
+  text: "{\"config.ini\": \"SHIPPO_TOKEN=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:613563393166333666343766333831303134323962393937363363626266623330323466386635345f6576696c5f6f7070696873"]
+- id: gl-shopify-access-token-env
+  where: env
+  name: "SHOPIFY_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:36376539633565323735373166386336643433646266353339363230373964665f7461706873"]
+- id: gl-shopify-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-access-token, generated true positive, in its line"
+  text: "shopifyToken = PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:36376539633565323735373166386336643433646266353339363230373964665f7461706873"]
+- id: gl-shopify-custom-access-token-env
+  where: env
+  name: "SHOPIFY_CUSTOM_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-custom-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:62353132303533383739386631646435633061313033393231656261636539645f6163706873"]
+- id: gl-shopify-custom-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-custom-access-token, generated true positive, in its line"
+  text: "string shopifyToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\";"
+  values: ["hex:62353132303533383739386631646435633061313033393231656261636539645f6163706873"]
+- id: gl-shopify-private-app-access-token-env
+  where: env
+  name: "SHOPIFY_PRIVATE_APP_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-private-app-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:35626565623437346635363734353963346138306461623939373832653065665f6170706873"]
+- id: gl-shopify-private-app-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-private-app-access-token, generated true positive, in its line"
+  text: "<shopifyToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\n</shopifyToken>"
+  values: ["hex:35626565623437346635363734353963346138306461623939373832653065665f6170706873"]
+- id: gl-shopify-shared-secret-env
+  where: env
+  name: "SHOPIFY_SHARED_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-shared-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:61323963653465616661633936366535323637346565666261316162616438305f7373706873"]
+- id: gl-shopify-shared-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule shopify-shared-secret, generated true positive, in its line"
+  text: "shopify_TOKEN = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:61323963653465616661633936366535323637346565666261316162616438305f7373706873"]
+- id: gl-sidekiq-secret-env
+  where: env
+  name: "SIDEKIQ_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule sidekiq-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAP"
+  values: ["hex:33646533333634613a3262333263316331"]
+- id: gl-sidekiq-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sidekiq-secret, generated true positive, in its line"
+  text: "BUNDLE_ENTERPRISE__CONTRIBSYS__COMToken=\"PLANTEDAPLANTEDAP\""
+  values: ["hex:33646533333634613a3262333263316331"]
+- id: gl-sidekiq-sensitive-url-env
+  where: env
+  name: "SIDEKIQ_SENSITIVE_URL"
+  secret: true
+  from: "gitleaks v8.30.1 rule sidekiq-sensitive-url, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAP"
+  values: ["hex:66656562646165643a6562616265666163"]
+- id: gl-sidekiq-sensitive-url-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sidekiq-sensitive-url, generated true positive, in its line"
+  text: "https://PLANTEDAPLANTEDAP«@»gems.contribsys.com/"
+  values: ["hex:66656562646165643a6562616265666163"]
+- id: gl-slack-bot-token-env
+  where: env
+  name: "SLACK_BOT_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-bot-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:4470795559717a473643735644587a71486f514446776b472d323536393837353335343633322d3633373234353633323138372d62786f78"]
+- id: gl-slack-bot-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-bot-token, generated true positive, in its line"
+  text: "{\n    \"bot_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\"\n}"
+  values: ["hex:4470795559717a473643735644587a71486f514446776b472d323536393837353335343633322d3633373234353633323138372d62786f78"]
+- id: gl-slack-user-token-env
+  where: env
+  name: "SLACK_USER_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-user-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:66653637343934333730626635623666393961373135316536356162383037652d31303338363939303635342d343537363934303233312d35313932373334383631342d70786f78"]
+- id: gl-slack-user-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-user-token, generated true positive, in its line"
+  text: "$userToken .= \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:66653637343934333730626635623666393961373135316536356162383037652d31303338363939303635342d343537363934303233312d35313932373334383631342d70786f78"]
+- id: gl-slack-app-token-env
+  where: env
+  name: "SLACK_APP_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-app-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:653535623562653937386164313530646165396139626361313937343336336135373536653038643736376237386539313862653762346631316136623031362d373932333737323735313731352d4c443253544746323530412d312d70706178"]
+- id: gl-slack-app-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-app-token, generated true positive, in its line"
+  text: "var slackToken string = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:653535623562653937386164313530646165396139626361313937343336336135373536653038643736376237386539313862653762346631316136623031362d373932333737323735313731352d4c443253544746323530412d312d70706178"]
+- id: gl-slack-config-access-token-env
+  where: env
+  name: "SLACK_CONFIG_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-config-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:516a4d78516d597745444e6a4e6d4e6c527a4d7855474d695a444e6a4e444f695a545a7951575a32557a596856575a6c567a4e785532593549444d6d64445a3067544e7749474d7a49575a31496d5a6a42544d6868544c78557a4e3559444f7959544f7945444e3130434d34416a4e3551544e33416a4d3445544e7463544d34676a4e3059444e35556a4e7a30694e3345444d3045444e7751544d304d544c7930694d2d312d70786f782e65786f78"]
+- id: gl-slack-config-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-config-access-token, generated true positive, in its line"
+  text: "accessToken = PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:516a4d78516d597745444e6a4e6d4e6c527a4d7855474d695a444e6a4e444f695a545a7951575a32557a596856575a6c567a4e785532593549444d6d64445a3067544e7749474d7a49575a31496d5a6a42544d6868544c78557a4e3559444f7959544f7945444e3130434d34416a4e3551544e33416a4d3445544e7463544d34676a4e3059444e35556a4e7a30694e3345444d3045444e7751544d304d544c7930694d2d312d70786f782e65786f78"]
+- id: gl-slack-config-refresh-token-env
+  where: env
+  name: "SLACK_CONFIG_REFRESH_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-config-refresh-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:674d344d474f314d57593267544e3559474f6c4e544f6a64444e7951324e7a676a596842444f6d566a5a35416a5978417a59684e444f6a4a57597759445a6c46474f3245575a6b68545a6c46544f6b46474d35416a4d74597a4d3359444d3049444e3445444f7855544c30457a4e786b6a4e7955544d3455544d3130794d7863544d30516a4d77637a4e784d544c7830794d2d312d65786f78"]
+- id: gl-slack-config-refresh-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-config-refresh-token, generated true positive, in its line"
+  text: "{\"config.ini\": \"REFRESH_TOKEN=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\\nBACKUP_ENABLED=true\"}"
+  values: ["hex:674d344d474f314d57593267544e3559474f6c4e544f6a64444e7951324e7a676a596842444f6d566a5a35416a5978417a59684e444f6a4a57597759445a6c46474f3245575a6b68545a6c46544f6b46474d35416a4d74597a4d3359444d3049444e3445444f7855544c30457a4e786b6a4e7955544d3455544d3130794d7863544d30516a4d77637a4e784d544c7830794d2d312d65786f78"]
+- id: gl-slack-legacy-bot-token-env
+  where: env
+  name: "SLACK_LEGACY_BOT_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-legacy-bot-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:31737637356934714f374e387638307438464d64647147462d3436353630323439353336322d62786f78"]
+- id: gl-slack-legacy-bot-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-legacy-bot-token, generated true positive, in its line"
+  text: "slack_token: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:31737637356934714f374e387638307438464d64647147462d3436353630323439353336322d62786f78"]
+- id: gl-slack-legacy-workspace-token-env
+  where: env
+  name: "SLACK_LEGACY_WORKSPACE_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-legacy-workspace-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDA"
+  values: ["hex:3131313131313131352d322d61786f78"]
+- id: gl-slack-legacy-workspace-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-legacy-workspace-token, generated true positive, in its line"
+  text: "slack_TOKEN ?= \"PLANTEDAPLANTEDA-31111111111-3111111111111-e039d02840a0b9379c\""
+  values: ["hex:3131313131313131352d322d61786f78"]
+- id: gl-slack-legacy-token-env
+  where: env
+  name: "SLACK_LEGACY_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-legacy-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:316536356162383037652d313033383639393036352d3435363934303233312d3835313932373334383631342d73786f78"]
+- id: gl-slack-legacy-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-legacy-token, generated true positive, in its line"
+  text: "slackToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAP\""
+  values: ["hex:316536356162383037652d313033383639393036352d3435363934303233312d3835313932373334383631342d73786f78"]
+- id: gl-slack-webhook-url-env
+  where: env
+  name: "SLACK_WEBHOOK_URL"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-webhook-url, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:6f7a343470646e6b7a63327076787539676c30727479363274616c38746770653234326e7533686d376e78762f73656369767265732f6d6f632e6b63616c732e736b6f6f68"]
+- id: gl-slack-webhook-url-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule slack-webhook-url, generated true positive, in its line"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLwBtaqbN6OW9"
+  values: ["hex:6d50686b43657233306d5636462f3734373031323630383133323036363234342f414137464142334a3430412f5a48473147334d363130542f73776f6c666b726f772f6d6f632e6b63616c732e736b6f6f682f2f3a7370747468"]
+- id: gl-snyk-api-token-env
+  where: env
+  name: "SNYK_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule snyk-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:4241303938373635343332312d444342412d444342412d444342412d3837363534333231"]
+- id: gl-snyk-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule snyk-api-token, generated true positive, in its line"
+  text: "snykToken = PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:4241303938373635343332312d444342412d444342412d444342412d3837363534333231"]
+- id: gl-sonar-api-token-env
+  where: env
+  name: "SONAR_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sonar-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:38373635343332314846454443424130393837363534333231484645444342413837363534333231"]
+- id: gl-sonar-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sonar-api-token, generated true positive, in its line"
+  text: "string sonarToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\";"
+  values: ["hex:38373635343332314846454443424130393837363534333231484645444342413837363534333231"]
+- id: gl-stripe-access-token-env
+  where: env
+  name: "STRIPE_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule stripe-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:717a327563623830307062303633726c7a6b626e387634673166737061645f747365745f6b73"]
+- id: gl-stripe-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule stripe-access-token, generated true positive, in its line"
+  text: "stripeToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:717a327563623830307062303633726c7a6b626e387634673166737061645f747365745f6b73"]
+- id: gl-square-access-token-env
+  where: env
+  name: "SQUARE_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule square-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:644f513262517933796b4c462d696e436e6f474662372d707461307173"]
+- id: gl-square-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule square-access-token, generated true positive, in its line"
+  text: "square_TOKEN ?= \"PLANTEDAPLANTEDAPLANTEDAPLANT\""
+  values: ["hex:644f513262517933796b4c462d696e436e6f474662372d707461307173"]
+- id: gl-squarespace-access-token-env
+  where: env
+  name: "SQUARESPACE_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule squarespace-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3239623431303937613637332d353038352d353665352d643333342d3564363836393230"]
+- id: gl-squarespace-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule squarespace-access-token, generated true positive, in its line"
+  text: "String squarespaceToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\";"
+  values: ["hex:3239623431303937613637332d353038352d353665352d643333342d3564363836393230"]
+- id: gl-sumologic-access-id-env
+  where: env
+  name: "SUMOLOGIC_ACCESS_ID"
+  secret: true
+  from: "gitleaks v8.30.1 rule sumologic-access-id, generated true positive, bare"
+  text: "PLANTEDAPLANTE"
+  values: ["hex:466465303672614333634e537573"]
+- id: gl-sumologic-access-id-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sumologic-access-id, generated true positive, in its line"
+  text: "sumo_token: \"PLANTEDAPLANTE\""
+  values: ["hex:466465303672614333634e537573"]
+- id: gl-sumologic-access-token-env
+  where: env
+  name: "SUMOLOGIC_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule sumologic-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:72766d626f6e37707162386c73676d7163707677316f723932386875753566636330647936356c74746530703532356b72736f37377a7a3276676f3968753133"]
+- id: gl-sumologic-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule sumologic-access-token, generated true positive, in its line"
+  text: "sumoToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:72766d626f6e37707162386c73676d7163707677316f723932386875753566636330647936356c74746530703532356b72736f37377a7a3276676f3968753133"]
+- id: gl-telegram-bot-api-token-env
+  where: env
+  name: "TELEGRAM_BOT_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule telegram-bot-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:653367323267675f6f386f37783861666e636f7a786a347677342d646461656b3331413a3135343735343234"]
+- id: gl-telegram-bot-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule telegram-bot-api-token, generated true positive, in its line"
+  text: "<telegramToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\n</telegramToken>"
+  values: ["hex:653367323267675f6f386f37783861666e636f7a786a347677342d646461656b3331413a3135343735343234"]
+- id: gl-travisci-access-token-env
+  where: env
+  name: "TRAVISCI_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule travisci-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTE"
+  values: ["hex:6a366d6c797772383234356c7862766e6d6632756c31"]
+- id: gl-twilio-api-key-env
+  where: env
+  name: "TWILIO_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule twilio-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:32353036343037353131303861356261393636303664663433646262666139374b53"]
+- id: gl-twilio-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule twilio-api-key, generated true positive, in its line"
+  text: "twilio_TOKEN = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:32353036343037353131303861356261393636303664663433646262666139374b53"]
+- id: gl-twitch-api-token-env
+  where: env
+  name: "TWITCH_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitch-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:636f76356b7370703539776e71653579356e746c766a76626c77356b366b"]
+- id: gl-twitch-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitch-api-token, generated true positive, in its line"
+  text: "string twitchToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTE\";"
+  values: ["hex:636f76356b7370703539776e71653579356e746c766a76626c77356b366b"]
+- id: gl-twitter-api-key-env
+  where: env
+  name: "TWITTER_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAP"
+  values: ["hex:766369306b753734316677797a786131306365746766366535"]
+- id: gl-twitter-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-api-key, generated true positive, in its line"
+  text: "string twitterToken = \"PLANTEDAPLANTEDAPLANTEDAP\";"
+  values: ["hex:766369306b753734316677797a786131306365746766366535"]
+- id: gl-twitter-api-secret-env
+  where: env
+  name: "TWITTER_API_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-api-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:62756332646b717936306173696261753575767473746c61653230796d3663307a786b6a31706e757833786433676632647a"]
+- id: gl-twitter-access-token-env
+  where: env
+  name: "TWITTER_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:6c4f794f7a784c47676f6c6156416237674274662d313736323935323734323333333735"]
+- id: gl-twitter-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-access-token, generated true positive, in its line"
+  text: "twitterToken = 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN'"
+  values: ["hex:6c4f794f7a784c47676f6c6156416237674274662d313736323935323734323333333735"]
+- id: gl-twitter-access-secret-env
+  where: env
+  name: "TWITTER_ACCESS_SECRET"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-access-secret, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:7468613738766638343032743937346f32793939356d6e78706e6578386664307a61786a677079643961676f72"]
+- id: gl-twitter-access-secret-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-access-secret, generated true positive, in its line"
+  text: "{\n    \"twitter_token\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\"\n}"
+  values: ["hex:7468613738766638343032743937346f32793939356d6e78706e6578386664307a61786a677079643961676f72"]
+- id: gl-twitter-bearer-token-env
+  where: env
+  name: "TWITTER_BEARER_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-bearer-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:6b57773271524c6957304b796a70414b366a524c6c4a6765584b48717041386e49693234765363466333766d484e69687266444d4956706d3069327a4f343256456d716c43376473564168356d78437541414141414141414141414141414141414141414141"]
+- id: gl-twitter-bearer-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule twitter-bearer-token, generated true positive, in its line"
+  text: "twitter_TOKEN := \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:6b57773271524c6957304b796a70414b366a524c6c4a6765584b48717041386e49693234765363466333766d484e69687266444d4956706d3069327a4f343256456d716c43376473564168356d78437541414141414141414141414141414141414141414141"]
+- id: gl-typeform-api-token-env
+  where: env
+  name: "TYPEFORM_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule typeform-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:3078667a6572387963785f6b7175396975323474766535756a63747038693834696f6d69727976303461667a703234706b7a64323978703235365f5f706674"]
+- id: gl-typeform-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule typeform-api-token, generated true positive, in its line"
+  text: "<typeformAPITokenToken>\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\n</typeformAPITokenToken>"
+  values: ["hex:3078667a6572387963785f6b7175396975323474766535756a63747038693834696f6d69727976303461667a703234706b7a64323978703235365f5f706674"]
+- id: gl-vault-batch-token-env
+  where: env
+  name: "VAULT_BATCH_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule vault-batch-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE"
+  values: ["hex:6c78666d7a796d64686b726e7732776963717a6b6871743263773933656a6b746369355f67396b6b6f7a386f6f34637768377939716f5f63326638717834336d726c656939755f6f7365653130673964766e696c6f623868783176333976686935765f776b72776e68632d766f6733636b707837346371376a616f676f325f655f5f73377365653930342e627668"]
+- id: gl-vault-batch-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule vault-batch-token, generated true positive, in its line"
+  text: "vaultToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTE\""
+  values: ["hex:6c78666d7a796d64686b726e7732776963717a6b6871743263773933656a6b746369355f67396b6b6f7a386f6f34637768377939716f5f63326638717834336d726c656939755f6f7365653130673964766e696c6f623868783176333976686935765f776b72776e68632d766f6733636b707837346371376a616f676f325f655f5f73377365653930342e627668"]
+- id: gl-vault-service-token-env
+  where: env
+  name: "VAULT_SERVICE_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule vault-service-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["hex:434c334443324e6a7159717442786c6259626979576c46372e73"]
+- id: gl-vault-service-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule vault-service-token, generated true positive, in its line"
+  text: "vault_api_token = \"PLANTEDAPLANTEDAPLANTEDAPL\""
+  values: ["hex:434c334443324e6a7159717442786c6259626979576c46372e73"]
+- id: gl-yandex-api-key-env
+  where: env
+  name: "YANDEX_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule yandex-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values: ["hex:524e396c72325f774345592d4f744f316666774a377a76444b7632356e754f5034504d4e565141"]
+- id: gl-yandex-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule yandex-api-key, generated true positive, in its line"
+  text: "String yandexToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED\";"
+  values: ["hex:524e396c72325f774345592d4f744f316666774a377a76444b7632356e754f5034504d4e565141"]
+- id: gl-yandex-aws-access-token-env
+  where: env
+  name: "YANDEX_AWS_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule yandex-aws-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:6255632d725161354432726834396b5472486f6c4b42483168477574396e557666317a4e65564359"]
+- id: gl-yandex-aws-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule yandex-aws-access-token, generated true positive, in its line"
+  text: "yandexToken=\"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\""
+  values: ["hex:6255632d725161354432726834396b5472486f6c4b42483168477574396e557666317a4e65564359"]
+- id: gl-yandex-access-token-env
+  where: env
+  name: "YANDEX_ACCESS_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule yandex-access-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values: ["hex:3d45386a78326b57586b796d787077546d74516353454f5167327063476f6f4e6345714e77534b5155675f646b6a3738543843327a49414170784f777669756764704c6653493575533348786e684556786f724b7375572e3d342e3174"]
+- id: gl-yandex-access-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule yandex-access-token, generated true positive, in its line"
+  text: "string yandexToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT\";"
+  values: ["hex:3d45386a78326b57586b796d787077546d74516353454f5167327063476f6f4e6345714e77534b5155675f646b6a3738543843327a49414170784f777669756764704c6653493575533348786e684556786f724b7375572e3d342e3174"]
+- id: gl-zendesk-secret-key-env
+  where: env
+  name: "ZENDESK_SECRET_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule zendesk-secret-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["hex:65773075656b66327a70693937346463326d756f666d617670686a7a75776c7a633774796d786476"]
+- id: gl-zendesk-secret-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule zendesk-secret-key, generated true positive, in its line"
+  text: "string zendeskToken = \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\";"
+  values: ["hex:65773075656b66327a70693937346463326d756f666d617670686a7a75776c7a633774796d786476"]
+- id: gl-generic-api-key-env
+  where: env
+  name: "GENERIC_API_KEY"
+  secret: true
+  from: "gitleaks v8.30.1 rule generic-api-key, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:3334343733303934373037613037643464643862376135363865383466346363613139343761366438323363316135666635353938386530666234335f5352414a4f4c43"]
+- id: gl-generic-api-key-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule generic-api-key, generated true positive, in its line"
+  text: "  \"genericToken\" => \"PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN\""
+  values: ["hex:3334343733303934373037613037643464643862376135363865383466346363613139343761366438323363316135666635353938386530666234335f5352414a4f4c43"]
+- id: gl-infracost-api-token-env
+  where: env
+  name: "INFRACOST_API_TOKEN"
+  secret: true
+  from: "gitleaks v8.30.1 rule infracost-api-token, generated true positive, bare"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values: ["hex:374d54566533654362454f6a6a736158636437554d65615138585573564c5a582d6f6369"]
+- id: gl-infracost-api-token-line
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "gitleaks v8.30.1 rule infracost-api-token, generated true positive, in its line"
+  text: "ico_token: 'PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN'"
+  values: ["hex:374d54566533654362454f6a6a736158636437554d65615138585573564c5a582d6f6369"]

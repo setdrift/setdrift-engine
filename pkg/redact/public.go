@@ -149,14 +149,29 @@ func keepHeld(held string, inside *strings.Builder) string {
 // heldWhy tells why the text proofs held inside public material is a secret, by the credential patterns, or empty when it isnt one
 // the patterns ran on the value as written, the base64, which never shows what a certificate's names, extensions or zero-cut runs say, so they read the text decoded here,
 // an access key id, a token or a private key's header is a credential in a subject's CN as anywhere, and a chance match in base64 is no part of this text
-// a URL naming a certificate or CRL file is judged as any URL is, a token in its path is redacted, over-redaction is the safe direction
+// a certificate or CRL file named like a CA, as issuers locators are, is public, a token anywhere else in such a URL is still judged
 func heldWhy(held string) string {
 	if strings.TrimSpace(held) == "" {
 		return ""
 	}
 	// invoking valueSpan, its defined in patterns.go
-	why, _, _ := valueSpan(held)
+	why, _, _ := valueSpan(caLocator.ReplaceAllStringFunc(held, plainLocator))
 	return why
+}
+
+// caLocator matches a URL of a certificate or CRL file, its groups are the URL up to the file, the file's name and its extension
+var caLocator = regexp.MustCompile(`(?i)\b(https?://[^\s"'<>?#]*/)([A-Za-z0-9_.%-]+)(\.(?:crt|cer|crl|p7b|p7c))\b`)
+
+// caWord matches a word a CA's file name holds
+var caWord = regexp.MustCompile(`Root|Cert|CerAut|CA`)
+
+// plainLocator gives a locator back with a CA's file name taken out, unless the name is a credential by itself
+func plainLocator(s string) string {
+	m := caLocator.FindStringSubmatch(s)
+	if !caWord.MatchString(m[2]) || matchValue(m[2]) != "" {
+		return s
+	}
+	return m[1] + "ca" + m[3]
 }
 
 // publicBase64 tells if v is the standard base64 of a whole certificate, public key or SSH public key, with nothing around it, as a bare value or after a flag,
