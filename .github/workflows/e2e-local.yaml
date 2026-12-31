@@ -47,7 +47,7 @@ jobs:
       # the scripts run on the bash 3.2 macOS ships, whose parser refuses what 5 takes, so they're parsed under 3.2 too
       - name: Parse ground-truth suite under bash 3.2
         run: >-
-          docker run --rm -v "$PWD:/w:ro" -w /w/test/e2e/groundtruth
+          docker run --rm --cpus 0.5 --memory 256m --memory-swap 256m -v "$PWD:/w:ro" -w /w/test/e2e/groundtruth
           bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643
           sh -c 'for f in ./*.sh lib/*.sh catalog/*.sh; do bash -n "$f" || exit 1; done'
       - name: Shellcheck article harness
@@ -55,7 +55,7 @@ jobs:
       # the scripts run on the bash 3.2 macOS ships, which refuses some forms bash 5 reads, like a case pattern without its ( inside $( )
       - name: Parse under bash 3.2
         run: |
-          docker run --rm -v "$PWD/test:/test:ro" bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643 \
+          docker run --rm --cpus 0.5 --memory 256m --memory-swap 256m -v "$PWD/test:/test:ro" bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643 \
             bash -c 'bash --version | head -1; rc=0; for f in $(find /test -name "*.sh"); do bash -n "$f" || rc=1; done; exit $rc'
       - name: Article guard test
         run: test/article2/guard-test.sh

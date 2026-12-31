@@ -73,11 +73,8 @@ jobs:
           key: e2e-inputs-${{ hashFiles('test/e2e/inputs.sha256') }}
       - name: Restore on kind
         if: steps.diff.outputs.run == 'true'
-        # the source and the restore target, four capped nodes at once, fit the runner's 4 CPUs beside e2e_kind_create's 1-CPU reserve
         env:
           KIND_NODE_IMAGE: ${{ matrix.image }}
-          E2E_KIND_CP_CPUS: "1"
-          E2E_KIND_WORKER_CPUS: "0.5"
         run: E2E_RESTORE=1 test/e2e/kind.sh
       # the values come from the fixtures and populate.sh, each as written and base64 encoded, and grep prints only file names, never a value
       - name: Scan the export for Secret values

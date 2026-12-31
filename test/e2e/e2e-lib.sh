@@ -304,19 +304,28 @@ e2e_unlock() {
 }
 
 # every test kind cluster is made by e2e_kind_create, which caps each node container's CPU and memory, so a test never races another for the host
-# the caps per node come from two uncapped kind.sh runs on the Studio (12-31, docker stats every few seconds): a control plane peaked at 1.6 GiB
-# and 1.9 CPUs, a worker at 1.4 GiB and 2.1 CPUs, both near 0.2 CPUs on average; the Studio's long-lived control planes reached 2.2 GiB
-# memory is the peak x 1.25 x 1.15, rounded up, and past the long-lived peak; CPU only slows a node, so it is sized for the average with room
-# so a two-node cluster holds 2.5 CPUs and 5.5 GiB, and two fit the Studio's 6-CPU, 24 GiB Colima VM beside its standing clusters
-# a call sets them for itself with the variables named
+# the host holds E2E_KIND_SLOTS (3) slots, each E2E_KIND_SLOT_CPUS (1.75) CPUs and E2E_KIND_SLOT_MEMORY (5.75g): on the Studio, 2 for v0.7.1 gate lanes
+# and 1 for foundation work; three fit its 6-CPU, 24 GiB Colima VM beside its standing clusters (about 5 GiB) and dockerd
+# a cluster takes the slots its caps need, most one; a slot is held while the run that took it lives, or while its cluster is still up
+# the caps per node come from kind.sh runs on the Studio (12-31, docker stats every few seconds): a worker peaked at 1.9 GiB under its cap,
+# a control plane at 1.6 GiB, both near 0.2 CPUs on average with peaks near 2; memory is the peak x 1.25 x 1.15, rounded up,
+# CPU only slows a node, so it is sized for the average with room; a one-node cluster gets the whole slot, Istio's peaked at 1.1 GiB
+# a call sets the caps for itself with the variables named
 e2e_kind_defaults() {
-  e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-1.5}
-  e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-3g}
-  e2e_kind_worker_cpus=${E2E_KIND_WORKER_CPUS:-1}
-  e2e_kind_worker_memory=${E2E_KIND_WORKER_MEMORY:-2560m}
-  # what the host keeps for dockerd, its VM and the CPU of containers with no cap; their memory is counted at 1.5 times what they use now
-  e2e_kind_reserve_cpus=${E2E_KIND_RESERVE_CPUS:-1}
-  e2e_kind_reserve_memory=${E2E_KIND_RESERVE_MEMORY:-2g}
+  local one=${1:-}
+  e2e_kind_slot_cpus=${E2E_KIND_SLOT_CPUS:-1.75}
+  e2e_kind_slot_memory=${E2E_KIND_SLOT_MEMORY:-5.75g}
+  e2e_kind_slots=${E2E_KIND_SLOTS:-3}
+  e2e_kind_slots_dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/kind-slots
+  if [[ -n $one ]]; then
+    e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-$e2e_kind_slot_cpus}
+    e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-$e2e_kind_slot_memory}
+  else
+    e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-1}
+    e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-3g}
+  fi
+  e2e_kind_worker_cpus=${E2E_KIND_WORKER_CPUS:-0.75}
+  e2e_kind_worker_memory=${E2E_KIND_WORKER_MEMORY:-2.75g}
 }
 
 # e2e_bytes takes a size like 512m, 2g, 2560m, 1.5GiB or a byte count and prints it in bytes
@@ -331,37 +340,74 @@ e2e_bytes() {
 # e2e_nanocpus takes a CPU count like 1.5 and prints it in the billionths docker counts in
 e2e_nanocpus() { awk -v c="$1" 'BEGIN { if (c + 0 <= 0) exit 1; printf "%.0f\n", c * 1e9 }'; }
 
-# e2e_kind_room takes the CPUs (in billionths) and memory (in bytes) new nodes need and succeeds when they fit on the Docker host now
-# it reads what the host really holds: every running container's caps, and for a container with no memory cap what it uses
-# it prints why not when they dont fit; with a third argument, empty, it checks them against the host with nothing on it
-e2e_kind_room() {
-  local need_c=$1 need_m=$2 box_c box_m used_c=0 used_m=0 id c m u ids held="" loose=""
-  box_c=$(($(docker info -f '{{.NCPU}}') * 1000000000))
-  box_m=$(docker info -f '{{.MemTotal}}')
-  box_c=$((box_c - $(e2e_nanocpus "$e2e_kind_reserve_cpus")))
-  box_m=$((box_m - $(e2e_bytes "$e2e_kind_reserve_memory")))
-  ids=$(docker ps -q)
-  # shellcheck disable=SC2086 # one argument an id
-  [[ -z $ids ]] || held=$(docker inspect -f '{{.Id}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' $ids 2>/dev/null)
-  while read -r id c m; do
-    [[ -n $id && ${3:-} != empty ]] || continue
-    used_c=$((used_c + c))
-    if ((m > 0)); then used_m=$((used_m + m)); else loose+=" $id"; fi
-  done <<<"$held"
-  # a container with no memory cap counts at 1.5 times what it uses now, read in one call
-  # shellcheck disable=SC2086 # one argument an id
-  if [[ -n $loose ]]; then
-    while read -r u; do
-      u=$(e2e_bytes "${u:-0}" 2>/dev/null || echo 0)
-      used_m=$((used_m + u * 3 / 2))
-    done < <(docker stats --no-stream --format '{{.MemUsage}}' $loose 2>/dev/null | awk '{print $1}')
+# e2e_kind_slots_dir is the folder of the slots, one folder each, slot-1 to slot-N, with the pid of the run that holds it and the cluster it holds
+# e2e_kind_defaults sets it, read when a cluster is made, like e2e_lock's folder
+
+# e2e_kind_slot_held takes a slot folder and succeeds when it is held: its run lives, its cluster is still up, or it was made in the last e2e_lock_grace seconds
+e2e_kind_slot_held() {
+  local pid cluster mt
+  [[ -d $1 ]] || return 1
+  pid=$(cat "$1/pid" 2>/dev/null || true)
+  cluster=$(cat "$1/cluster" 2>/dev/null || true)
+  [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null && return 0
+  [[ -n $cluster && -n $(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$cluster" 2>/dev/null) ]] && return 0
+  if [[ -z $pid ]]; then
+    mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0)
+    (($(date +%s) - mt < e2e_lock_grace)) && return 0
   fi
-  if ((used_c + need_c > box_c || used_m + need_m > box_m)); then
-    printf 'capped containers hold %s of %s CPUs and %s of %s MiB free for tests, the new nodes need %s CPUs and %s MiB\n' \
-      "$(awk -v n=$used_c 'BEGIN{print n/1e9}')" "$(awk -v n=$box_c 'BEGIN{print n/1e9}')" $((used_m / 1048576)) $((box_m / 1048576)) \
-      "$(awk -v n=$need_c 'BEGIN{print n/1e9}')" $((need_m / 1048576))
+  return 1
+}
+
+# e2e_kind_mutex takes the short lock every slot change holds, and takes over one whose run has ended
+e2e_kind_mutex() {
+  local m=$e2e_kind_slots_dir/.mutex holder
+  mkdir -p "$e2e_kind_slots_dir"
+  if e2e_mkdir_once "$m"; then e2e_lock_pid "$m"; return 0; fi
+  holder=$(e2e_lock_holder "$m")
+  if ! e2e_lock_alive "$holder"; then
+    # an ended run left it, possibly with no pid yet: renamed away first, so two takers never both remove a live one
+    mv "$m" "$m.stale.$$" 2>/dev/null && rm -rf "$m.stale.$$"
+    e2e_mkdir_once "$m" && { e2e_lock_pid "$m"; return 0; }
+  fi
+  return 1
+}
+e2e_kind_unmutex() { [[ $(cat "$e2e_kind_slots_dir/.mutex/pid" 2>/dev/null) == "$$" ]] && rm -rf "$e2e_kind_slots_dir/.mutex"; return 0; }
+
+# e2e_kind_take takes a cluster name, the slots it needs and the slots the run wants in all, and holds them all or none
+# slots the run already took and hasnt given a cluster count first, so a restore run takes both of its slots at its first create
+# it prints why not when it cant
+e2e_kind_take() {
+  local cl=$1 need=$2 want=$3 i d mine="" free="" n=0 take
+  for ((i = 1; i <= e2e_kind_slots; i++)); do
+    d=$e2e_kind_slots_dir/slot-$i
+    if e2e_kind_slot_held "$d"; then
+      [[ $(cat "$d/pid" 2>/dev/null) == "$$" && ! -s $d/cluster ]] && mine+=" $d"
+    else
+      free+=" $d"
+    fi
+  done
+  for d in $mine; do n=$((n + 1)); done
+  take=$((want > need ? want : need))
+  take=$((take - n))
+  ((take < 0)) && take=0
+  if (($(wc -w <<<"$free") < take)); then
+    echo "$(($(wc -w <<<"$free"))) of $e2e_kind_slots slots free, it needs $take more"
     return 1
   fi
+  for d in $free; do
+    ((take > 0)) || break
+    rm -rf "$d"
+    mkdir -p "$d"
+    e2e_lock_pid "$d"
+    mine+=" $d"
+    take=$((take - 1))
+  done
+  n=0
+  for d in $mine; do
+    ((n < need)) || break
+    echo "$cl" >"$d/cluster"
+    n=$((n + 1))
+  done
 }
 
 # e2e_kind_cap takes a cluster name and caps each of its node containers not capped yet, the control plane by its role label
@@ -389,9 +435,10 @@ e2e_kind_capped() {
   [[ -n $any ]]
 }
 
-# e2e_caps_strict, when set, makes an uncapped node or a pod that isn't Guaranteed fail the run; until v0.7.1 tags they are warnings,
-# so gate pull requests open now aren't turned red, then the default turns strict
+# E2E_CAPS_STRICT=1 makes an uncapped node or a pod that isn't Guaranteed fail the run, and caps_test.go fail on what it finds;
+# until v0.7.1 tags they are warnings, so gate pull requests open now aren't turned red, then the default turns strict
 e2e_caps_strict=${E2E_CAPS_STRICT:-}
+[[ $e2e_caps_strict == 1 ]] || e2e_caps_strict=""
 
 # e2e_caps_check takes a description and a check, e2e_guaranteed or e2e_kind_capped, and runs it through the caller's check when strict,
 # else prints a warning when it fails
@@ -418,12 +465,12 @@ e2e_guaranteed() {
 }
 
 # e2e_kind_create takes the arguments of kind create cluster, which must name the cluster with --name, and makes it with every node capped
-# it waits, up to E2E_KIND_ROOM_SECONDS (1800), until the nodes fit beside the capped containers already on the host, and fails at once if they never could
+# it takes the slots the caps need first, all at once, E2E_KIND_RUN_SLOTS of them when the run makes more than one cluster, like a restore run,
+# waiting up to E2E_KIND_ROOM_SECONDS (1800) for them, and fails at once when the caps need more slots than the host has
+# kind create runs in the foreground, so ctrl-c stops it, while a helper caps each node the moment its container appears
 # its messages go to stderr, which callers keep when they hide the output of kind
-# the check and the create hold the kind-room lock, so two runs never both see the same room; a node is capped the moment its container appears
 e2e_kind_create() {
-  local kname="" kconfig="" a prev="" cps=0 workers=0 need_c need_m deadline why never said="" rc=0 pid lock
-  e2e_kind_defaults
+  local kname="" kconfig="" a prev="" cps=0 workers=0 need_c need_m slot_c slot_m need deadline why said="" rc=0 capper
   for a in "$@"; do
     [[ $prev == --name ]] && kname=$a
     [[ $prev == --config ]] && kconfig=$a
@@ -435,39 +482,39 @@ e2e_kind_create() {
     workers=$(grep -cE '^[[:space:]]*-[[:space:]]*role:[[:space:]]*worker' "$kconfig" || true)
   fi
   ((cps + workers > 0)) || cps=1
+  if ((cps + workers == 1)); then e2e_kind_defaults one; else e2e_kind_defaults; fi
   need_c=$((cps * $(e2e_nanocpus "$e2e_kind_cp_cpus") + workers * $(e2e_nanocpus "$e2e_kind_worker_cpus")))
   need_m=$((cps * $(e2e_bytes "$e2e_kind_cp_memory") + workers * $(e2e_bytes "$e2e_kind_worker_memory")))
-  lock=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/kind-room
+  slot_c=$(e2e_nanocpus "$e2e_kind_slot_cpus")
+  slot_m=$(e2e_bytes "$e2e_kind_slot_memory")
+  need=$(((need_c + slot_c - 1) / slot_c))
+  (((need_m + slot_m - 1) / slot_m > need)) && need=$(((need_m + slot_m - 1) / slot_m))
+  if ((need > e2e_kind_slots || ${E2E_KIND_RUN_SLOTS:-0} > e2e_kind_slots)); then
+    say "REFUSED: kind cluster $kname needs $need of the $e2e_kind_slots slots, run ${E2E_KIND_RUN_SLOTS:-$need}, more than the host has" >&2
+    return 1
+  fi
   deadline=$(($(date +%s) + ${E2E_KIND_ROOM_SECONDS:-1800}))
   while :; do
-    # e2e_lock in a subshell, so the lock of the caller (e2e_lock_dir) is left alone; the lock holds this run's pid
-    if (e2e_lock kind-room) 2>/dev/null; then
-      if why=$(e2e_kind_room "$need_c" "$need_m"); then break; fi
-      [[ $(cat "$lock/pid" 2>/dev/null) == "$$" ]] && rm -rf "$lock"
-      # the nodes dont fit even an empty host, waiting cant help
-      if ! never=$(e2e_kind_room "$need_c" "$need_m" empty); then
-        say "REFUSED: kind cluster $kname never fits this host: $never" >&2
-        return 1
-      fi
+    if e2e_kind_mutex; then
+      why=$(e2e_kind_take "$kname" "$need" "${E2E_KIND_RUN_SLOTS:-$need}") && { e2e_kind_unmutex; break; }
+      e2e_kind_unmutex
     else
-      why="another run is creating a kind cluster"
+      why="another run is taking slots"
     fi
     if (($(date +%s) >= deadline)); then
-      say "no room for kind cluster $kname after ${E2E_KIND_ROOM_SECONDS:-1800}s: $why" >&2
+      say "no slot for kind cluster $kname after ${E2E_KIND_ROOM_SECONDS:-1800}s: $why" >&2
       return 1
     fi
-    [[ -n $said ]] || say "waiting for room for kind cluster $kname: $why" >&2
+    [[ -n $said ]] || say "waiting for a slot for kind cluster $kname: $why" >&2
     said=1
     sleep 15
   done
-  kind create cluster "$@" &
-  pid=$!
-  # capping each node as it appears, so no node runs long uncapped
-  while kill -0 "$pid" 2>/dev/null; do
-    e2e_kind_cap "$kname" || true
-    sleep 1
-  done
-  wait "$pid" || rc=$?
+  # the helper ends when told, or when the run is gone
+  (while kill -0 $$ 2>/dev/null; do e2e_kind_cap "$kname" >/dev/null 2>&1 || true; sleep 1; done) &
+  capper=$!
+  kind create cluster "$@" || rc=$?
+  kill "$capper" 2>/dev/null
+  wait "$capper" 2>/dev/null || true
   if ((rc == 0)); then
     if ! { e2e_kind_cap "$kname" && e2e_kind_capped "$kname"; }; then
       if [[ -n $e2e_caps_strict ]]; then
@@ -478,7 +525,6 @@ e2e_kind_create() {
       fi
     fi
   fi
-  [[ $(cat "$lock/pid" 2>/dev/null) == "$$" ]] && rm -rf "$lock"
   return "$rc"
 }
 

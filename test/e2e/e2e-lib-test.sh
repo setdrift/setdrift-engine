@@ -1000,34 +1000,53 @@ expect "split remove fails when the volumes cant be read" sh_not split_gone fail
 expect "split remove fails when a volume is left" sh_not split_gone pvc-1
 unset -f kubectl helm
 
-# e2e_kind_create's caps, with a stand-in docker: a 6-CPU, 24 GiB host whose running containers are listed in scratch/ps, one "id cpus memory" a line
+# e2e_kind_create's caps and slots, with stand-ins for docker and kind
 expect "e2e_bytes reads 3g" test "$(e2e_bytes 3g)" = 3221225472
-expect "e2e_bytes reads 2560m" test "$(e2e_bytes 2560m)" = 2684354560
+expect "e2e_bytes reads 2.75g" test "$(e2e_bytes 2.75g)" = 2952790016
 expect "e2e_bytes reads docker stats' 512MiB" test "$(e2e_bytes 512MiB)" = 536870912
 expect "e2e_bytes reads 1.5GiB" test "$(e2e_bytes 1.5GiB)" = 1610612736
 expect "e2e_bytes refuses a size it cant read" sh_not e2e_bytes 3x
-expect "e2e_nanocpus reads 1.5" test "$(e2e_nanocpus 1.5)" = 1500000000
-docker() {
-  case "$1 ${2:-}" in
-    "info -f") [[ $3 == *NCPU* ]] && echo 6 || echo 25769803776 ;;
-    "ps -q") awk '{print $1}' "$scratch/ps" ;;
-    "inspect -f") shift 2; for id in "$@"; do awk -v id="$id" '$1 == id {print $1, $2, $3}' "$scratch/ps"; done ;;
-    "stats --no-stream") shift 4; for id in "$@"; do echo "1GiB / 24GiB"; done ;;
-    *) return 1 ;;
-  esac
+expect "e2e_nanocpus reads 1.75" test "$(e2e_nanocpus 1.75)" = 1750000000
+# slots runs a shell with the library, a stand-in docker that lists the clusters in scratch/up, and kind that records its call and makes the cluster
+slots() {
+  bash -c "say() { echo \"\$*\" >&2; }; source '$here/e2e-lib.sh'
+    docker() {
+      case \$1 in
+        ps) for c in \$(cat '$scratch/up' 2>/dev/null); do [[ \$* == *cluster=\$c ]] && echo \"\$c-node\"; done ;;
+        inspect) if [[ \$* == *Labels* ]]; then echo '1000000000 3221225472 control-plane'; else echo '1000000000 3221225472 3221225472'; fi ;;
+        update) echo \"\$*\" >>'$scratch/updates' ;;
+      esac
+    }
+    kind() { echo \"\$*\" >>'$scratch/kind'; echo \"\$4\" >>'$scratch/up'; }
+    sleep() { :; }
+    export XDG_CACHE_HOME='$scratch/slots'
+    set -e
+    $1"
 }
-room() (e2e_kind_defaults; e2e_kind_room "$(e2e_nanocpus "$1")" "$(e2e_bytes "$2")" ${3:-})
-: >"$scratch/ps"
-expect "two capped nodes fit an empty host" room 2.5 5632m
-printf 'a 2500000000 5905580032\n' >"$scratch/ps"
-expect "a second cluster fits beside one" room 2.5 5632m
-printf 'a 2500000000 5905580032\nb 2500000000 5905580032\n' >"$scratch/ps"
-expect "a third cluster waits, the CPUs are held" sh_not room 2.5 5632m
-expect "but it fits the host when empty, so it waits rather than being refused" room 2.5 5632m empty
-for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "u$i 0 0"; done >"$scratch/ps"
-expect "uncapped containers count at 1.5 times their use, 15 at 1 GiB leave no room" sh_not room 1 1g
-expect "a cluster bigger than the host never fits" sh_not room 8 4g empty
-unset -f docker
+rm -rf "$scratch/slots" "$scratch/up" "$scratch/kind"
+expect "a cluster takes a slot and is made" slots "e2e_kind_create --name shop"
+expect "and its slot names it" grep -qx shop "$scratch"/slots/setdrift-e2e/locks/kind-slots/slot-1/cluster
+# held: slot-1's cluster is up; slot-2 and slot-3 held by live runs (this test's own pid)
+for i in 2 3; do mkdir -p "$scratch/slots/setdrift-e2e/locks/kind-slots/slot-$i"; echo $$ >"$scratch/slots/setdrift-e2e/locks/kind-slots/slot-$i/pid"; done
+expect "a fourth cluster waits, then fails, with every slot held" sh_not slots "E2E_KIND_ROOM_SECONDS=0 e2e_kind_create --name cart"
+says_why() { grep -q 'of 3 slots free' <<<"$(slots "E2E_KIND_ROOM_SECONDS=0 e2e_kind_create --name cart" 2>&1)"; }
+expect "it says why it waited" says_why
+expect "and never called kind" bash -c "! grep -q cart '$scratch/kind'"
+# a slot whose run ended and whose cluster is gone is free again
+echo 1999999 >"$scratch/slots/setdrift-e2e/locks/kind-slots/slot-2/pid"
+expect "a slot of an ended run is taken over" slots "e2e_kind_create --name cart"
+expect "a restore run takes both of its slots at once, or none" sh_not slots "E2E_KIND_ROOM_SECONDS=0 E2E_KIND_RUN_SLOTS=2 e2e_kind_create --name pay"
+rm -rf "$scratch/slots/setdrift-e2e/locks/kind-slots/slot-3" "$scratch/slots/setdrift-e2e/locks/kind-slots/slot-1"
+: >"$scratch/up"
+expect "with two free it takes both, then its second cluster uses the one it kept" slots "E2E_KIND_RUN_SLOTS=2 e2e_kind_create --name pay && E2E_KIND_ROOM_SECONDS=0 e2e_kind_create --name pay-restore"
+expect "a cluster that needs more slots than the host has is refused at once" sh_not slots "E2E_KIND_CP_CPUS=8 e2e_kind_create --name big"
+# a mutex an ended run left behind, with no pid, older than the grace, is taken over
+rm -rf "$scratch/slots" && mkdir -p "$scratch/slots/setdrift-e2e/locks/kind-slots/.mutex" && touch -t 202001010000 "$scratch/slots/setdrift-e2e/locks/kind-slots/.mutex"
+expect "a stale mutex doesnt block the next run" slots "E2E_KIND_ROOM_SECONDS=0 e2e_kind_create --name shop"
+# a one-node cluster gets the whole slot, a two-node one splits it
+printf 'kind: Cluster\nnodes:\n- role: control-plane\n- role: worker\n' >"$scratch/two.yaml"
+expect "two nodes, one slot" slots "e2e_kind_defaults; test \$e2e_kind_cp_cpus = 1 -a \$e2e_kind_worker_memory = 2.75g"
+expect "one node gets the slot" slots "e2e_kind_defaults one; test \$e2e_kind_cp_cpus = 1.75 -a \$e2e_kind_cp_memory = 5.75g"
 # e2e_kind_capped, every node capped with no swap past the cap
 capped_with() (
   docker() {
@@ -1043,12 +1062,19 @@ expect "a node with no CPU cap fails" sh_not capped_with "0 2684354560 268435456
 expect "a node with no memory cap fails" sh_not capped_with "1000000000 0 0"
 expect "a node that can swap past its cap fails" sh_not capped_with "1000000000 2684354560 -1"
 expect "a cluster with no nodes fails" sh_not bash -c "say() { :; }; source '$here/e2e-lib.sh'; docker() { :; }; e2e_kind_capped shop"
-# e2e_kind_create refuses a cluster that can never fit, before any kind call
-expect "e2e_kind_create refuses a cluster no host could hold" sh_not bash -c "say() { :; }; source '$here/e2e-lib.sh'
-  docker() { case \$1 in info) [[ \$3 == *NCPU* ]] && echo 2 || echo 8589934592 ;; esac; }
-  kind() { echo called >'$scratch/kind'; }
-  XDG_CACHE_HOME='$scratch/cache' E2E_KIND_CP_CPUS=4 e2e_kind_create --name shop"
-expect "and never called kind" test ! -e "$scratch/kind"
+# e2e_guaranteed reads the QoS class the API server gave each pod
+qos() (
+  kubectl() { printf '%b' "$PODS"; }
+  PODS=$1 e2e_guaranteed shop setdrift
+)
+expect "pods all Guaranteed pass" qos 'acme Guaranteed\nacme-gatekeeper Guaranteed\n'
+expect "a Burstable pod fails" sh_not qos 'acme Guaranteed\nacme-gatekeeper Burstable\n'
+expect "a namespace with no pods fails" sh_not qos ''
+expect "it names the pod that isnt" bash -c "say() { :; }; source '$here/e2e-lib.sh'; kubectl() { printf 'acme BestEffort\n'; }; e2e_guaranteed shop setdrift | grep -qx 'setdrift/acme is BestEffort'"
+# e2e_caps_check warns until E2E_CAPS_STRICT=1, then fails through the caller's check
+expect "a failed caps check only warns by default" bash -c "say() { echo \"\$*\"; }; source '$here/e2e-lib.sh'; check() { return 1; }; e2e_caps_check 'pods' false | grep -q WARNING"
+expect "with E2E_CAPS_STRICT=1 it goes through check" sh_not bash -c "say() { :; }; E2E_CAPS_STRICT=1; source '$here/e2e-lib.sh'; check() { shift; \"\$@\"; }; e2e_caps_check 'pods' false"
+expect "a passing caps check says nothing" bash -c "say() { echo \"\$*\"; }; source '$here/e2e-lib.sh'; test -z \"\$(e2e_caps_check pods true)\""
 
 if ((fails > 0)); then
   say "$fails failed"

@@ -3,7 +3,9 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +18,28 @@ import (
 var capsExempt = map[string]string{
 	// sizing.sh measures the agent under the limits it is given, none among them, to size the chart; its one node is capped instead
 	"sizing.sh": "it measures the agent under varied limits",
+}
+
+// kindCreate and dockerRun find the calls that make test containers, as words anywhere in a call
+var (
+	kindCreate = regexp.MustCompile(`(^|[\s"'(;|&])kind\s+create\s+cluster\b`)
+	dockerRun  = regexp.MustCompile(`(^|[\s"'(;|&])docker\s+(run|create)\b`)
+)
+
+// uncappedRun returns the first docker run or create in a command with no --cpus or no --memory, each read up to the next,
+// so one capped run can't cover another; empty when every one is capped
+func uncappedRun(text string) string {
+	at := dockerRun.FindAllStringIndex(text, -1)
+	for i, m := range at {
+		end := len(text)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		if seg := text[m[0]:end]; !strings.Contains(seg, "--cpus") || !strings.Contains(seg, "--memory") {
+			return strings.TrimSpace(seg)
+		}
+	}
+	return ""
 }
 
 // capScan holds what scanCaps found: the calls that break a rule, and how many calls of each kind it checked
@@ -76,13 +100,19 @@ func (s *capScan) call(f string, fn []string, c *syntax.CallExpr) {
 	for i, a := range c.Args {
 		words[i] = printed(a)
 	}
-	if len(words) >= 3 && words[0] == "kind" && words[1] == "create" && words[2] == "cluster" {
-		if filepath.Base(f) == "e2e-lib.sh" && inside(fn) == "e2e_kind_create" {
+	text := printed(c)
+	// kind create cluster anywhere in the call: as the command, behind a wrapper like phase, retry or e2e_timed, or in a bash -c string
+	if kindCreate.MatchString(text) {
+		if filepath.Base(f) == "e2e-lib.sh" && inside(fn) == "e2e_kind_create" && len(words) >= 3 && words[0] == "kind" {
 			s.wrapped++
 			return
 		}
-		s.bad = append(s.bad, f+": kind create cluster outside e2e_kind_create leaves its nodes uncapped: "+printed(c))
+		s.bad = append(s.bad, f+": kind create cluster outside e2e_kind_create leaves its nodes uncapped: "+text)
 		return
+	}
+	// a container a test starts itself needs its own caps, behind any wrapper too
+	if seg := uncappedRun(text); seg != "" {
+		s.bad = append(s.bad, f+": docker run or create without --cpus and --memory: "+seg)
 	}
 	if len(words) == 0 || words[0] != "helm" || !slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "charts/setdrift-agent") }) {
 		return
@@ -120,8 +150,8 @@ func testScripts(t *testing.T) map[string]string {
 }
 
 // capsStrict makes TestTestClustersAreCapped fail on what it finds; until v0.7.1 tags it only logs, so gate pull requests open now
-// aren't turned red, then it turns true in a commit of its own. CAPS_STRICT=1 runs it strict now
-var capsStrict = os.Getenv("CAPS_STRICT") == "1"
+// aren't turned red, then it turns true in a commit of its own. E2E_CAPS_STRICT=1 runs it strict now, as it does e2e-lib.sh's checks
+var capsStrict = os.Getenv("E2E_CAPS_STRICT") == "1"
 
 // TestTestClustersAreCapped checks every kind cluster a test makes goes through e2e_kind_create, and every agent install adds the capped values
 func TestTestClustersAreCapped(t *testing.T) {
@@ -149,7 +179,15 @@ func TestCapRulesCatchUncapped(t *testing.T) {
 		want bool
 	}{
 		{`kind create cluster --name shop --wait 180s`, true},
-		{`phase create kind create cluster --name shop`, false}, // phase's own argument, kind isn't the command; the second case covers phase
+		{`phase create kind create cluster --name shop`, true},
+		{`E2E_CLI_DEADLINE=600 e2e_timed kind create cluster --name shop`, true},
+		{`retry kube 300 -- kind create cluster --name shop`, true},
+		{`e2e_bash -c 'kind create cluster --name shop'`, true},
+		{`phase create e2e_kind_create --name shop`, false},
+		{`docker run --rm busybox:1.36 true`, true},
+		{`e2e_timed docker run --rm busybox:1.36 true`, true},
+		{`docker run --rm --cpus 0.5 --memory 256m --memory-swap 256m busybox:1.36 true`, false},
+		{`docker pull busybox:1.36`, false},
 		{`shop() { kind create cluster --name shop; }`, true},
 		{`e2e_kind_create --name shop --wait 180s`, false},
 		{`helm upgrade --install acme "$root/charts/setdrift-agent" -n setdrift --set clusterName=acme`, true},
@@ -162,9 +200,114 @@ func TestCapRulesCatchUncapped(t *testing.T) {
 			t.Errorf("cap rules on %q: %q, want refused %v", c.src, s.bad, c.want)
 		}
 	}
-	// a kind create called by phase is still a kind create, phase runs its arguments as a command
+	// a kind create at the top of a script, and the wrapper's own call outside e2e-lib.sh, are refused
 	if s := scanCaps(t, map[string]string{"row.sh": "kind create cluster --name shop\n"}); len(s.bad) != 1 {
 		t.Errorf("a bare kind create at the top of a script wasn't refused: %q", s.bad)
+	}
+	if s := scanCaps(t, map[string]string{"row.sh": lib}); len(s.bad) != 1 {
+		t.Errorf("an e2e_kind_create outside e2e-lib.sh wasn't refused: %q", s.bad)
+	}
+}
+
+// TestRevertedCallSitesFail reverts each real call site of e2e_kind_create to a bare kind create, as it was before the wrapper, and checks the scan refuses it
+func TestRevertedCallSitesFail(t *testing.T) {
+	srcs := testScripts(t)
+	reverted := 0
+	for f, src := range srcs {
+		if filepath.Base(f) == "e2e-lib.sh" || !strings.Contains(src, "e2e_kind_create --name") {
+			continue
+		}
+		mut := map[string]string{}
+		for g, o := range srcs {
+			mut[g] = o
+		}
+		mut[f] = strings.Replace(src, "e2e_kind_create --name", "kind create cluster --name", 1)
+		if s := scanCaps(t, mut); len(s.bad) == 0 {
+			t.Errorf("%s: reverted to kind create cluster, and the scan still passes", f)
+		}
+		reverted++
+	}
+	if reverted < 13 {
+		t.Errorf("reverted %d call sites, want the 14 scripts' 13 or more", reverted)
+	}
+}
+
+// TestWorkflowContainersCapped checks every docker run or create in the workflows' steps has --cpus and --memory
+func TestWorkflowContainersCapped(t *testing.T) {
+	files, err := filepath.Glob("../../.github/workflows/*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		for _, b := range workflowRuns(t, f) {
+			if capsStrict {
+				t.Error(b)
+			} else {
+				t.Log("WARNING, not yet a failure: " + b)
+			}
+		}
+	}
+	if s := workflowRunsOf("e2e-local.yaml", read(t, "../../.github/workflows/e2e-local.yaml")); len(s.calls) < 2 {
+		t.Errorf("found %d docker runs in e2e-local.yaml, want its 2, the scan lost them", len(s.calls))
+	}
+}
+
+// runScan holds the docker runs a workflow's steps make and the ones with no caps
+type runScan struct{ calls, bad []string }
+
+// workflowRunsOf reads a workflow's steps and checks each docker run or create, a command running on to its lines ending in a backslash
+func workflowRunsOf(name, src string) runScan {
+	var w struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	var s runScan
+	if err := yaml.Unmarshal([]byte(src), &w); err != nil {
+		s.bad = append(s.bad, name+": "+err.Error())
+		return s
+	}
+	for job, j := range w.Jobs {
+		for _, st := range j.Steps {
+			cmd := strings.ReplaceAll(st.Run, "\\\n", " ")
+			for _, line := range strings.Split(cmd, "\n") {
+				for range dockerRun.FindAllStringIndex(line, -1) {
+					s.calls = append(s.calls, line)
+				}
+				if seg := uncappedRun(line); seg != "" {
+					s.bad = append(s.bad, name+" "+job+": docker run without --cpus and --memory: "+seg)
+				}
+			}
+		}
+	}
+	return s
+}
+
+// workflowRuns returns what is wrong with a workflow file's docker runs
+func workflowRuns(t *testing.T, f string) []string {
+	t.Helper()
+	return workflowRunsOf(filepath.Base(f), read(t, f)).bad
+}
+
+// TestWorkflowRunRules checks the workflow rule refuses an uncapped docker run, on one line and across backslashed lines
+func TestWorkflowRunRules(t *testing.T) {
+	for _, c := range []struct {
+		run  string
+		want bool
+	}{
+		{"docker run --rm bash:3.2 true", true},
+		{"docker run --rm \\\n  bash:3.2 true", true},
+		{"docker run --rm --cpus 0.5 --memory 256m \\\n  bash:3.2 true", false},
+		{"docker run --rm \\\n  --cpus 0.5 --memory 256m bash:3.2 true", false},
+		{"docker pull bash:3.2", false},
+		{"docker run --cpus 1 --memory 1g a; docker run b", true},
+	} {
+		src := "jobs:\n  shop:\n    steps:\n      - run: " + strconv.Quote(c.run) + "\n"
+		if got := len(workflowRunsOf("row.yaml", src).bad) > 0; got != c.want {
+			t.Errorf("workflow rule on %q: refused %v, want %v", c.run, got, c.want)
+		}
 	}
 }
 

@@ -231,6 +231,7 @@ spec:
       containers:
         - name: tamper
           image: $agent_registry/ingest:$agent_tag
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 100m, memory: 64Mi}}
           args: [tamper, --url=https://setdrift-facade.$agent_fns.svc:8443, --ca=/info/ca.crt, --token-file=/token/token, --admin=http://setdrift-facade-admin.$agent_fns.svc:8080]
           volumeMounts:
             - {name: info, mountPath: /info}

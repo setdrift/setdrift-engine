@@ -94,6 +94,7 @@ split_container() {
       image: $split_busybox
       command: ["/bin/sh", "-c", "while [ ! -f /opt/t/ready ]; do sleep 1; done; exec /opt/t/splittest \"\$@\"", "--"]
       args: $args
+      resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: 250m, memory: 256Mi}}
       volumeMounts:
         - {name: t, mountPath: /opt/t}
 YAML

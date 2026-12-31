@@ -269,14 +269,22 @@ test/e2e/preflight.sh aks        # or gke, eks, all
 ```
 
 Every kind cluster a test makes goes through `e2e_kind_create` in
-[e2e-lib.sh](e2e-lib.sh). It caps each node container's CPU and memory, a
-control plane at 1.5 CPUs and 3 GiB and a worker at 1 CPU and 2.5 GiB, and
-it waits to create a cluster until those caps fit on the Docker host beside
-the caps already there. `E2E_KIND_CP_CPUS`, `E2E_KIND_CP_MEMORY`,
-`E2E_KIND_WORKER_CPUS` and `E2E_KIND_WORKER_MEMORY` change them for a run.
-Each install of the agent chart adds [capped-values.yaml](capped-values.yaml),
-so every SetDrift container's request equals its limit. `caps_test.go` fails
-on a `kind create cluster` or an agent install that skips them.
+[e2e-lib.sh](e2e-lib.sh). It caps each node container's CPU and memory and
+takes a slot first. The host has 3 slots (`E2E_KIND_SLOTS`) of 1.75 CPUs and
+5.75 GiB each. On the Studio that's 2 for v0.7.1 gate lanes and 1 for
+foundation work. A two-node cluster splits its slot into a control plane at
+1 CPU and 3 GiB and a worker at 0.75 CPU and 2.75 GiB. A one-node cluster
+gets the whole slot. A restore run takes both of its slots at once
+(`E2E_KIND_RUN_SLOTS`). A run with no free slot waits up to
+`E2E_KIND_ROOM_SECONDS` (1800). A slot frees once its run has ended and its
+cluster is gone. `E2E_KIND_CP_CPUS`, `E2E_KIND_CP_MEMORY`,
+`E2E_KIND_WORKER_CPUS` and `E2E_KIND_WORKER_MEMORY` change the caps for a
+run. Each install of the agent chart adds [capped-values.yaml](capped-values.yaml),
+so every SetDrift container's request equals its limit. `caps_test.go` flags
+a `kind create cluster` outside the wrapper (behind any wrapper too), a
+`docker run` without caps in a script or a workflow, and an agent install
+without the capped values. Until v0.7.1 tags these are warnings, and
+`E2E_CAPS_STRICT=1` makes them failures, in the scripts and in `caps_test.go`.
 
 ## AKS runs
 
