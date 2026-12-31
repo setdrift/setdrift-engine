@@ -3,6 +3,10 @@
 # each surface gets each of them, and range and all must both refuse it, except a display name as a commit's author or committer
 # the cases run side by side, each in its own folder, to keep the test quick
 set -euo pipefail
+# the test runs again under timeout, so a hang fails it after 120 seconds rather than holding the job, TEST_DEADLINE marks the run under it
+if [ -z "${TEST_DEADLINE:-}" ] && command -v timeout >/dev/null; then
+  TEST_DEADLINE=120 exec timeout -k 10 120 bash "$0" "$@"
+fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 top=$(mktemp -d)

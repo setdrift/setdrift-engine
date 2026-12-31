@@ -43,15 +43,12 @@ internal/gatekeeper/request_test.go	TestSnapshotRequestExpires	unseeded	yes	568d
 internal/gatekeeper/request_test.go	TestSnapshotRequestNeedsTheCollector	unseeded	yes	c70fb93de363
 internal/gatekeeper/request_test.go	TestSnapshotRequestWhileLockedDown	unseeded	yes	c007e9de6034
 pkg/redact/prechecks_internal_test.go	TestRunStartsFindTheSame	global	yes	eb4e055beabd
-scripts/secret-scan-test.sh	secret-scan-test.sh	shell	yes	55f7b1ce9120
 test/e2e/redactor/run_test.go	TestServer	sleep	yes	bbe249d5884a
 internal/rolesync/kind_test.go	TestRoleSyncKind	sleep	no	71890ba4773d
 internal/testguard/testguard_test.go	TestMainCeiling	sleep	no	e2705b90d800
 scripts/cache-prune-test.sh	cache-prune-test.sh	shell	no	66d0c777457e
 test/article2/guard-test.sh	guard-test.sh	shell	no	d5b9a3deceae
 test/e2e/azure-guard-test.sh	azure-guard-test.sh	shell	no	e3fb0bb7a7b5
-test/e2e/e2e-scripts-test.sh	e2e-scripts-test.sh	shell	no	1de5629b4a35
 test/e2e/fixture-test.sh	fixture-test.sh	shell	no	696fca805626
 test/e2e/footprint-test.sh	footprint-test.sh	shell	no	3a48a769ddc7
 test/e2e/groundtruth/compare/compare_test.go	TestUndeclaredSourceFailsLoading	global	no	e0cbfc9a9789
-test/e2e/values-cloud-test.sh	values-cloud-test.sh	shell	no	7e80c0fa3c13
