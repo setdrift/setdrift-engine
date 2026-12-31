@@ -76,6 +76,8 @@ func TestCleanupWaitsForTheLocks(t *testing.T) {
 	}
 	body := `eval "$(sed -n '/^cleanup() {/,/^}/p' ` + run + `)"
 gt_lanes_stop() { :; }
+gt_cap_unserve() { :; }
+gt_capture_run() { :; }
 e2e_cleanup_begins() { :; }
 gt_cleanup_cluster() { echo "CLEANED $1"; }
 used=("azure|kc-fixture") applied=0 gt_locks=()
@@ -99,6 +101,8 @@ func TestCleanupSkipsTheSweepWhileNamespacesStay(t *testing.T) {
 	}
 	body := `eval "$(sed -n '/^cleanup() {/,/^}/p' ` + run + `)"
 gt_lanes_stop() { :; }
+gt_cap_unserve() { :; }
+gt_capture_run() { :; }
 e2e_cleanup_begins() { :; }
 gt_cleanup_cluster() { [[ $1 != kc-azure ]]; }
 gt_sweep() { echo "SWEPT $1"; }
@@ -207,6 +211,14 @@ func TestRunIDHasTwoRandomBytes(t *testing.T) {
 	}
 	if !strings.Contains(string(src), "gt_run=$(gt_new_run)") {
 		t.Error("run.sh doesnt take its default id from gt_new_run")
+	}
+}
+
+// check a run id of digits only, which gt_new_run gives about one run in seven, still makes a namespace label YAML reads as a string
+func TestNamespaceLabelOfDigitsOnlyRun(t *testing.T) {
+	out, code, _ := runLib(t, `gt_run=123010011855; kubectl() { cat >&2; }; gt_ns_make kc sd-gt-123010011855-lb-x`)
+	if code != 0 || !strings.Contains(out, `setdrift.io/e2e-run: "123010011855"`) || !strings.Contains(out, `name: "sd-gt-123010011855-lb-x"`) {
+		t.Errorf("the namespace of a digits-only run isnt quoted, exit %d:\n%s", code, out)
 	}
 }
 
