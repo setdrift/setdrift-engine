@@ -67,8 +67,13 @@ func TestRandomIsSeeded(t *testing.T) {
 	}
 	var found []string
 	used := map[string]bool{}
-	for _, paths := range byDir {
-		for _, f := range unseeded(t, root, paths) {
+	dirs := make([]string, 0, len(byDir))
+	for dir := range byDir {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		for _, f := range unseeded(t, root, byDir[dir]) {
 			if _, ok := unseededAllowed[f.file]; ok {
 				used[f.file] = true
 				continue
@@ -81,12 +86,66 @@ func TestRandomIsSeeded(t *testing.T) {
 		t.Errorf("%s, seed it with a constant, rand.New(rand.NewPCG(1, n)), or call cryptotest.SetGlobalRandom(t, 1) first in the test", f)
 	}
 	today := todayUTC()
-	for file, a := range unseededAllowed {
+	allowed := make([]string, 0, len(unseededAllowed))
+	for file := range unseededAllowed {
+		allowed = append(allowed, file)
+	}
+	sort.Strings(allowed)
+	for _, file := range allowed {
+		a := unseededAllowed[file]
 		if a.until < today {
 			t.Errorf("%s is allowed unseeded input until %s, past now, %s owns seeding it or taking the entry out (%s)", file, a.until, a.owner, a.why)
 		}
 		if !used[file] && !strings.HasPrefix(a.owner, "#") {
 			t.Errorf("%s is in unseededAllowed but reads only seeded input, take it out", file)
+		}
+	}
+}
+
+// check that the walk gives the same findings every time on helpers that call each other, each test reaching crypto randomness through a loop of them
+// a cache of helpers still being walked, taken as clean, and walks in map order gave one finding in some runs and two in others
+func TestRandomIsSeededRecursiveHelpers(t *testing.T) {
+	dir := t.TempDir()
+	src := `package loop
+
+import (
+	"crypto/rand"
+	"testing"
+)
+
+func ping(n int) { if n > 0 { pong(n - 1) } }
+
+func pong(n int) { if n > 0 { ping(n - 1) }; key() }
+
+func key() { b := make([]byte, 8); _, _ = rand.Read(b) }
+
+func TestPing(t *testing.T) { ping(3) }
+
+func TestPong(t *testing.T) { pong(3) }
+
+func TestPlain(t *testing.T) { _ = 1 }
+`
+	path := filepath.Join(dir, "loop_test.go")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	for run := range 200 {
+		var got []string
+		for _, f := range unseeded(t, dir, []string{path}) {
+			got = append(got, f.fn+": "+f.what)
+		}
+		sort.Strings(got)
+		joined := strings.Join(got, "\n")
+		if run == 0 {
+			first = joined
+			if len(got) != 2 {
+				t.Fatalf("want TestPing and TestPong found, got %q", got)
+			}
+			continue
+		}
+		if joined != first {
+			t.Fatalf("run %d found %q, run 0 found %q", run, joined, first)
 		}
 	}
 }
@@ -173,36 +232,47 @@ func unseeded(t *testing.T, root string, paths []string) []unseededRead {
 			fns[name] = info
 		}
 	}
-	// reaches tells whether a function uses crypto randomness itself or through the package's functions it calls, by name
-	seen := map[string]string{}
-	var reaches func(name string) string
-	reaches = func(name string) string {
-		if r, ok := seen[name]; ok {
-			return r
-		}
-		seen[name] = ""
-		info := fns[name]
-		if info == nil {
-			return ""
-		}
-		if info.crypto != "" {
-			seen[name] = info.crypto
-			return info.crypto
-		}
-		for called := range info.calls {
-			for fn := range fns {
-				// a method is called as .name, matched to every method of that name, a helper as its plain name
+	// the package's functions by name, sorted, so every walk below goes in one order and gives the same findings every run
+	names := make([]string, 0, len(fns))
+	for name := range fns {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	// callees gives back the package's functions a function calls, sorted, a method called as .name matched to every method of that name, a helper by its plain name
+	callees := func(info *fnInfo) []string {
+		var out []string
+		for _, fn := range names {
+			for called := range info.calls {
 				if fn == called || strings.HasPrefix(called, ".") && strings.HasSuffix(fn, called) {
-					if r := reaches(fn); r != "" {
-						seen[name] = r
-						return r
-					}
+					out = append(out, fn)
+					break
+				}
+			}
+		}
+		return out
+	}
+	// reaches walks from one test through the functions it calls, breadth first, each visited once, and gives back the first crypto randomness it finds
+	// each test gets its own visited set, so a helper still being walked from one test is never taken as clean for another
+	reaches := func(test string) string {
+		visited := map[string]bool{test: true}
+		queue := []string{test}
+		for len(queue) > 0 {
+			info := fns[queue[0]]
+			queue = queue[1:]
+			if info.crypto != "" {
+				return info.crypto
+			}
+			for _, fn := range callees(info) {
+				if !visited[fn] {
+					visited[fn] = true
+					queue = append(queue, fn)
 				}
 			}
 		}
 		return ""
 	}
-	for name, info := range fns {
+	for _, name := range names {
+		info := fns[name]
 		if !isTestFunc(name) || info.fixes {
 			continue
 		}
