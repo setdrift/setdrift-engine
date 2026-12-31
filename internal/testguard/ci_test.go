@@ -83,16 +83,24 @@ func checkHeavyJob(t *testing.T, path string) {
 		t.Fatal("ci.yaml has no heavy job")
 	}
 	for k := range job {
-		if !slices.Contains([]string{"if", "runs-on", "timeout-minutes", "steps"}, k) {
+		if !slices.Contains([]string{"needs", "if", "runs-on", "timeout-minutes", "steps"}, k) {
 			t.Errorf("the heavy job sets %s, which can skip it or change what it runs", k)
 		}
 	}
-	// checking if it runs whatever the other jobs did, as a paths filter would skip it
-	if job["if"] != "${{ !cancelled() }}" {
+	// checking if it runs whatever the other jobs did once door passed, as a paths filter would skip it
+	// ci-result fails when door didn't pass, so a heavy job skipped for it fails CI too
+	if job["needs"] != "door" {
+		t.Errorf("the heavy job needs %v, want door only", job["needs"])
+	}
+	if job["if"] != "${{ !cancelled() && needs.door.result == 'success' }}" {
 		t.Errorf("the heavy job can be skipped, if %q", job["if"])
 	}
-	if needs, _ := w.Jobs["ci-result"]["needs"].([]any); !slices.Contains(needs, any("heavy")) {
+	needs, _ := w.Jobs["ci-result"]["needs"].([]any)
+	if !slices.Contains(needs, any("heavy")) {
 		t.Error("ci-result doesn't need the heavy job, so a failed heavy test wouldn't fail CI")
+	}
+	if !slices.Contains(needs, any("door")) {
+		t.Error("ci-result doesn't need door, so a heavy job door skipped wouldn't fail CI")
 	}
 	steps, _ := job["steps"].([]any)
 	found := false
