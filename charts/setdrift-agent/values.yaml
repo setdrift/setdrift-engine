@@ -24,10 +24,10 @@ gatekeeper:
     # Image the gatekeeper runs from, released apart from the agent
     repository: ghcr.io/setdrift/gatekeeper
     # Image tag, for people; the digest below is what runs
-    tag: v0.2.1
+    tag: v0.2.2
     # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored; the digest you pin is the contract the gatekeeper checks
-    # this one is gatekeeper-v0.2.1's, signed by release-gatekeeper.yaml; empty runs the tag
-    digest: sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196
+    # this one is gatekeeper-v0.2.2's, signed by release-gatekeeper.yaml; empty runs the tag
+    digest: sha256:80e728e0c5f7c07a5d562038be75888524b52ba97852cf47c90b5139b562d43f
     # When the node pulls the image
     pullPolicy: IfNotPresent
   # Id of the lockdown you acknowledge, from the Warning event on the gatekeeper's pod; the gatekeeper forwards again and refuses that one snapshot for good

@@ -18,7 +18,7 @@ CI on the version tag renders the chart's defaults at that version, and the rele
 
 The gatekeeper locks down on a snapshot field it doesn't know. A pull request that adds one raises `ContractVersion` in [internal/gatekeeper/contract/contract.go](../../internal/gatekeeper/contract/contract.go), or CI fails. The higher contract is what clears the old gatekeeper's lockdown when the new one starts. CI on the version tag also fails while the chart's default gatekeeper doesn't know every field. On other runs that test is skipped with the fields it would fail on.
 
-Gatekeeper v0.2.2 checks contract 15. It knows the fields agent v0.7.1 adds: `ReadScope.opted_in`, which every agent snapshot holds, and `Inventory.cloud_read` with the read flags of `export --cloud`. Gatekeeper v0.2.1 locks down on the first snapshot of agent v0.7.1. Release v0.2.2 and pin it before v0.7.1, and retire v0.2.1 with agent v0.7.0 as its last.
+Gatekeeper v0.2.2 checks contract 15. It knows the fields agent v0.7.1 adds: `ReadScope.opted_in`, which every agent snapshot holds, and `Inventory.cloud_read` with the read flags of `export --cloud`. Gatekeeper v0.2.1 locks down on the first snapshot of agent v0.7.1. Release v0.2.2 and pin it before v0.7.1, and retire v0.2.1 with agent v0.7.0 as its last. `setdrift-agent.gatekeeperRetired` also retires every gatekeeper before v0.2.2 by its version tag, beside agent v0.7.1 or newer.
 
 ## Move the agent docs' pins
 
