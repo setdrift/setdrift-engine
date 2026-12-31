@@ -14,17 +14,18 @@ reads:
 expect:
   source: {caught: "true"}
   evidence:
-    - kubernetes/cloud-provider-gcp@v37.3.9 providers/gce/gce_annotations.go:134-137 (only Internal and internal are internal)
+    - kubernetes/ingress-gce@17c783d49d20 pkg/l4/annotations/gce_annotations.go:101-126 (only Internal and internal are internal)
 translate:
   targets: [gke]
   args: [--mode, match]
 meaning: refused
 variants:
-  - {id: "misspelled", value: "Internel", cloud: misreads, xfail: true}
-  - {id: "upper", value: "INTERNAL", cloud: misreads, xfail: true}
-  - {id: "space", value: " Internal", cloud: misreads, xfail: true}
-  - {id: "boolean-word", value: "true", cloud: misreads, xfail: true}
-  - {id: "public", value: "External", cloud: none, ask: true, xfail: true}
+  - {id: "misspelled", value: "Internel", cloud: misreads}
+  - {id: "upper", value: "INTERNAL", cloud: misreads}
+  - {id: "space", value: " Internal", cloud: misreads}
+  - {id: "boolean-word", value: "true", cloud: misreads}
+  - {id: "empty", value: "", cloud: misreads}
+  - {id: "public", value: "External", cloud: none, ask: true}
   - {id: "internal", value: "Internal", valid: true}
   - {id: "internal-lower", value: "internal", valid: true}
 

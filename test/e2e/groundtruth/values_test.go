@@ -52,7 +52,7 @@ type valueVariant struct {
 	Cloud string `json:"cloud"`
 	// Valid is a control, a value the cloud takes as written, translate must not refuse it
 	Valid bool `json:"valid"`
-	// Ask says the value weakens security, so translate has to stop and ask, a warning isnt enough
+	// Ask says the value weakens security, so a warning isnt enough: translate has to stop on it, or refuse it, saying so, and write the source's exposure instead
 	Ask bool `json:"ask"`
 	// Xfail says SetDrift doesnt catch this value today, the test fails once it does, so the mark is removed
 	Xfail bool `json:"xfail"`
@@ -60,6 +60,9 @@ type valueVariant struct {
 
 // echoLine is the line translate writes for every value a profile sets, saying what was set, never that it's wrong
 var echoLine = regexp.MustCompile(`, as the target profile's objects says`)
+
+// keptLine is the line translate writes when it refuses a profile's objects entry that would make an internal object public and keeps it internal, naming the entry, not the key
+var keptLine = regexp.MustCompile(`the target profile's objects\.\S+ was refused for it, since it's internal on the source .* so it's never made public`)
 
 // warnWords are what a line says when it warns of a value
 var warnWords = regexp.MustCompile(`(?i)\b(warning|refus\w*|reject\w*|isn't|aren't|not a|won't|can't|cannot|invalid|unknown|above|below|only takes|doesn't|more than|less than)\b`)
@@ -131,8 +134,8 @@ func TestValueCasesLoad(t *testing.T) {
 	}
 }
 
-// translated runs translate on a copy of the export with the case's profile holding value, and gives back its output, its README and whether it failed
-func translated(t *testing.T, setdrift, export, profile string, c valueCase, value json.RawMessage) (string, bool) {
+// translated runs translate on a copy of the export with the case's profile holding value, and gives back its output and its README, its overlay and whether it failed
+func translated(t *testing.T, setdrift, export, profile string, c valueCase, value json.RawMessage) (string, string, bool) {
 	t.Helper()
 	dir := t.TempDir()
 	out := filepath.Join(dir, "export")
@@ -146,20 +149,46 @@ func translated(t *testing.T, setdrift, export, profile string, c valueCase, val
 	args := append([]string{"translate", out, "--target-profile", p}, c.Translate.Args...)
 	b, err := exec.Command(setdrift, args...).CombinedOutput() //#nosec G204 -- the built binary and the case's arguments
 	text := string(b)
-	readmes, _ := filepath.Glob(filepath.Join(out, "clusters", "*", "translations", "*", "README.md"))
-	for _, r := range readmes {
-		rb, err := os.ReadFile(r) //#nosec G304 -- a file translate just wrote
-		if err != nil {
-			t.Fatal(err)
+	read := func(name string) string {
+		files, _ := filepath.Glob(filepath.Join(out, "clusters", "*", "translations", "*", name))
+		var all string
+		for _, r := range files {
+			rb, err := os.ReadFile(r) //#nosec G304 -- a file translate just wrote
+			if err != nil {
+				t.Fatal(err)
+			}
+			all += string(rb)
 		}
-		text += string(rb)
+		return all
 	}
+	text += read("README.md")
 	// the run's own folders are never a difference
-	return strings.ReplaceAll(text, dir, "DIR"), err != nil
+	return strings.ReplaceAll(text, dir, "DIR"), read("kustomization.yaml"), err != nil
+}
+
+// written gives back the value an overlay's patches leave in the slot, the last op on its path, and whether any op sets it
+// the patches are JSON patches, a path's / in a key written ~1, each op's value on the line after its path
+func written(overlay, slot string) (string, bool) {
+	path := "/" + strings.Join(strings.SplitN(slot, ".", 3)[:2], "/") + "/" + strings.ReplaceAll(strings.SplitN(slot, ".", 3)[2], "/", "~1")
+	lines := strings.Split(overlay, "\n")
+	v, set := "", false
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "path: "+path || i+1 >= len(lines) {
+			continue
+		}
+		if w, ok := strings.CutPrefix(strings.TrimSpace(lines[i+1]), "value: "); ok {
+			if u, err := strconv.Unquote(w); err == nil {
+				w = u
+			}
+			v, set = w, true
+		}
+	}
+	return v, set
 }
 
 // caught says whether translate stopped on the value, or warned of it in a line the control run didn't write
-func caught(c valueCase, v valueVariant, text string, failed bool, control string) bool {
+// a value that weakens security is caught only by a stop, or by a refusal that leaves the overlay without it
+func caught(c valueCase, v valueVariant, text, overlay string, failed bool, control string) bool {
 	var s string
 	if json.Unmarshal(v.Value, &s) != nil {
 		s = string(v.Value)
@@ -172,7 +201,8 @@ func caught(c valueCase, v valueVariant, text string, failed bool, control strin
 		return slices.ContainsFunc(strings.Split(text, "\n"), named)
 	}
 	if v.Ask {
-		return false
+		w, set := written(overlay, c.Slot)
+		return slices.ContainsFunc(strings.Split(text, "\n"), keptLine.MatchString) && (!set || w != s)
 	}
 	had := strings.Split(control, "\n")
 	return slices.ContainsFunc(strings.Split(text, "\n"), func(line string) bool {
@@ -213,7 +243,7 @@ func TestBadUserValues(t *testing.T) {
 				if !v.Valid {
 					continue
 				}
-				text, failed := translated(t, setdrift, export, profile, c, v.Value)
+				text, _, failed := translated(t, setdrift, export, profile, c, v.Value)
 				if failed {
 					t.Errorf("control %s %s: translate refused a value the cloud takes\n%s", v.ID, v.Value, text)
 				}
@@ -225,8 +255,8 @@ func TestBadUserValues(t *testing.T) {
 				if v.Valid {
 					continue
 				}
-				text, failed := translated(t, setdrift, export, profile, c, v.Value)
-				got := caught(c, v, text, failed, control)
+				text, overlay, failed := translated(t, setdrift, export, profile, c, v.Value)
+				got := caught(c, v, text, overlay, failed, control)
 				switch {
 				case failed && !got:
 					t.Errorf("%s %s: translate failed without naming the value or its field, so it didn't catch it\n%s", v.ID, v.Value, text)

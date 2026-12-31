@@ -14,19 +14,21 @@ reads:
 expect:
   source: {caught: "true"}
   evidence:
-    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4329 (only the exact word true is internal)
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4327-4333 (only the exact word true is internal)
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/loadbalancer/accesscontrol.go:180-202 (True in any case lets no Internet client in)
 translate:
   targets: [aks]
   args: [--mode, match]
 meaning: refused
 variants:
-  - {id: "yes", value: "yes", cloud: misreads, xfail: true}
-  - {id: "capital", value: "True", cloud: misreads, xfail: true}
-  - {id: "upper", value: "TRUE", cloud: misreads, xfail: true}
-  - {id: "one", value: "1", cloud: misreads, xfail: true}
-  - {id: "space", value: " true", cloud: misreads, xfail: true}
-  - {id: "misspelled", value: "ture", cloud: misreads, xfail: true}
-  - {id: "public", value: "false", cloud: none, ask: true, xfail: true}
+  - {id: "yes", value: "yes", cloud: misreads}
+  - {id: "capital", value: "True", cloud: misreads}
+  - {id: "upper", value: "TRUE", cloud: misreads}
+  - {id: "one", value: "1", cloud: misreads}
+  - {id: "space", value: " true", cloud: misreads}
+  - {id: "misspelled", value: "ture", cloud: misreads}
+  - {id: "empty", value: "", cloud: misreads}
+  - {id: "public", value: "false", cloud: none, ask: true}
   - {id: "true", value: "true", valid: true}
 
 # Copyright The SetDrift Authors
