@@ -125,10 +125,6 @@ func moved(obj *unstructured.Unstructured) (movedValues, string) {
 			}
 			n, _ := ev["name"].(string)
 			mv.env[k][n], _, _ = unstructured.NestedString(ev, "valueFrom", "secretKeyRef", "key")
-			// checking if its an env var for an item, those count with the item
-			if !strings.HasPrefix(n, "SETDRIFT_") {
-				mv.count++
-			}
 		}
 		// going through the command and args items, collecting the ones pointed at a moved env var
 		for _, field := range []string{"command", "args"} {
@@ -142,8 +138,25 @@ func moved(obj *unstructured.Unstructured) (movedValues, string) {
 				}
 			}
 		}
+		// counting the moved env vars no item points at, an item's env var counts with the item, whatever its name
+		for n := range mv.env[k] {
+			if !pointedAt(mv.items[k], n) {
+				mv.count++
+			}
+		}
 	})
 	return mv, secret
+}
+
+// pointedAt takes a container's moved items and an env var name, and tells if an item points at that env var
+// an env var is an item's only when an item points at it, never by its name, so a user's own named like SETDRIFT_ARGS_0 is a moved value
+func pointedAt(items map[string]string, n string) bool {
+	for _, v := range items {
+		if v == n {
+			return true
+		}
+	}
+	return false
 }
 
 // hasKey tells if m has the key k
@@ -196,7 +209,7 @@ func liveHoldsMoved(live map[string]any, group, kind string, mv movedValues, sec
 		}
 		// going through the moved env vars, those for an item are checked with the item
 		for n, sk := range env {
-			if !strings.HasPrefix(n, "SETDRIFT_") && !reads(c, n, sk, true) {
+			if !pointedAt(mv.items[k], n) && !reads(c, n, sk, true) {
 				return false
 			}
 		}
