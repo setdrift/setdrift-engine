@@ -44,26 +44,34 @@ func TestNoChanceMatch(t *testing.T) {
 		})
 	}
 	t.Run("CA bundles", func(t *testing.T) {
-		// the roots under testdata/public, and the Mozilla bundle the secret corpus holds where its present
+		// every file holding a certificate under testdata/public, whatever its named, and the Mozilla bundle the secret corpus holds where its present
 		var files []string
-		for _, glob := range []string{"testdata/public/*.pem", "../../testdata/corpus/secret-bar/*.pem"} {
+		for _, glob := range []string{"testdata/public/*", "../../testdata/corpus/secret-bar/*"} {
 			found, err := filepath.Glob(glob)
 			if err != nil {
 				t.Fatal(err)
 			}
 			files = append(files, found...)
 		}
-		if len(files) == 0 {
-			t.Fatal("no CA bundle to read")
-		}
+		read := 0
 		for _, f := range files {
+			if info, err := os.Stat(f); err != nil || info.IsDir() {
+				continue
+			}
 			b, err := os.ReadFile(f)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !strings.Contains(string(b), "-----BEGIN CERTIFICATE-----") {
+				continue
+			}
+			read++
 			if why := matchValue(string(b)); why != "" {
 				t.Errorf("%s in %s", why, filepath.Base(f))
 			}
+		}
+		if read == 0 {
+			t.Fatal("no CA bundle to read")
 		}
 	})
 }
