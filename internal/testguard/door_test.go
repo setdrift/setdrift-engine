@@ -40,7 +40,7 @@ var doorCheckList = []doorCheck{
 		"listens on a fixed TCP port, which another test or process on the runner can hold", "listen on port 0, or use `httptest.NewServer`, and read the address back"},
 	{"internet", "a URL or host, a literal or a const or variable set to one, in an HTTP call, dial or lookup that isn't local or reserved for examples",
 		"calls a real host on the internet, which can be down, slow or changed", "serve the answer from `httptest`, or use an `example.com` or `.invalid` name"},
-	{"write", "a write, create or mkdir on a path, a literal or a const or variable set to one, or `os.TempDir`, outside a golden `-update` branch",
+	{"write", "a write, create or mkdir on a path, a literal or a const or variable set to one, or `os.TempDir`, outside an if that asks for it, a golden `-update`, another flag or an env var",
 		"writes outside t.TempDir, so a run leaves files that change the next one", "write under `t.TempDir()`"},
 	{"noassert", "a test that never calls `t.Error`, `t.Fatal` or `t.Fail` and never hands `t` to a helper",
 		"has no assertion and passes nothing t to a helper, so it can't fail on wrong output", "check the result and fail on a wrong one"},
@@ -110,10 +110,7 @@ A test that was already on main when the door started and fails a check is liste
 
 // doorAllowed are the tests, by file:test:check, that show a check's tell but where the tell misreads them, each with why
 // it's for a heuristic that misfires, a test that really has the problem gets fixed
-var doorAllowed = map[string]string{
-	// bouncer.tsv is rewritten only under -bouncer-write, run once by hand when the Bouncer started, like a golden -update
-	"internal/testguard/door_test.go:TestDoor:write": "rewrites bouncer.tsv only under -bouncer-write",
-}
+var doorAllowed = map[string]string{}
 
 // writeBouncer writes bouncer.tsv from the tests as they are, run once when the Bouncer started, go test ./internal/testguard -run '^TestDoor$' -bouncer-write
 // running it again would let every test failing the door in, so it refuses once the file has rows
@@ -391,6 +388,7 @@ func TestDoorCatchesEachTell(t *testing.T) {
 	src := `package bad
 
 import (
+	"flag"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -481,6 +479,30 @@ func TestTimer(t *testing.T) { <-time.NewTimer(time.Millisecond).C; t.Fatal("x")
 const addr = "127.0.0.1:8080"
 
 func TestPortConst(t *testing.T) { l, _ := net.Listen("tcp", addr); l.Close(); t.Fatal("x") }
+
+var record = flag.Bool("record", false, "rewrite the record")
+
+func writeRecord() { _ = os.WriteFile("testdata/record.txt", nil, 0o600) }
+
+func TestRecordsWhenAsked(t *testing.T) {
+	if *record {
+		writeRecord()
+		return
+	}
+	if name := os.Getenv("ACME_RECORD"); name != "" {
+		_ = os.WriteFile("testdata/"+name, nil, 0o600)
+	}
+	if err := os.WriteFile(filepath.Join(t.TempDir(), "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWritesUnasked(t *testing.T) {
+	if len(os.Args) > 0 {
+		writeRecord()
+	}
+	t.Fatal("x")
+}
 
 func TestWriteVar(t *testing.T) {
 	path := "/var/acme/y"
@@ -608,7 +630,7 @@ func check(t *testing.T) { t.Helper() }
 			got[f.test+" "+f.check] = true
 		}
 	}
-	want := []string{"TestSleeps sleep", "TestSleepsInSubtest sleep", "TestGlobalOtherDefer global", "TestGlobalVar global", "TestRangeSleeps sleep", "TestLookup internet", "TestUnrelatedRestore global", "TestIncrements global", "TestMapEntry global", "TestAddsTo global", "TestSliceEntry global", "TestField global", "TestAfter sleep", "TestTimer sleep", "TestPortConst port", "TestWriteVar write", "TestChdirAbsoluteWrite write", "trailing-test.sh shell", "TestNoAssertSubtest noassert", "TestSkipSubtest skip", "TestHelperSleeps sleep", "commented-test.sh shell", "TestPort port", "TestInternet internet", "TestWrite write", "TestNoAssert noassert", "TestSkip skip", "TestGlobal global", "TestUnseeded unseeded", "hang-test.sh shell"}
+	want := []string{"TestSleeps sleep", "TestSleepsInSubtest sleep", "TestGlobalOtherDefer global", "TestGlobalVar global", "TestRangeSleeps sleep", "TestLookup internet", "TestUnrelatedRestore global", "TestIncrements global", "TestMapEntry global", "TestAddsTo global", "TestSliceEntry global", "TestField global", "TestAfter sleep", "TestTimer sleep", "TestPortConst port", "TestWriteVar write", "TestWritesUnasked write", "TestChdirAbsoluteWrite write", "trailing-test.sh shell", "TestNoAssertSubtest noassert", "TestSkipSubtest skip", "TestHelperSleeps sleep", "commented-test.sh shell", "TestPort port", "TestInternet internet", "TestWrite write", "TestNoAssert noassert", "TestSkip skip", "TestGlobal global", "TestUnseeded unseeded", "hang-test.sh shell"}
 	for _, w := range want {
 		if !got[w] {
 			t.Errorf("the door missed %s", w)
@@ -849,6 +871,10 @@ func goDoor(t *testing.T, root, dir string, paths []string) ([]doorFinding, map[
 				continue
 			}
 			for _, check := range []string{"sleep", "port", "internet", "write"} {
+				// a helper that writes, called only when the run asks for it, writes only then
+				if check == "write" && c.optIn {
+					continue
+				}
 				if w, ok := h.tells.hits[check]; ok && hits[check] == "" {
 					hits[check] = w + " in " + c.name
 				}
@@ -891,10 +917,11 @@ type doorTell struct {
 	calls    []doorCall
 }
 
-// doorCall is a call of a function by name, and whether it's made from a defer or a t.Cleanup
+// doorCall is a call of a function by name, whether it's made from a defer or a t.Cleanup, and whether under an explicit opt-in, like a -update flag
 type doorCall struct {
 	name    string
 	cleanup bool
+	optIn   bool
 }
 
 // doorTells runs the Go checks over one function, a test or a helper
@@ -997,7 +1024,7 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			if id, ok := n.Fun.(*ast.Ident); ok {
-				tl.calls = append(tl.calls, doorCall{id.Name, inCleanup()})
+				tl.calls = append(tl.calls, doorCall{id.Name, inCleanup(), underUpdate(stack, names)})
 			}
 			pkg, name := callName(n, names)
 			switch {
@@ -1017,7 +1044,7 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 				}
 			case pkg == "os" && (name == "WriteFile" || name == "Create" || name == "Mkdir" || name == "MkdirAll") && len(n.Args) > 0,
 				pkg == "os" && name == "OpenFile" && len(n.Args) > 1 && opensToWrite(n.Args[1]):
-				if outsideTemp(n.Args[0], names, str) && !underUpdate(stack) {
+				if outsideTemp(n.Args[0], names, str) && !underUpdate(stack, names) {
 					v, lit := str(n.Args[0])
 					writes = append(writes, write{n, lit && !filepath.IsAbs(v)})
 				}
@@ -1354,23 +1381,37 @@ func outsideTemp(e ast.Expr, names map[string]string, str func(ast.Expr) (string
 	return ok && v != "/dev/null"
 }
 
-// underUpdate tells if a node sits under an if on an update flag, like -update, the golden files a run is asked to rewrite
-func underUpdate(stack []ast.Node) bool {
+// underUpdate tells if a node sits under an if that asks for the write, an explicit opt-in checked in the same function
+// a golden -update flag, any flag read through its pointer (*writePending), or an env var read with os.Getenv or os.LookupEnv (SCHEMA_RECORD), in the if's condition or its init
+// a write a run makes only when someone asks for it doesn't leave files behind on an ordinary run
+func underUpdate(stack []ast.Node, names map[string]string) bool {
 	for _, n := range stack {
-		if s, ok := n.(*ast.IfStmt); ok {
-			found := false
-			ast.Inspect(s.Cond, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok && strings.Contains(strings.ToLower(id.Name), "update") {
-					found = true
-				}
-				if lit, ok := n.(*ast.BasicLit); ok && strings.Contains(strings.ToUpper(lit.Value), "UPDATE") {
-					found = true
-				}
-				return !found
-			})
-			if found {
-				return true
+		s, ok := n.(*ast.IfStmt)
+		if !ok {
+			continue
+		}
+		found := false
+		look := func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident:
+				found = found || strings.Contains(strings.ToLower(n.Name), "update")
+			case *ast.BasicLit:
+				found = found || strings.Contains(strings.ToUpper(n.Value), "UPDATE")
+			case *ast.StarExpr:
+				_, isName := n.X.(*ast.Ident)
+				found = found || isName
+			case *ast.CallExpr:
+				pkg, name := callName(n, names)
+				found = found || pkg == "os" && (name == "Getenv" || name == "LookupEnv")
 			}
+			return !found
+		}
+		if s.Init != nil {
+			ast.Inspect(s.Init, look)
+		}
+		ast.Inspect(s.Cond, look)
+		if found {
+			return true
 		}
 	}
 	return false

@@ -15,7 +15,6 @@ internal/gatekeeper/contract/budget_test.go	TestManyRunsRead	unseeded	yes	65d91b
 internal/gatekeeper/contract/budget_test.go	TestRawDeflateRead	unseeded	yes	651109f9efcc
 internal/gatekeeper/contract/budget_test.go	TestZstdPastBudget	unseeded	yes	ee05c02b8737
 internal/gatekeeper/contract/schema_test.go	TestDefaultGatekeeperKnowsSchema	skip	yes	ca44fbc991d9
-internal/gatekeeper/contract/schema_test.go	TestSchemaRecord	write	yes	940d87165372
 internal/gatekeeper/gate_test.go	TestAcknowledgeWithoutRecord	unseeded	yes	68843ee9fe88
 internal/gatekeeper/gate_test.go	TestBackoffWithoutRetryAfter	unseeded	yes	6030eec0b4fe
 internal/gatekeeper/gate_test.go	TestBodyOnePastLimit	unseeded	yes	c8a46ca3175e
@@ -55,5 +54,4 @@ test/e2e/e2e-scripts-test.sh	e2e-scripts-test.sh	shell	no	1de5629b4a35
 test/e2e/fixture-test.sh	fixture-test.sh	shell	no	696fca805626
 test/e2e/footprint-test.sh	footprint-test.sh	shell	no	3a48a769ddc7
 test/e2e/groundtruth/compare/compare_test.go	TestUndeclaredSourceFailsLoading	global	no	e0cbfc9a9789
-test/e2e/groundtruth/completeness_test.go	TestCompleteness	write	no	4f9dcf097428
 test/e2e/values-cloud-test.sh	values-cloud-test.sh	shell	no	7e80c0fa3c13
