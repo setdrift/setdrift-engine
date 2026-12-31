@@ -80,6 +80,8 @@ var allowed = map[string]allow{
 	"cmd/setdrift/kubeconfig.go hideRequestURL: Error() of an error": {1, "takes the URL out, Scrub keeps only the forms of what it wraps"},
 	// the text is only searched for client-go's fixed words, credentials, refused and certificate, each error given back wraps the error with %w for Scrub
 	"cmd/setdrift/kubeconfig.go explainUnreachable: Error() of an error": {1, "only searched for fixed words, never given back"},
+	// the API server's status message is only searched for RBAC's fixed escalation words, never given back, pinned by TestNotCheckedEscalation
+	"pkg/verify/dryrun.go isEscalation: the field Message of k8s.io/apimachinery/pkg/apis/meta/v1.Status": {1, "only searched for fixed words, never given back, TestNotCheckedEscalation"},
 	// reads the line number the YAML parser's text starts with, only the number is given back
 	"cmd/setdrift/snapshotscan.go parseLine: Error() of an error": {1, "reads the line number alone"},
 

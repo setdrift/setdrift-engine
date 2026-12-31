@@ -55,7 +55,7 @@ Argo CD leaves no tracking marker on some of what it applies, like a namespace f
 | `app.kubernetes.io/instance` | Charts set it to the release name, and it's also the label Argo CD tracked with before 3.0, so it can't say which |
 | An Argo CD tracking id that names a different resource | It was copied from that resource, so Argo CD doesn't manage this one. The export reports it. |
 | kubectl's field manager | It says kubectl wrote the resource, the same for a person and a pipeline |
-| A field manager a pipeline sets, like `kubectl apply --field-manager=github-actions` | It names a tool or a job, not the repository and path the resource came from |
+| A field manager a pipeline sets, like `kubectl apply --field-manager=github-actions` | Anyone can type that name, and SetDrift has no list of pipeline names to match. The apply tools in the table above are credited by their default field managers, but those name a tool, not the repository and path either, so they show as `CI/CD` with the tool's name and no source. To credit a pipeline with its repository and path, stamp the [source annotations](pipeline-integration/source-annotations.md) |
 
 ## When the manager is gone
 

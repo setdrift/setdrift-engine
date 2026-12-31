@@ -48,6 +48,13 @@ func TestSnapshotScanSecretValues(t *testing.T) {
 		}
 		noneOf(t, name, stdout+stderr, secretPlain, secretB64, "48213977")
 	}
+	// checking the same bytes on what the released v0.6.1 binary wrote, the export and snapshots of a kind cluster the planted values were applied to, not only shapes built here
+	// v061Root and v061Kind are defined in oldfiles_test.go
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", filepath.Join(v061Root(t), "kind"))
+	wantExit1(t, "v0.6.1 kind export", err)
+	for _, v := range v061Kind {
+		noneOf(t, "v0.6.1 kind export", stdout+stderr, v.shown...)
+	}
 }
 
 // check that a Secret key that holds a credential isnt shown in the hit's path

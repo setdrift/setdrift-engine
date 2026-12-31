@@ -1,0 +1,249 @@
+{
+  "capturedAt": "2026-12-31T04:33:16.702042Z",
+  "cluster": {
+    "name": "shop",
+    "kubernetesVersion": "v1.30.0",
+    "platform": "aks",
+    "classification": {
+      "distribution": "aks",
+      "infrastructure": "azure",
+      "managed": "managed",
+      "region": "eastus",
+      "confidence": "high",
+      "infraConfidence": "high",
+      "evidence": [
+        {
+          "source": "kubeconfig",
+          "detail": "API server on this machine (127.0.0.1)",
+          "infrastructure": "local",
+          "weight": 2
+        },
+        {
+          "source": "node",
+          "detail": "node provider IDs azure://",
+          "infrastructure": "azure",
+          "weight": 10
+        },
+        {
+          "source": "node",
+          "detail": "node label kubernetes.azure.com/agentpool",
+          "distribution": "aks",
+          "infrastructure": "azure",
+          "weight": 10
+        },
+        {
+          "source": "node",
+          "detail": "node label kubernetes.azure.com/cluster",
+          "distribution": "aks",
+          "infrastructure": "azure",
+          "weight": 10
+        },
+        {
+          "source": "node",
+          "detail": "node label kubernetes.azure.com/role",
+          "distribution": "aks",
+          "infrastructure": "azure",
+          "weight": 10
+        }
+      ]
+    }
+  },
+  "findings": [
+    {
+      "severity": "SEVERITY_INFO",
+      "code": "PLATFORM",
+      "message": "AKS (eastus), high confidence; from API server on this machine (127.0.0.1), node provider IDs azure://, node label kubernetes.azure.com/agentpool, node label kubernetes.azure.com/cluster, node label kubernetes.azure.com/role"
+    }
+  ],
+  "id": "0dae014533c4185a3f0b9933690d00aa",
+  "inventory": {
+    "nodes": {
+      "count": 1,
+      "instanceTypes": {
+        "Standard_D2s_v3": 1
+      },
+      "kubeletVersions": {
+        "v1.30.0": 1
+      },
+      "pools": {
+        "nodepool1": 1
+      },
+      "cpu": "0",
+      "memory": "0"
+    },
+    "profile": {
+      "cloud": {
+        "provider": "azure",
+        "account": "00000000-0000-0000-0000-000000000000",
+        "region": "eastus",
+        "resourceGroup": "mc_acme_shop_eastus"
+      },
+      "network": {},
+      "dns": {},
+      "storageClasses": [
+        {
+          "name": "fast",
+          "provisioner": "disk.csi.azure.com",
+          "parameters": {
+            "acme.io/settings": "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"
+          },
+          "reclaimPolicy": "Delete",
+          "volumeBindingMode": "WaitForFirstConsumer"
+        }
+      ],
+      "evidence": [
+        {
+          "value": "Azure resource group mc_acme_shop_eastus",
+          "source": "the nodes (spec.providerID)"
+        },
+        {
+          "value": "Azure subscription 00000000-0000-0000-0000-000000000000",
+          "source": "the nodes (spec.providerID)"
+        },
+        {
+          "value": "cloud azure",
+          "source": "the platform classification"
+        },
+        {
+          "value": "region eastus",
+          "source": "the platform classification"
+        }
+      ]
+    }
+  },
+  "producer": {
+    "name": "setdrift-cli",
+    "version": "v0.6.1"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "manifest": {
+        "apiVersion": "v1",
+        "data": {
+          "mode": "blue"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "name": "app",
+          "namespace": "shop"
+        }
+      },
+      "name": "app",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "u1"
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {
+          "name": "shop"
+        }
+      },
+      "name": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "n1"
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "metadata": {
+          "annotations": {
+            "azure.workload.identity/client-id": "00000000-0000-0000-0000-000000000001",
+            "azure.workload.identity/service-account-token-expiration": "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"
+          },
+          "name": "orders",
+          "namespace": "shop"
+        }
+      },
+      "name": "orders",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "s1"
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "manifest": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "name": "orders",
+          "namespace": "shop"
+        },
+        "spec": {
+          "selector": {
+            "matchLabels": {
+              "app": "orders"
+            }
+          },
+          "template": {
+            "metadata": {
+              "annotations": {
+                "azure.workload.identity/service-account-token-expiration": "\\u0070assword=PLANTEDFPLANTEDFPLANTEDFPLANTEDF"
+              },
+              "labels": {
+                "app": "orders",
+                "azure.workload.identity/use": "true"
+              }
+            },
+            "spec": {
+              "containers": [
+                {
+                  "image": "acme/shop:1.0",
+                  "name": "app"
+                }
+              ],
+              "serviceAccountName": "orders"
+            }
+          }
+        }
+      },
+      "name": "orders",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "d1"
+    },
+    {
+      "apiVersion": "storage.k8s.io/v1",
+      "kind": "StorageClass",
+      "manifest": {
+        "apiVersion": "storage.k8s.io/v1",
+        "kind": "StorageClass",
+        "metadata": {
+          "name": "fast"
+        },
+        "parameters": {
+          "acme.io/settings": "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"
+        },
+        "provisioner": "disk.csi.azure.com",
+        "volumeBindingMode": "WaitForFirstConsumer"
+      },
+      "name": "fast",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "c1"
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1",
+  "scope": {
+    "mode": "cluster"
+  }
+}

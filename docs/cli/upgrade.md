@@ -19,15 +19,15 @@ Each release can recognize more credentials outside Secrets. After upgrading, [`
 Set `SETDRIFT_VERSION` for the install scripts, or name the version with Go.
 
 ```sh
-curl -fsSL https://setdrift.io/install.sh | SETDRIFT_VERSION=v0.2.0 sh
+curl -fsSL https://setdrift.io/install.sh | SETDRIFT_VERSION=v0.6.1 sh
 ```
 
 ```powershell
-$env:SETDRIFT_VERSION = 'v0.2.0'; irm https://setdrift.io/install.ps1 | iex
+$env:SETDRIFT_VERSION = 'v0.6.1'; irm https://setdrift.io/install.ps1 | iex
 ```
 
 ```sh
-go install setdrift.io/setdrift-engine/cmd/setdrift@v0.2.0
+go install setdrift.io/setdrift-engine/cmd/setdrift@v0.6.1
 ```
 
 ## Before you upgrade
