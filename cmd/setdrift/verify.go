@@ -765,27 +765,38 @@ func notCheckedError(r *verify.Report, identity string) error {
 		who += " (" + identity + ")"
 	}
 	// invoking refusals to say what was refused and how to fix it, its defined below
-	return fmt.Errorf("%s could check none of the %s: %s", who, text.Plural(len(r.NotChecked), "resource", "resources"), refusals(r.NotChecked, identity))
+	return fmt.Errorf("%s could check none of the %s: %s", who, text.Plural(len(r.NotChecked), "resource", "resources"), refusals(r.NotChecked))
 }
 
-// refusals takes the resources that couldnt be checked and says why, grouped by whether patch or get was refused, with the fix for each
-func refusals(notChecked []verify.Diff, identity string) string {
-	patch, get := 0, 0
-	// counting how many were refused patch and how many were refused get
+// refusals takes the resources that couldnt be checked and says why, grouped by whether patch, RBAC's escalation check or get refused them, with the fix for each
+func refusals(notChecked []verify.Diff) string {
+	patch, escalate, get := 0, 0, 0
+	// counting how many were refused each way
 	for _, d := range notChecked {
-		// checking if it was patch that was refused, otherwise it was get
-		if d.Refused == verify.RefusedPatch {
+		// checking which was refused, patch, the escalation check, otherwise get
+		switch d.Refused {
+		case verify.RefusedPatch:
 			patch++
-		} else {
+		case verify.RefusedEscalate:
+			escalate++
+		default:
 			get++
 		}
 	}
 	var parts []string
-	// checking if any were refused patch, if so the fix is a role that allows it, like the built-in edit role
+	// checking if any were refused patch, if so the fix is a role that allows patch on those types
+	// RBAC can't limit patch to a dry run, so the message says the role allows real changes too
 	if patch > 0 {
 		parts = append(parts, fmt.Sprintf("%s may be read but not patched, and verify's dry-run apply needs patch "+
-			"(dryRun=All: the cluster isn't changed); the built-in edit role is enough, e.g. "+
-			"kubectl create rolebinding setdrift-verify -n <namespace> --clusterrole=edit %s", text.Plural(patch, "resource", "resources"), collect.Subject(identity)))
+			"(dryRun=All: the cluster isn't changed). RBAC can't limit patch to dry runs, so a role that allows it lets its holder change those objects for real. "+
+			"The least access is a Role with patch on those types in their namespace, bound only for the run "+
+			"(https://setdrift.io/docs/cli/permissions/kubernetes/#for-verify)", text.Plural(patch, "resource", "resources")))
+	}
+	// checking if any were refused by RBAC's escalation check, if so they would change, and the fix is escalate, bind or credentials that hold what they grant
+	if escalate > 0 {
+		parts = append(parts, fmt.Sprintf("%s would change, granting RBAC permissions these credentials don't hold, which Kubernetes refuses even in a dry run. "+
+			"To check %s, verify needs escalate on roles and clusterroles, or bind for bindings, or credentials that hold what %s grant",
+			text.Plural(escalate, "Role or binding", "Roles or bindings"), text.Word(escalate, "it", "them"), text.Word(escalate, "it", "they")))
 	}
 	// checking if any were refused get, if so the fix is fewer namespaces or credentials with more access
 	if get > 0 {

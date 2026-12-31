@@ -81,9 +81,9 @@ EKS turns an IAM identity into a Kubernetes user through an access entry (or, on
   | Access policy | Covers |
   |---|---|
   | `AmazonEKSViewPolicy` | `export` and `diff` for the namespaced built-in types, like pods, deployments, services and config maps. Secrets, RBAC objects (Roles, RoleBindings), PodTemplates, nodes, cluster-scoped types other than namespaces (like storage classes and persistent volumes) and custom resources are skipped and named |
-  | `AmazonEKSAdminViewPolicy` | `export` and `diff`, everything including Secrets (their values are dropped as soon as they are read) |
+  | `AmazonEKSAdminViewPolicy` | `export` and `diff`, everything including Secrets (`get`, `list` and `watch` on every type). The CLI drops each Secret value in memory as it reads it |
   | `AmazonEKSSecretReaderPolicy` | Secrets only, so with `AmazonEKSViewPolicy` `export` reads Secrets too |
-  | `AmazonEKSEditPolicy` | `verify` (it allows `patch`) for the namespaced built-in types, except RBAC objects, ResourceQuotas, LimitRanges, Endpoints, EndpointSlices and PodTemplates. It doesn't cover cluster-scoped types or custom resources |
+  | `AmazonEKSEditPolicy` | `verify` (it allows `patch`) for the namespaced built-in types, except RBAC objects, ResourceQuotas, LimitRanges, Endpoints, EndpointSlices and PodTemplates. It doesn't cover cluster-scoped types or custom resources. It also reads and writes Secrets, can exec into Pods and can impersonate ServiceAccounts. For less access, see [Choosing a role](kubernetes.md#choosing-a-role) |
 
 - **Kubernetes groups** on the access entry, bound with a RoleBinding or ClusterRoleBinding to a role of your own, such as `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md). This is the way to grant exactly what SetDrift uses, and only that.
 

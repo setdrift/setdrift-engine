@@ -133,11 +133,15 @@ release:
     name: setdrift-engine
   # marks v0.1.0-rc.1 and the like as pre-release
   prerelease: auto
+  # the install scripts as of this release, so setdrift.io/install.sh can point at releases/latest/download instead of the main branch
+  extra_files:
+    - glob: ./scripts/install.sh
+    - glob: ./scripts/install.ps1
   footer: |
     Install on macOS and Linux: `brew install setdrift/tap/setdrift`, or
-    `curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/main/scripts/install.sh | sh`.
+    `curl -fsSL https://setdrift.io/install.sh | sh`.
     On Windows, in PowerShell:
-    `irm https://raw.githubusercontent.com/setdrift/setdrift-engine/main/scripts/install.ps1 | iex`.
+    `irm https://setdrift.io/install.ps1 | iex`.
     Each archive's SHA-256 is in checksums.txt, and GitHub attests where each was built:
     `gh attestation verify <archive> --repo setdrift/setdrift-engine`.
 

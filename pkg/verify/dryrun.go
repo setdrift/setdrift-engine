@@ -800,6 +800,11 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
 	switch {
+	// invoking isEscalation to tell RBAC's escalation check from a refused patch, its defined below
+	case apierrors.IsForbidden(err) && isEscalation(err):
+		return notChecked(RefusedEscalate, "it would change, and the change grants RBAC permissions these credentials don't hold, "+
+			"which Kubernetes refuses even in a dry run. To check it, verify needs escalate (for a Role or ClusterRole) or bind (for a binding), "+
+			"or credentials that hold what it grants: "+err.Error())
 	case apierrors.IsForbidden(err):
 		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+redact.ErrorText(err))
 	case err != nil && kube.IsObjectError(err):
@@ -1307,6 +1312,12 @@ func countRedacted(dir string) (int, error) {
 		return err
 	})
 	return n, err
+}
+
+// isEscalation tells if a Forbidden error is RBAC's escalation check, which refuses a Role, ClusterRole or binding that would grant what the requester doesnt hold
+// the API server says so only in the message, and only when the object would change
+func isEscalation(err error) bool {
+	return strings.Contains(err.Error(), "attempting to grant RBAC permissions not currently held")
 }
 
 // Copyright The SetDrift Authors
