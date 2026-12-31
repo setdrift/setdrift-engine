@@ -173,8 +173,8 @@ elif a[:2] == ["get", "namespaces"]:
     print(" ".join(n for n, _ in ns))
 elif a[:2] == ["get", "namespace"]:
     pass
-elif a[:1] == ["get"] and a[1] in ("services", "pv"):
-    # none of either is there, so only a json read prints anything
+elif a[:1] == ["get"] and a[1] in ("services", "pv", "cronjobs,jobs,pods,configmaps"):
+    # none of these is there, so only a json read prints anything
     if flag("-o") == "json":
         print(json.dumps({"items": []}))
 elif a[:1] == ["get"] and want:

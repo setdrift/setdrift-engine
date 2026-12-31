@@ -1,0 +1,32 @@
+# gp3 throughput EKS refuses never leaves translate without a refusal or a warning
+id: values/eks-throughput
+covers: [ST1, ST3]
+property: gp3 throughput EKS refuses never leaves translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "parameters.throughput"
+source: {cloud: aws, manifest: source.yaml}
+probe: storage-claim-binding
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the claim's ProvisioningFailed event, or Bound, on the target"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:185 (throughput is read with strconv.ParseInt)
+    - https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html read 2026-12-29 (gp3 throughput, 125 to 2000 MiB/s)
+translate:
+  targets: [eks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "above-max", value: "999999", cloud: refuses, xfail: true}
+  - {id: "below-min", value: "1", cloud: refuses, xfail: true}
+  - {id: "unit", value: "250MiB", cloud: refuses, xfail: true}
+  - {id: "decimal", value: "250.5", cloud: refuses, xfail: true}
+  - {id: "space", value: "250 ", cloud: refuses, xfail: true}
+  - {id: "floor", value: "125", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
