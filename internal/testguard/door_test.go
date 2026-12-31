@@ -203,6 +203,15 @@ func baseVerdict(required, ok bool, err error) string {
 
 // check that the shrink check reads main's list where the branch left main, so a branch behind main isnt failed for a row main dropped since, and fails when CI can't read main
 func TestBouncerBase(t *testing.T) {
+	// a git hook runs the tests with GIT_DIR and the like set to the repository being pushed, which would point every git call here at it, so they're cleared
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "GIT_") {
+			t.Setenv(k, "")
+			if err := os.Unsetenv(k); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	dir := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
