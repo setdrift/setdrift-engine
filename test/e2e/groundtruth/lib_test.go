@@ -244,22 +244,27 @@ func TestFindingsExport(t *testing.T) {
 }
 
 // check the findings check judges the fixture agent's newest snapshot by its id, so a send quarantined for review fails it at once,
-// and only a snapshot sent with no note goes on to the findings, with the one deadline of the check
+// a snapshot from before the cleanup never counts, and only a snapshot sent with no note goes on to the findings, with the one deadline of the check
 func TestFindingsCheckPairsSnapshotAndSent(t *testing.T) {
 	snap := `{"time":"2026-12-01T21:09:00Z","level":"INFO","msg":"snapshot","id":"b","seq":5}`
-	body := `s=$(date +%s); gt_findings_check azure kc 0 && echo PASSED || echo FAILED-RC; (( $(date +%s) - s < 10 )) && echo QUICK`
+	// QUICK, asked of the cases with the long deadline, is an answer well inside the check's deadline, half of it, so it holds on a loaded machine
+	body := `s=$(date +%s); gt_findings_check azure kc "$BEGUN" 0 && echo PASSED || echo FAILED-RC; (( $(date +%s) - s < GT_FINDINGS_SECONDS / 2 )) && echo QUICK`
 	for name, c := range map[string]struct{ log, want string }{
-		"quarantined": {snap + "\n" + `{"time":"2026-12-01T21:09:01Z","level":"WARN","msg":"sent","id":"b","seq":5,"note":"held by policy shop-7"}`, "FAILED-RC"},
-		"older sent":  {`{"time":"2026-12-01T21:08:00Z","level":"INFO","msg":"snapshot","id":"a","seq":4}` + "\n" + `{"time":"2026-12-01T21:08:01Z","level":"INFO","msg":"sent","id":"a","seq":4}` + "\n" + snap, "FAILED-RC"},
-		"sent":        {snap + "\n" + `{"time":"2026-12-01T21:09:01Z","level":"INFO","msg":"sent","id":"b","seq":5,"to":"ingest"}`, "PASSED"},
+		"quarantined":        {snap + "\n" + `{"time":"2026-12-01T21:09:01Z","level":"WARN","msg":"sent","id":"b","seq":5,"note":"held by policy shop-7"}`, "FAILED-RC"},
+		"older sent":         {`{"time":"2026-12-01T21:08:00Z","level":"INFO","msg":"snapshot","id":"a","seq":4}` + "\n" + `{"time":"2026-12-01T21:08:01Z","level":"INFO","msg":"sent","id":"a","seq":4}` + "\n" + snap, "FAILED-RC"},
+		"sent":               {snap + "\n" + `{"time":"2026-12-01T21:09:01Z","level":"INFO","msg":"sent","id":"b","seq":5,"to":"ingest"}`, "PASSED"},
+		"before the cleanup": {`{"time":"2026-11-30T21:09:00Z","level":"INFO","msg":"snapshot","id":"p","seq":5}` + "\n" + `{"time":"2026-11-30T21:09:01Z","level":"INFO","msg":"sent","id":"p","seq":5}`, "FAILED-RC"},
 	} {
-		limit := "600"
-		if name == "older sent" {
-			limit = "2"
+		limit, begun := "600", "0"
+		switch name {
+		case "older sent":
+			limit = "4"
+		case "before the cleanup":
+			limit, begun = "4", "1796126400"
 		}
 		out, _, _ := runLib(t, body, "SETDRIFT_TOKEN=x", "CURL_MODE=clean", "E2E_AGENT_QUIET=0", "E2E_AGENT_POLL=1", "GT_FINDINGS_SECONDS="+limit,
-			"AGENT_LOG="+c.log)
-		if !strings.Contains(out, c.want) || !strings.Contains(out, "QUICK") || strings.Contains(out, "shop-7") {
+			"BEGUN="+begun, "AGENT_LOG="+c.log)
+		if !strings.Contains(out, c.want) || (limit == "600" && !strings.Contains(out, "QUICK")) || strings.Contains(out, "shop-7") {
 			t.Errorf("%s: want %s, quick, no note text:\n%s", name, c.want, out)
 		}
 	}

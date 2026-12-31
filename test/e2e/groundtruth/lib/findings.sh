@@ -75,10 +75,10 @@ gt_findings_clean() {
   [[ -z $left ]]
 }
 
-# gt_findings_check takes a cloud, its fixture's kubeconfig and the time the run's namespaces were gone, and confirms the run's findings there closed
+# gt_findings_check takes a cloud, its fixture's kubeconfig, the time the cleanup began and the time the run's namespaces were gone, and confirms the run's findings there closed
 # a fixture whose check isnt set up fails it on Azure, where run.sh has refused already, and is a note elsewhere
 gt_findings_check() {
-  local cloud=$1 kubeconfig=$2 after=$3 limit=${GT_FINDINGS_SECONDS:-1800} end left wait
+  local cloud=$1 kubeconfig=$2 begun=$3 after=$4 limit=${GT_FINDINGS_SECONDS:-1800} end left wait
   if ! gt_findings_ready "$cloud"; then
     if [[ $cloud == azure ]]; then
       say "FAILED: the fixture org findings check of setdrift-fixture needs SETDRIFT_TOKEN and GT_ORG_CLUSTER_AZURE"
@@ -89,7 +89,7 @@ gt_findings_check() {
   fi
   # one deadline for the whole check, the agent's snapshot of the cleaned cluster and the findings closing, see e2e_agent_wait in e2e-lib.sh
   end=$(($(date +%s) + limit))
-  e2e_agent_wait "$end" "$after" --kubeconfig "$kubeconfig" || return 1
+  e2e_agent_wait "$end" "$begun" "$after" --kubeconfig "$kubeconfig" || return 1
   # ingest reads a snapshot within moments, polled once a minute, under the token's 10 requests a minute
   until gt_findings_clean "$cloud"; do
     wait=$((end - $(date +%s)))

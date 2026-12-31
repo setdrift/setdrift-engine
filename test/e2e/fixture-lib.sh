@@ -530,7 +530,7 @@ fx_findings_clean() {
   [[ -z $left ]]
 }
 
-# fx_findings_begin takes the record file and the time the run's objects were gone from the cluster, and starts the findings check
+# fx_findings_begin takes the record file and the times the cleanup began and the run's objects were gone from the cluster, and starts the findings check
 # E2E_FINDINGS is auto by default, the check runs when SETDRIFT_TOKEN and the org's cluster name are set and is skipped with a note otherwise,
 # require fails a run that cant check, off skips it, E2E_FINDINGS_SECONDS is the whole check's one deadline, 1800 by default
 # it sets fx_findings_end to that deadline, waits for the agent to send its snapshot of the cleaned cluster, see e2e_agent_wait,
@@ -549,7 +549,7 @@ fx_findings_begin() {
     return 0
   fi
   fx_findings_end=$(( $(date +%s) + limit ))
-  e2e_agent_wait "$fx_findings_end" "$2" --context "$e2e_ctx" || return 1
+  e2e_agent_wait "$fx_findings_end" "$2" "$3" --context "$e2e_ctx" || return 1
   fx_findings_go=1
 }
 
@@ -570,9 +570,9 @@ fx_findings_poll() {
   say "ok: no finding of run $E2E_FIXTURE_RUN is open in the fixture org"
 }
 
-# fx_findings_check takes the record file and the time the run's objects were gone, and runs the whole findings check, fx_findings_begin then fx_findings_poll
+# fx_findings_check takes the record file and the times the cleanup began and the run's objects were gone, and runs the whole findings check, fx_findings_begin then fx_findings_poll
 fx_findings_check() {
-  fx_findings_begin "$1" "$2" || return 1
+  fx_findings_begin "$1" "$2" "$3" || return 1
   [[ -z $fx_findings_go ]] || fx_findings_poll "$1"
 }
 
@@ -581,12 +581,14 @@ fx_findings_check() {
 # what it cleans follows how far the run got: up_started once the nodes were asked for, upped once the cluster was up and listed
 # it reads fixture.sh's here, cloud, run, rec, work and started, and the cloud's fixture_cleanup
 fx_cleanup() {
-  local rc=$1 left gone crc
+  local rc=$1 left begun gone crc
   fx_findings_go=""
   e2e_cleanup_begins
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   if [[ -n ${upped:-} ]]; then
     e2e_snapshot
+    # the agent's snapshots from before this show the run's objects, so the findings check counts none of them
+    begun=$(date +%s)
     say "cleaning up run $run on $fx_cluster"
     crc=0
     fx_clean_cluster "$rec" || crc=$?
@@ -626,7 +628,7 @@ fx_cleanup() {
     # on Azure the fixture's node resource group must match what the run found, nothing of it gone or changed, nothing new left
     if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || rc=1; fi
     # the agent sending its snapshot of the cleaned cluster needs the nodes on aws and gcp, where it runs, so it comes before down
-    fx_findings_begin "$rec" "$gone" || rc=1
+    fx_findings_begin "$rec" "$begun" "$gone" || rc=1
   fi
   # down, at once on aws and gcp, however the steps above went
   if [[ $cloud != azure && -n ${up_started:-} ]]; then

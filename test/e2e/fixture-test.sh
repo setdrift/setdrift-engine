@@ -333,42 +333,71 @@ agent_line 2026-12-01T21:07:00.123456789-06:00 INFO snapshot a ',"seq":4,"object
 agent_line 2026-12-01T21:07:01.5-06:00 INFO sent a ',"seq":4,"to":"ingest"' >>"$FAKE_DIR/agent.log"
 export E2E_AGENT_QUIET=0 E2E_AGENT_POLL=0
 expect "open findings of the run fail the check, within its time" \
-  sh_eval '! E2E_FINDINGS_SECONDS=0 E2E_FINDINGS_POLL=0 fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
+  sh_eval '! E2E_FINDINGS_SECONDS=0 E2E_FINDINGS_POLL=0 fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
 expect "open findings fail at the deadline the check began with, the poll starts no wait of its own" \
   sh_eval 's=$(date +%s); fx_findings_end=$((s - 1)) E2E_FINDINGS_POLL=60; ! fx_findings_poll "$1" 2>/dev/null && (( $(date +%s) - s < 5 ))' _ "$rec"
 head -1 "$FAKE_DIR/findings.csv" >"$FAKE_DIR/clean.csv"
 grep shop "$FAKE_DIR/findings.csv" >>"$FAKE_DIR/clean.csv"
+cp "$FAKE_DIR/findings.csv" "$FAKE_DIR/findings-open.csv"
 mv "$FAKE_DIR/clean.csv" "$FAKE_DIR/findings.csv"
+cp "$FAKE_DIR/findings.csv" "$FAKE_DIR/findings-clean.csv"
 : >"$FAKE_LOG"
 expect "after the agent sent its newest snapshot and no open finding of the run, the check passes" \
-  sh_eval 'E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
+  sh_eval 'E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
 expect "the agent's log is read whole, never since a time, so a snapshot sent before the check began counts, with its age" \
-  sh_eval '! grep -q -- "--since" "$FAKE_LOG" && e2e_agent_sent "$(date +%s)" <"$FAKE_DIR/agent.log" | grep -q "snapshot a, taken [0-9]*s before"'
+  sh_eval '! grep -q -- "--since" "$FAKE_LOG" && e2e_agent_sent 0 "$(date +%s)" <"$FAKE_DIR/agent.log" | grep -q "snapshot a, taken [0-9]*s before"'
 agent_line 2026-12-02T03:00:00Z INFO snapshot b ',"seq":3' | cat - "$FAKE_DIR/agent.log" >"$FAKE_DIR/agent-tz.log"
-expect "the newest snapshot is found by its time, whatever its offset" sh_eval 'e2e_agent_sent 0 <"$FAKE_DIR/agent-tz.log" | grep -q "snapshot a,"'
+expect "the newest snapshot is found by its time, whatever its offset" sh_eval 'e2e_agent_sent 0 0 <"$FAKE_DIR/agent-tz.log" | grep -q "snapshot a,"'
 agent_line 2026-12-02T03:09:00Z INFO snapshot b ',"seq":5' >>"$FAKE_DIR/agent.log"
-expect "a sent line of an older snapshot doesnt send the newest" sh_eval 'rc=0; e2e_agent_sent 0 <"$FAKE_DIR/agent.log" >/dev/null || rc=$?; ((rc == 3))'
+expect "a sent line of an older snapshot doesnt send the newest" sh_eval 'rc=0; e2e_agent_sent 0 0 <"$FAKE_DIR/agent.log" >/dev/null || rc=$?; ((rc == 3))'
 expect "the newest snapshot not sent by the deadline fails the check, saying why" \
-  sh_eval 'out=$(E2E_FINDINGS_SECONDS=0 fx_findings_check "$1" 0 2>&1) && exit 1; grep -q "FAILED: the agent sent no snapshot of the cleaned cluster by the findings check.s deadline, the agent.s newest snapshot b" <<<"$out"' _ "$rec"
+  sh_eval 'out=$(E2E_FINDINGS_SECONDS=0 fx_findings_check "$1" 0 0 2>&1) && exit 1; grep -q "FAILED: the agent sent no snapshot of the cleaned cluster by the findings check.s deadline, the agent.s newest snapshot b" <<<"$out"' _ "$rec"
 agent_line 2026-12-02T03:09:02Z WARN sent b ',"seq":5,"note":"held by policy shop-7"' >>"$FAKE_DIR/agent.log"
 expect "a sent line with a note, quarantined, is refused and fails at once, before the deadline" \
-  sh_eval 's=$(date +%s); rc=0; out=$(E2E_FINDINGS_SECONDS=600 fx_findings_check "$1" 0 2>&1) || rc=$?; (( rc != 0 && $(date +%s) - s < 5 )) && grep -q "was sent with a note" <<<"$out" && ! grep -q "shop-7" <<<"$out"' _ "$rec"
+  sh_eval 's=$(date +%s); rc=0; out=$(E2E_FINDINGS_SECONDS=600 fx_findings_check "$1" 0 0 2>&1) || rc=$?; (( rc != 0 && $(date +%s) - s < 5 )) && grep -q "was sent with a note" <<<"$out" && ! grep -q "shop-7" <<<"$out"' _ "$rec"
 agent_line 2026-12-01T21:09:00Z INFO snapshot b ',"seq":5' >"$FAKE_DIR/agent-drop.log"
 agent_line 2026-12-01T21:09:02Z ERROR dropped b ',"seq":5,"reason":"the destination refused it for good"' >>"$FAKE_DIR/agent-drop.log"
-expect "a dropped snapshot is refused" sh_eval 'rc=0; e2e_agent_sent 0 <"$FAKE_DIR/agent-drop.log" >/dev/null || rc=$?; ((rc == 2))'
+expect "a dropped snapshot is refused" sh_eval 'rc=0; e2e_agent_sent 0 0 <"$FAKE_DIR/agent-drop.log" >/dev/null || rc=$?; ((rc == 2))'
 expect "no snapshot counts while the agent may still take one after the run's objects went" \
-  sh_eval 'rc=0; E2E_AGENT_QUIET=600 e2e_agent_sent "$(date +%s)" <"$FAKE_DIR/agent-tz.log" >/dev/null || rc=$?; ((rc == 3))'
+  sh_eval 'rc=0; E2E_AGENT_QUIET=600 e2e_agent_sent 0 "$(date +%s)" <"$FAKE_DIR/agent-tz.log" >/dev/null || rc=$?; ((rc == 3))'
 # a container restart during the cleanup, the snapshot and its sent line are in the log before it, the new container hasnt taken one yet
 mv "$FAKE_DIR/agent.log" "$FAKE_DIR/agent-prev.log"
 agent_line 2026-12-02T03:10:00Z INFO started "" >"$FAKE_DIR/agent.log"
 sed -i.bak '/WARN/d' "$FAKE_DIR/agent-prev.log"
 agent_line 2026-12-02T03:09:03Z INFO sent b ',"seq":5,"to":"ingest"' >>"$FAKE_DIR/agent-prev.log"
 expect "a container restart keeps the lines the check pairs, read from the log before it" \
-  sh_eval 'out=$(E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 2>&1) && grep -q "ok: the agent sent its newest snapshot b" <<<"$out"' _ "$rec"
+  sh_eval 'out=$(E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 0 2>&1) && grep -q "ok: the agent sent its newest snapshot b" <<<"$out"' _ "$rec"
 rm -f "$FAKE_DIR/agent-prev.log" "$FAKE_DIR/agent-prev.log.bak"
-expect "the check is skipped with a note without a token" sh_eval 'SETDRIFT_TOKEN= fx_findings_check "$1" 0 2>&1 | grep -q "SKIPPED: the fixture org findings check needs SETDRIFT_TOKEN"' _ "$rec"
-expect "E2E_FINDINGS=require fails a run that cant check" sh_eval '! SETDRIFT_TOKEN= E2E_FINDINGS=require fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
-expect "E2E_FINDINGS=off skips the check" sh_eval 'SETDRIFT_TOKEN= E2E_FINDINGS=off fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
+# the axis of when the agent's snapshot was taken, against the cleanup that began at 12:00 and the run's objects gone at 12:10, 2026-12-01 UTC
+B=1796126400 G=1796127000
+# agent_case takes the log lines as time level msg id extra, five words each, and prints e2e_agent_sent's exit and line
+agent_case() {
+  local rc=0 out
+  out=$(while (($# >= 5)); do agent_line "$1" "$2" "$3" "$4" "$5"; shift 5; done | e2e_agent_sent "$B" "$G") || rc=$?
+  echo "$rc $out"
+}
+expect "a snapshot from before the cleanup never counts, however it was sent" sh_eval '
+  [[ $(agent_case 2026-12-01T11:50:00Z INFO snapshot p "" 2026-12-01T11:50:01Z INFO sent p "") == "3 the agent took no snapshot since the cleanup began"* ]]'
+expect "a 2020 snapshot then a capture that fails never counts" sh_eval '
+  [[ $(agent_case 2020-01-01T00:00:00Z INFO snapshot p "" 2020-01-01T00:00:01Z INFO sent p "" 2026-12-01T12:05:00Z ERROR capture "" ",\"error\":\"x\"") == 3\ * ]]'
+expect "a snapshot taken in the cleanup, before the objects were gone, counts with its age" sh_eval '
+  [[ $(agent_case 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "") == "0 the agent sent its newest snapshot c, taken 300s before"* ]]'
+expect "a snapshot taken after the objects were gone counts" sh_eval '
+  [[ $(agent_case 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "" 2026-12-01T12:11:00Z INFO snapshot d "" 2026-12-01T12:11:01Z INFO sent d "") == "0 the agent sent its newest snapshot d, taken 60s after"* ]]'
+expect "a capture that failed after the newest snapshot holds the check" sh_eval '
+  [[ $(agent_case 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "" 2026-12-01T12:06:00Z ERROR capture "" ",\"error\":\"x\"") == "3 the agent'"'"'s capture failed at capture after its newest snapshot c"* ]]'
+expect "a capture that failed before the newest snapshot doesnt" sh_eval '
+  [[ $(agent_case 2026-12-01T12:04:00Z ERROR capture "" ",\"error\":\"x\"" 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "") == 0\ * ]]'
+# a capture still going at the deadline, the newest snapshot shows the run's objects, so the poll fails the check red
+agent_line 2026-12-01T12:05:00Z INFO snapshot c "" >"$FAKE_DIR/agent.log"
+agent_line 2026-12-01T12:05:01Z INFO sent c "" >>"$FAKE_DIR/agent.log"
+cp "$FAKE_DIR/findings-open.csv" "$FAKE_DIR/findings.csv"
+expect "a capture still going at the deadline leaves the findings open, a red check, never a green one" \
+  sh_eval '! E2E_FINDINGS_SECONDS=0 E2E_FINDINGS_POLL=0 fx_findings_check "$1" "$B" "$G" 2>/dev/null' _ "$rec"
+cp "$FAKE_DIR/findings-clean.csv" "$FAKE_DIR/findings.csv"
+expect "the check is skipped with a note without a token" sh_eval 'SETDRIFT_TOKEN= fx_findings_check "$1" 0 0 2>&1 | grep -q "SKIPPED: the fixture org findings check needs SETDRIFT_TOKEN"' _ "$rec"
+expect "E2E_FINDINGS=require fails a run that cant check" sh_eval '! SETDRIFT_TOKEN= E2E_FINDINGS=require fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
+expect "E2E_FINDINGS=off skips the check" sh_eval 'SETDRIFT_TOKEN= E2E_FINDINGS=off fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
 unset SETDRIFT_TOKEN E2E_AGENT_QUIET E2E_AGENT_POLL
 
 # the AWS sweep: the run's NLB and volume found by their tags, one of the fixture's never asked for
