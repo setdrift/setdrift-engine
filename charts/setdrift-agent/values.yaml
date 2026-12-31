@@ -226,7 +226,7 @@ nodeSelector: {}
 tolerations: []
 # Affinity for the agent's pod
 affinity: {}
-# Annotations for the agent's pod
+# Annotations for the agent's pod, and the gatekeeper's with topology split; the chart adds cluster-autoscaler.kubernetes.io/safe-to-evict "true" unless this sets it
 podAnnotations: {}
 
 # Copyright The SetDrift Authors

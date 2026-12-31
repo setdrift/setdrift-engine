@@ -683,7 +683,7 @@ Affinity for the agent's pods, the gatekeeper's too.
 
 *map · default none*
 
-Annotations for the agent's pods, the gatekeeper's too.
+Annotations for the agent's pods, the gatekeeper's too. The chart adds `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"`, so a cluster autoscaler can drain the node the agent runs on and a node pool can scale to zero. The agent catches up when it starts again. Set it to `"false"` here to keep the node.
 
 ```sh
 --set 'podAnnotations.acme\.example\.com/team=platform'

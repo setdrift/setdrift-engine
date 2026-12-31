@@ -89,10 +89,10 @@ spec:
     metadata:
       labels:
         {{- include "setdrift-agent.gatekeeperSelector" . | nindent 8 }}
-      {{- with .Values.podAnnotations }}
+      {{- /* a cluster autoscaler that skips nodes with local storage, upstream's default, won't drain a node running a pod with an emptyDir, so a node pool couldn't scale to zero */}}
+      {{- /* the pod is safe to evict: what it holds is a buffer, and the agent catches up when it starts again; podAnnotations can set it to "false" */}}
       annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- toYaml (merge (dict) (.Values.podAnnotations | default dict) (dict "cluster-autoscaler.kubernetes.io/safe-to-evict" "true")) | nindent 8 }}
     spec:
       # no token: the gatekeeper never talks to the API server, not forwarding is its lockdown
       automountServiceAccountToken: false
