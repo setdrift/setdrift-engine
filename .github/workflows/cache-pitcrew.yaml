@@ -1,0 +1,96 @@
+# keeps the actions cache under github's 10 GB, so github never evicts main's
+# warm go caches and the next runs start cold. in and out between jobs
+#   a closed pull request's caches are deleted at once
+#   after each ci run on main and each night, a prune: entries a newer save
+#   replaced, then entries unused for 3 days, then the least recently used
+#   until under 6 GB. the newest of each key family on main always stays
+# scripts/cache-prune.sh has the rules, a manual run only prints unless dry_run is off
+# a pull request that changes the script or this file runs scripts/cache-prune-test.sh
+
+name: cache-pitcrew
+
+on:
+  # _target, so a dependabot pull request's token can delete too. it runs
+  # main's workflow and script, and never checks out the pull request's code
+  pull_request_target:
+    types: [closed]
+  pull_request:
+    paths:
+      - scripts/cache-prune.sh
+      - scripts/cache-prune-test.sh
+      - .github/workflows/cache-pitcrew.yaml
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "15 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: print what would be deleted, delete nothing
+        type: boolean
+        default: true
+
+# read-only by default, the jobs that delete caches ask for actions: write
+permissions:
+  contents: read
+
+# one prune at a time; each pull request closes on its own
+concurrency:
+  group: cache-pitcrew-${{ github.event.pull_request.number || 'prune' }}
+  cancel-in-progress: false
+
+jobs:
+  # github-hosted, where gh is installed: a few api calls, under a minute
+  closed:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/cache-prune.sh
+          sparse-checkout-cone-mode: false
+      - run: scripts/cache-prune.sh ref "refs/pull/${{ github.event.pull_request.number }}/merge" "refs/pull/${{ github.event.pull_request.number }}/head"
+
+  prune:
+    if: github.event_name != 'pull_request_target' && github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/cache-prune.sh
+          sparse-checkout-cone-mode: false
+      - run: scripts/cache-prune.sh prune
+
+  # the plan's rules on a fixed cache list, nothing is deleted
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/cache-prune-test.sh
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

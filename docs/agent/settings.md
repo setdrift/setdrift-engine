@@ -701,7 +701,9 @@ Affinity for the agent's pods, the gatekeeper's too.
 
 *map · default none*
 
-Annotations for the agent's pods, the gatekeeper's too.
+Annotations for the agent's pods, the gatekeeper's too. The chart adds `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` when a new pod picks up where the old one left off, so a cluster autoscaler can drain the node and a node pool can scale to zero. That's when the key is on the buffer's claim, the default with ingest, and when there's no key to keep, as with s3, dir and the split collector. Set it to `"false"` here to keep the node.
+
+With ingest and `buffer.persistence.enabled=false`, the key is on an emptyDir and the enrollment token works once. A new pod would need a new token before it sends snapshots again, so the chart leaves the annotation off and the autoscaler leaves that node alone. Turn on persistence to scale to zero, or set the annotation to `"true"` here if you'd rather enroll again after each move.
 
 ```sh
 --set 'podAnnotations.acme\.example\.com/team=platform'
