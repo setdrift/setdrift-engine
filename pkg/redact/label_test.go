@@ -4,6 +4,7 @@ package redact_test
 
 import (
 	"reflect"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"testing"
 	"time"
@@ -279,7 +280,7 @@ func TestLongKeyLinear(t *testing.T) {
 			}
 		}
 	})
-	if took > maxTook {
+	if took > testguard.Within(maxTook) {
 		t.Errorf("a %d byte key took %.2fs of CPU, the cap is %s", len(key), took.Seconds(), maxTook)
 	}
 }

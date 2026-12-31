@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"net/url"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ func (w *wordReads) inflate(raw []byte, limit int) *inflation {
 		return &inflation{}
 	}
 	out, err := io.ReadAll(io.LimitReader(r, int64(limit)))
+	// counting what came out, for the tests that bound how work grows, invoking workcount.Add, it does nothing unless a test counts
+	workcount.Add(len(out))
 	return &inflation{out: out, err: err, header: true}
 }
 
@@ -200,6 +203,7 @@ func (r *Reading) judge(v any, path string, steps []pathStep, hidden func(path s
 // the detector reads a string with its escapes undone too, and inflates the words that form, where one sits in the string isnt known, so the caller hides the string whole
 // each form is charged on its own, as the detector reads each, and a form the same as the string or one before it isnt charged again
 func (r *Reading) judgeUnescaped(s, path string) string {
+	workcount.Add(len(s))
 	if !strings.ContainsAny(s, `\%&`) {
 		return ""
 	}

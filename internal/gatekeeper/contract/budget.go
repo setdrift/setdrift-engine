@@ -20,7 +20,7 @@ import (
 	"errors"
 	"io"
 	"math"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strconv"
 	"strings"
 	"unicode"
@@ -330,6 +330,7 @@ const minRun = 40
 // there is no limit on how many, each is decoded once, so the work grows with the string and what is inflated, which the budgets bound
 // the collector finds the same pieces, see piecesIn in pkg/redact/preview.go
 func pieces(s string) []piece {
+	workcount.Add(len(s))
 	var out []piece
 	// blocks are found first, a run inside one is taken alone only when the block's width isnt a multiple of 4
 	blocks := wrappedBlocks(s)
@@ -375,6 +376,7 @@ type block struct {
 
 // wrappedBlocks finds the blocks of wrapped lines in s, in order, as pieces describes them
 func wrappedBlocks(s string) []block {
+	workcount.Add(len(s))
 	var out []block
 	// lines are the lines that are base64 characters alone, as their start, end and whether they end in =
 	type line struct {
@@ -461,9 +463,9 @@ func runByte(c byte) bool {
 
 var (
 	// hexRun matches text thats all hex digits, an even number of them
-	hexRun = regexp.MustCompile(`^(?:[0-9a-fA-F]{2})+$`)
+	hexRun = workcount.MustCompile(`^(?:[0-9a-fA-F]{2})+$`)
 	// base32Run matches text in the base32 alphabet, upper-case letters and 2 to 7, with up to six = after
-	base32Run = regexp.MustCompile(`^[A-Z2-7]+=*$`)
+	base32Run = workcount.MustCompile(`^[A-Z2-7]+=*$`)
 )
 
 // decodings takes a piece's text and gives back the bytes under each encoding its shape fits: hex when its hex, base32 and base64 when its in the base32 alphabet, base64 otherwise, padded or not
@@ -607,13 +609,13 @@ func secretShaped(m map[string]any) bool {
 
 var (
 	// yamlDocEnd splits YAML into its documents
-	yamlDocEnd = regexp.MustCompile(`(?m)^---[ \t]*(?:#.*)?\r?$`)
+	yamlDocEnd = workcount.MustCompile(`(?m)^---[ \t]*(?:#.*)?\r?$`)
 	// yamlKeyLine matches a line of YAML that sets a key, its groups the indentation, the dash when it starts a list item and its spaces, the key and the rest of the line
-	yamlKeyLine = regexp.MustCompile(`^( *)(- +)?([A-Za-z][A-Za-z0-9_.-]*):(?:[ \t]+(.*?))?[ \t]*\r?$`)
+	yamlKeyLine = workcount.MustCompile(`^( *)(- +)?([A-Za-z][A-Za-z0-9_.-]*):(?:[ \t]+(.*?))?[ \t]*\r?$`)
 	// yamlItemLine matches a line that starts a list item, its group the indentation
-	yamlItemLine = regexp.MustCompile(`^( *)- `)
+	yamlItemLine = workcount.MustCompile(`^( *)- `)
 	// secretValue matches a key's value when its Secret, quoted or not, with a comment after or not
-	secretValue = regexp.MustCompile(`^["']?Secret["']?(?:[ \t]+#.*)?$`)
+	secretValue = workcount.MustCompile(`^["']?Secret["']?(?:[ \t]+#.*)?$`)
 )
 
 // yamlBlock is the keys of one object in YAML: a document, or an item of its items or of the list it is, and whether its kind is Secret
@@ -626,6 +628,7 @@ type yamlBlock struct{ secret, named, values bool }
 // and a line that only looks like a key, inside a block scalar (|) or a multi-line string, is read here as one, the parser reads it as text
 // the collector also takes YAML that doesnt parse for a Secret when a line names one, and reads only documents with a line that starts an object, see yamlDoc in pkg/redact/copies.go
 func yamlSecret(t string) bool {
+	workcount.Add(len(t))
 	// checking if it could be, without splitting
 	if !strings.Contains(t, "Secret") {
 		return false
@@ -641,6 +644,7 @@ func yamlSecret(t string) bool {
 
 // yamlDocSecret is yamlSecret for one document
 func yamlDocSecret(doc string) bool {
+	workcount.Add(len(doc))
 	var top, item yamlBlock
 	// itemIndent is where an item's own keys start, -1 outside a list
 	itemIndent := -1
@@ -760,6 +764,7 @@ func unescapedAll(s string) (string, bool) {
 // a value can hold JSON text written by hand, base64 wrapped at 76 columns with \n as base64 | jq -Rs writes it, or a slash escaped as \/, which would split it into runs read alone, or base64 percent-encoded for a URL
 // detect reads a string as it is and then these ways too, the collector reads it the same, see unescaped in pkg/redact/preview.go
 func unescaped(s string, percent bool) (string, bool) {
+	workcount.Add(len(s))
 	if percent && !strings.Contains(s, "%") || !percent && !strings.Contains(s, `\`) && !strings.Contains(s, "&#") {
 		return s, false
 	}

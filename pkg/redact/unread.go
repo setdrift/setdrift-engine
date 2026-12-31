@@ -8,8 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
-	"regexp"
 	"regexp/syntax"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,6 +82,7 @@ func (r *Reading) unreadText(s string, why map[string]bool) {
 // unreadEncoded adds the limits of decoding, the inflating and the one layer of encoding thats undone
 // each word is inflated once for the object, from what it has left, invoking r.gunzip, its defined in reading.go
 func (r *Reading) unreadEncoded(s string, why map[string]bool) {
+	workcount.Add(len(s))
 	for _, w := range slices.Concat([]string{s}, encodedWords(s)) {
 		if !tokenShape.MatchString(w) {
 			continue
@@ -116,6 +117,7 @@ func (r *Reading) unreadEncoded(s string, why map[string]bool) {
 
 // encodedInside tells if text the detector decoded holds more that decodes, which it doesnt read
 func (r *Reading) encodedInside(text string) bool {
+	workcount.Add(len(text))
 	for _, w := range slices.Concat([]string{strings.TrimSpace(text)}, encodedWords(text)) {
 		if _, _, ok := r.decodedText(w); ok {
 			return true
@@ -188,7 +190,7 @@ func jsonNames(s string) bool {
 
 // limitedPattern is a pattern whose matches are checked only up to limit, its gate, and the fewest bytes limit+1 of its matches take
 type limitedPattern struct {
-	re      *regexp.Regexp
+	re      *workcount.Regexp
 	limit   int
 	gate    *kindGate
 	pastLen int
@@ -209,7 +211,7 @@ var limitedPatterns = func() []limitedPattern {
 }()
 
 // minMatchLen takes a pattern and gives back the fewest bytes a match of it can take, 0 when it cant tell
-func minMatchLen(re *regexp.Regexp) int {
+func minMatchLen(re *workcount.Regexp) int {
 	r, err := syntax.Parse(re.String(), syntax.Perl)
 	if err != nil {
 		return 0

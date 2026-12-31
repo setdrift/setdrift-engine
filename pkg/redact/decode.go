@@ -13,7 +13,7 @@ import (
 	"io"
 	"maps"
 	"net/url"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 	"unicode"
@@ -30,11 +30,11 @@ const (
 
 var (
 	// base32Shape matches a value in the base32 alphabet, upper-case letters and 2 to 7, with its padding
-	base32Shape = regexp.MustCompile(`^[A-Z2-7]+=*$`)
+	base32Shape = workcount.MustCompile(`^[A-Z2-7]+=*$`)
 	// hexShape matches a value of hex digits, an even number of them
-	hexShape = regexp.MustCompile(`^(?:[0-9a-fA-F]{2})+$`)
+	hexShape = workcount.MustCompile(`^(?:[0-9a-fA-F]{2})+$`)
 	// percentEscape matches a URL-encoded byte, like %3D
-	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	percentEscape = workcount.MustCompile(`%[0-9A-Fa-f]{2}`)
 )
 
 // notWhole gives back the text decodedText gives back for a gzipped value it couldnt inflate in full, why being tooLarge past maxGunzip, its defined in preview.go
@@ -161,6 +161,7 @@ func gunzip(b []byte) (out []byte, short string, ok bool) {
 // each is decoded once, so the work grows with the value, and what it gunzips is bounded by judgeInflates in preview.go
 // its a loop over the bytes rather than a regular expression, a large ConfigMap is mostly such runs
 func encodedWords(s string) []string {
+	workcount.Add(len(s))
 	var out []string
 	start := -1
 	// going through each byte and one past the end, ending a run at any byte thats not in the alphabets
@@ -214,7 +215,7 @@ func decodedWhyIn(ps *patternSet, text, how string) string {
 }
 
 // pairShape matches a user and password and nothing else, like shop:Hunter2Hunter2, its second group is the password
-var pairShape = regexp.MustCompile(`^([A-Za-z0-9._@+-]{1,64}):([^\s:]{8,128})$`)
+var pairShape = workcount.MustCompile(`^([A-Za-z0-9._@+-]{1,64}):([^\s:]{8,128})$`)
 
 // hashNames are the names of hash algorithms, sha256:<hex> is a digest, not a user and a password
 var hashNames = map[string]bool{"md5": true, "sha1": true, "sha224": true, "sha256": true, "sha384": true, "sha512": true, "blake2b": true, "blake3": true}
@@ -254,6 +255,7 @@ func decodePassesIn(ps *patternSet, s string) string {
 
 // decodeWordPassesIn is decodePassesIn without its JSON pass, for a value the config file judge reads as JSON, with its names at every depth (judgeJSON in payload.go)
 func decodeWordPassesIn(ps *patternSet, s string) string {
+	workcount.Add(len(s))
 	// going through the words that could be encoded, when the value is more than that one word, invoking encodedWords, its defined below
 	for _, w := range encodedWords(s) {
 		// checking if its the whole value, decodedText saw that already
@@ -315,7 +317,7 @@ func jsonKeyWhy(name string) string {
 }
 
 // plainJSONName matches a key in JSON text thats safe to show, letters, digits and a few separators, short enough to be a name
-var plainJSONName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$`)
+var plainJSONName = workcount.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$`)
 
 // nameWords are the words, in lower case, one of which every name secretName takes for secret-like holds, from the lists in names.go
 // a test in keywords_test.go checks each list word holds one

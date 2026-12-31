@@ -5,12 +5,11 @@ package redact
 import (
 	"fmt"
 	"maps"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // bombWords gives back n words, each base64 of gzip of 1 MiB of zeros, about 1.4 KB each, spaced
@@ -18,10 +17,10 @@ func bombWords(n int) string {
 	return strings.TrimSpace(strings.Repeat(unreadGzip(strings.Repeat("\x00", maxGunzip))+" ", n))
 }
 
-// check that many gzipped words in one value inflate no more than one object may, 100 times the words takes no more than 10 times as long
+// check that many gzipped words in one value inflate no more than one object may, 100 times the words does no more than 10 times the work
+// the work is counted, invoking testguard.Linear, the bytes inflated and searched, which no load on the machine changes
 func TestReadingBombs(t *testing.T) {
-	heavy(t)
-	const maxRatio, maxLarge = 10.0, 5 * time.Second
+	const maxRatio = 10.0
 	looks := map[string]func(s string) func(){
 		"Unread of a string": func(s string) func() { return func() { Unread(s) } },
 		"Unread of a map":    func(s string) func() { return func() { Unread(map[string]any{"data": s}) } },
@@ -36,20 +35,10 @@ func TestReadingBombs(t *testing.T) {
 			}
 		},
 	}
-	words := map[int]string{10: bombWords(10), 100: bombWords(100), 1000: bombWords(1000)}
+	words := map[int]string{10: bombWords(10), 1000: bombWords(1000)}
 	for _, name := range slices.Sorted(maps.Keys(looks)) {
 		look := looks[name]
-		// each size alone is under the cap, timed by the thread's CPU, so a busy machine doesnt count
-		for _, n := range []int{10, 100, 1000} {
-			if d := cputime.Thread(look(words[n])); d > maxLarge {
-				t.Errorf("%s of %d words took %s of CPU, the cap is %s", name, n, d, maxLarge)
-			}
-		}
-		ratio, base, took := cputime.Growth(look(words[10]), look(words[1000]), 5, maxRatio)
-		t.Logf("%s: 10 words %.2fms, 1000 words %.2fms, ratio %.1f", name, base.Seconds()*1000, took.Seconds()*1000, ratio)
-		if ratio > maxRatio {
-			t.Errorf("%s took %.1f times as long at 1000 words as at 10, the limit %.0f", name, ratio, maxRatio)
-		}
+		testguard.Linear(t, name+" of 10 then 1000 words", look(words[10]), look(words[1000]), maxRatio, 512<<20, 5*time.Second)
 	}
 }
 

@@ -6,6 +6,7 @@ package redact
 
 import (
 	"math"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 )
 
@@ -128,6 +129,7 @@ const runOnStretch = 2
 // the model writes s piece by piece, each piece is either one of runOnWords, for the bits to say so and to pick it, or one character, for the bits to say so and its bits after the one before
 // its a probability over strings, so a random run of 36 characters is written that many bits shorter than its length times log2(36) with a chance of at most 2 to the minus that many
 func runOnCost(s string) (cost float64, covered, stretch int, ok bool) {
+	workcount.Add(len(s))
 	wordBits := -math.Log2(runOnWordShare) + math.Log2(float64(len(runOnWords)))
 	charBits := -math.Log2(1 - runOnWordShare)
 	// best is the fewest bits writing the first i bytes takes, and from where the last piece of that writing starts
@@ -182,6 +184,7 @@ const minSideRun = 12
 // a run of minSideRun or more is random if its lower case, holds a digit or holds both cases, and isnt words, camel-case words in both cases or words run together in lower case
 // it asks for no entropy, a random run of 12 to 16 often repeats a character, a miss costs more than a redaction too many
 func sideToken(u, longest string) bool {
+	workcount.Add(len(u))
 	skipped := false
 	// going through the runs between separators, passing over the longest once
 	for _, r := range userSeparators.Split(u, -1) {

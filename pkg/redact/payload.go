@@ -11,7 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 	"unicode"
@@ -45,11 +45,11 @@ const UnparsedWhy = unparsedWhy
 
 var (
 	// innerAssign matches a line of a config file that sets a key, key = x, key: x, "key": "x", export KEY=x, its groups are what comes before the key, the key, the separator and the value, and what ends the line
-	innerAssign = regexp.MustCompile(`^(\s*(?:export\s+|-\s+)?["']?)([A-Za-z0-9_][A-Za-z0-9_.\-/]*)(["']?\s*[:=]\s*)(.*?)(\s*,?\s*)$`)
+	innerAssign = workcount.MustCompile(`^(\s*(?:export\s+|-\s+)?["']?)([A-Za-z0-9_][A-Za-z0-9_.\-/]*)(["']?\s*[:=]\s*)(.*?)(\s*,?\s*)$`)
 	// sshKey matches an SSH public key as known_hosts and authorized_keys write one, its type then its base64, the groups are the type and the base64
-	sshKey = regexp.MustCompile(`\b(ssh-rsa|ssh-dss|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([A-Za-z0-9+/]+={0,2})`)
+	sshKey = workcount.MustCompile(`\b(ssh-rsa|ssh-dss|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([A-Za-z0-9+/]+={0,2})`)
 	// sectionLine matches an ini or toml section's header, like [server], which starts a file that isnt JSON
-	sectionLine = regexp.MustCompile(`^\[\[?[^\[\]\n\r]*\]\]?[ \t]*(?:[\r\n]|$)`)
+	sectionLine = workcount.MustCompile(`^\[\[?[^\[\]\n\r]*\]\]?[ \t]*(?:[\r\n]|$)`)
 )
 
 // holdsPayload tells if a value could be a config file, long enough to hide a secret word and of more than one line by any line ending, escaped or not,
@@ -69,6 +69,7 @@ func holdsPayload(s string) bool {
 
 // setsKey tells if a line sets a key, a name then = or : that isnt part of ==, !=, <=, >= or :=, like GREETING=x or greeting: x
 func setsKey(s string) bool {
+	workcount.Add(len(s))
 	for i := 1; i < len(s); i++ {
 		c := s[i]
 		if c != '=' && c != ':' {
@@ -196,6 +197,7 @@ func (j *payloadJudge) judge(s string, depth int, normalized bool) string {
 
 // cutJSONComments takes JSON with // and /* */ comments and gives it back without them, with the comments' text apart, and false if it holds none or one is never closed
 func cutJSONComments(t string) (code, notes string, ok bool) {
+	workcount.Add(len(t))
 	var c, n strings.Builder
 	inString := false
 	for i := 0; i < len(t); i++ {
@@ -348,6 +350,7 @@ type jsonItem struct {
 
 // jsonItems reads valid JSON text in one pass, giving its keys and scalars in the order written to each, until each says to stop
 func jsonItems(t string, each func(jsonItem) bool) {
+	workcount.Add(len(t))
 	// names holds each open object's or list's key, the key a list's items are under, and objects whether each is an object
 	names := []string{""}
 	objects := []bool{false}
@@ -428,6 +431,7 @@ func jsonItems(t string, each func(jsonItem) bool) {
 
 // unquoteJSON undoes the escapes of a JSON string's text, \" \\ \/ \b \f \n \r \t and \uXXXX, a surrogate pair as one rune
 func unquoteJSON(raw string) string {
+	workcount.Add(len(raw))
 	var b strings.Builder
 	b.Grow(len(raw))
 	for i := 0; i < len(raw); i++ {
@@ -810,6 +814,7 @@ func zeroWidth(r rune) bool {
 
 // asciiOnly tells if s is all ASCII
 func asciiOnly(s string) bool {
+	workcount.Add(len(s))
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
 			return false
@@ -837,6 +842,7 @@ type rejoiner struct {
 
 // add feeds s to the rejoiner
 func (r *rejoiner) add(s string) {
+	workcount.Add(len(s))
 	for i := 0; i < len(s); {
 		if !payloadByte(s[i]) {
 			i++
@@ -889,11 +895,12 @@ func (r *rejoiner) done() []piecesRun {
 }
 
 // wordPiece matches a piece that is a word or words run together in camel case, with a small number after it, like Checkout2 or orderService12, a module's or a feature's name
-var wordPiece = regexp.MustCompile(`^[A-Za-z][a-z]+(?:[A-Z][a-z]+)*[A-Z]?[0-9]{0,4}$`)
+var wordPiece = workcount.MustCompile(`^[A-Za-z][a-z]+(?:[A-Z][a-z]+)*[A-Z]?[0-9]{0,4}$`)
 
 // tokenPiece tells if a piece of text could be a piece of a cut token, not a UUID, hex, a dotted name or a key=value, and its longest part between - and _ mixes letters and digits, or both cases past the first letter
 // a word with a number after it, like Checkout2, a constant's name, like HEALTH_PORT, and a dashed name, like k8s-sidecar, arent, nor is a number in hex after 0x, as openssl writes a serial
 func tokenPiece(p string) bool {
+	workcount.Add(len(p))
 	if uuid.MatchString(p) || hexOnly.MatchString(p) || len(p) > 2 && (p[:2] == "0x" || p[:2] == "0X") && hexOnly.MatchString(p[2:]) || strings.ContainsAny(p, ".:/") || strings.Contains(strings.TrimRight(p, "="), "=") {
 		return false
 	}
@@ -924,6 +931,7 @@ func tokenPiece(p string) bool {
 
 // randomCaps tells if a run of letters of 12 or more has more than one capital in four, as a random half of a token does, a camel-case name has one a word, like orderServiceName
 func randomCaps(s string) bool {
+	workcount.Add(len(s))
 	upper := 0
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 'A' && s[i] <= 'Z' {
@@ -934,7 +942,7 @@ func randomCaps(s string) bool {
 }
 
 // capsWord matches a word in capitals, with a small number after it, like PORT or V2, a constant's part
-var capsWord = regexp.MustCompile(`^[A-Z]+[0-9]{0,4}$`)
+var capsWord = workcount.MustCompile(`^[A-Z]+[0-9]{0,4}$`)
 
 // piecesRun is a run rejoined gave, its pieces joined, and whether theyre pieces of a token, judged as a random token joined
 type piecesRun struct {
@@ -948,6 +956,7 @@ type piecesRun struct {
 // the joins are judged in raw too, as keptWords can hide one half of a cut token and leave the other no join to be found in, and in the values the lines of an error quoting a config file set, so a token cut across its keys is joined as a file's are
 // error text is never restored, so the words are hidden one by one, the rest of the text stays to tell what failed
 func errorPayloads(raw, s string) string {
+	workcount.Add(len(s))
 	j := payloadJudge{}
 	hide := map[string]bool{}
 	texts := []string{raw, s}
@@ -1006,10 +1015,11 @@ func errorPayloads(raw, s string) string {
 }
 
 // errorSetting matches a line that ends in = or : and one word, the value a line of an error quoting a config file sets after the error's own words
-var errorSetting = regexp.MustCompile(`[=:][ \t]*(\S+)[ \t]*$`)
+var errorSetting = workcount.MustCompile(`[=:][ \t]*(\S+)[ \t]*$`)
 
 // errorValues gives the values the lines of error text set, in order, a YAML anchor or alias left out as it names a block
 func errorValues(raw string) []string {
+	workcount.Add(len(raw))
 	if !strings.Contains(raw, "\n") {
 		return nil
 	}
@@ -1108,6 +1118,7 @@ func (j *payloadJudge) judgeRun(r piecesRun, depth int) string {
 
 // backslashes undoes one layer of backslash escapes, \n, \r and \t to the line ending or tab, \", \', \\ and \/ to the character, any other kept as written
 func backslashes(s string) string {
+	workcount.Add(len(s))
 	if !strings.ContainsRune(s, '\\') {
 		return s
 	}

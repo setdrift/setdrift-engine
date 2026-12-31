@@ -16,7 +16,7 @@ import (
 	"encoding/json"
 	"hash"
 	"net/url"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,7 +275,7 @@ func EmptyMark(key []byte) (*agentprotocol.ReportedMark, bool) {
 }
 
 // hexSum matches a hash as a mark holds it
-var hexSum = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var hexSum = workcount.MustCompile(`^[0-9a-f]{64}$`)
 
 // checkMark gives back why mark cant be used to find a value with keys under m, empty when it can
 // a mark is checked before anything is matched by it, a key it wasnt made under would match nothing, and a value that matches nothing would be taken for one removed
@@ -747,6 +747,7 @@ type part struct{ start, end int }
 
 // split gives back where the parts of s are, cut at every rune sep says
 func split(s string, sep func(rune) bool) []part {
+	workcount.Add(len(s))
 	var out []part
 	start := -1
 	for i, r := range s {
@@ -775,6 +776,7 @@ func split(s string, sep func(rune) bool) []part {
 // a run longer than maxSpan parts gives its edge spans too, so a value with any number of signs is found at the edge of a word, as in --key=V, KEY="V" or admin:V@db/shop
 // a value with whitespace in it, inside a longer string, base64-encoded or split across two lines with a backslash is a known limit: its form changed, so no part of the string hashes to it, and the mark falls back to the floor its steps as written give
 func tokens(s string) []string {
+	workcount.Add(len(s))
 	var out []string
 	keep := func(t string) {
 		if len(t) >= minToken && t != s {
@@ -868,6 +870,7 @@ const edgeParts = 4
 // a shorter run needs none, its spans of up to maxSpan parts already join every pair of its parts
 // a span that holds a double quote is hashed like any other, a value can hold one, like concatenated or quoted list strings
 func edgeSpans(s string, parts []part, wide bool) []string {
+	workcount.Add(len(s))
 	breaks := func(gap string) bool {
 		return strings.IndexFunc(gap, func(r rune) bool { return unicode.IsSpace(r) || (wide && strings.ContainsRune(wideSigns, r)) }) >= 0
 	}
@@ -930,6 +933,7 @@ func jsonLeaves(s string) []string {
 
 // longRuns gives back each run of more than maxSpan parts of s split at narrowSep, no whitespace between them
 func longRuns(s string) [][]part {
+	workcount.Add(len(s))
 	parts := split(s, narrowSep)
 	var out [][]part
 	for i := 0; i < len(parts); {
@@ -1494,7 +1498,7 @@ func sortedKeys(m map[string]any) []string {
 }
 
 // plainStep matches a map key a path shows after a dot, any other is quoted in brackets, as diff writes paths
-var plainStep = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var plainStep = workcount.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // stepPath writes steps as a path for people, data.DB_URL or containers[web].args[2]
 func stepPath(keys []string) string {

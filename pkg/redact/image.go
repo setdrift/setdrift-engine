@@ -3,16 +3,16 @@
 
 package redact
 
-import "regexp"
+import "setdrift.io/setdrift-engine/internal/workcount"
 
 var (
 	// imageRef matches an OCI image reference strictly, an optional registry host and port, lower-case path components, an optional tag and an optional sha256 digest
 	// its groups are the tag and the digest, the path components are lower-case by the spec, so a mixed-case random token cant pass as one
-	imageRef = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]+)?/)?` +
+	imageRef = workcount.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]+)?/)?` +
 		`[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)*` +
 		`(?::([A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?(?:@(sha256:[0-9a-f]{64}))?$`)
 	// containerList matches the path of an item in a pod spec's containers, initContainers or ephemeralContainers, in a Pod or any pod template
-	containerList = regexp.MustCompile(`(?:^|\.)(?:containers|initContainers|ephemeralContainers)\[[^\]]*\]$`)
+	containerList = workcount.MustCompile(`(?:^|\.)(?:containers|initContainers|ephemeralContainers)\[[^\]]*\]$`)
 )
 
 // maxImageRef is the longest reference judged as one, the spec caps a name at 255 characters, plus a tag and a digest

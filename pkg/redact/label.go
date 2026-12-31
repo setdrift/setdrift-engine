@@ -9,7 +9,7 @@ package redact
 import (
 	"cmp"
 	"maps"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +56,7 @@ func (b *labelBudget) spend(s string) bool {
 // labelWork takes a name and gives back how many bytes judging it takes at most, the name whole and each run of up to maxSpanParts of its parts, as secretSpans judges them
 // it reads the parts as pathPart does, runs of letters and digits, without a regexp or a list
 func labelWork(s string) int {
+	workcount.Add(len(s))
 	work := len(s)
 	var starts [maxSpanParts]int
 	n := 0
@@ -89,7 +90,7 @@ func alnum(c byte) bool {
 var judgedBytes atomic.Int64
 
 // standInShape matches a stand-in, redacted-key or redacted-key-N
-var standInShape = regexp.MustCompile(`^redacted-key(?:-([2-9]|[1-9][0-9]+))?$`)
+var standInShape = workcount.MustCompile(`^redacted-key(?:-([2-9]|[1-9][0-9]+))?$`)
 
 // standInFor gives the stand-in for the nth secret-looking name, counted from 1
 func standInFor(n int) string {
@@ -157,7 +158,7 @@ func secretWhole(s string) bool {
 }
 
 // escapedMark matches a slash, a plus or an equals sign escaped at any depth, one or more backslashes then /, u002f, u002b or u003d
-var escapedMark = regexp.MustCompile(`\\+(?:/|u00(?:2[bBfF]|3[dD]))`)
+var escapedMark = workcount.MustCompile(`\\+(?:/|u00(?:2[bBfF]|3[dD]))`)
 
 // unescapeMark gives back the mark escapedMark matched
 func unescapeMark(m string) string {
@@ -177,11 +178,12 @@ const (
 )
 
 // lettersShape matches a run of letters and the marks base64 holds, with no digit, dot or colon
-var lettersShape = regexp.MustCompile(`^[A-Za-z+/_=-]+$`)
+var lettersShape = workcount.MustCompile(`^[A-Za-z+/_=-]+$`)
 
 // lettersToken tells if a run with no digit looks like a random token, like an AWS secret access key that drew no digit, one in a thousand do
 // thats 24 or more letters and base64 marks, both cases mixed all through as mixedCase counts them, high entropy, and not a name of words as camelParts reads one, like AmazonEKSWorkerNodePolicy
 func lettersToken(s string) bool {
+	workcount.Add(len(s))
 	if len(s) < minLettersToken || !lettersShape.MatchString(s) {
 		return false
 	}
@@ -205,9 +207,9 @@ func lettersToken(s string) bool {
 
 // longPart matches a run of 16 or more letters and digits, hexPart one of hex digits, uuidShape a UUID, each can be an API key the patterns call an ID
 var (
-	longPart  = regexp.MustCompile(`^[A-Za-z0-9]{16,}$`)
-	hexPart   = regexp.MustCompile(`^[0-9A-Fa-f]{16,}$`)
-	uuidShape = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+	longPart  = workcount.MustCompile(`^[A-Za-z0-9]{16,}$`)
+	hexPart   = workcount.MustCompile(`^[0-9A-Fa-f]{16,}$`)
+	uuidShape = workcount.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 )
 
 // idShape tells if a name is shaped like a key or an ID, so its never shown in a name
@@ -267,7 +269,7 @@ func (l *Labeler) Label(s string) string {
 }
 
 // pathPart matches one part of a name, key or path, a run of letters and digits, so a credential joined to other text by any other character, a dot, a space, a comma, an @ or an _, is judged on its own
-var pathPart = regexp.MustCompile(`[A-Za-z0-9]+`)
+var pathPart = workcount.MustCompile(`[A-Za-z0-9]+`)
 
 // maxSpanParts is the most parts of a path judged together, a key with more dots or slashes than that is judged by its spans up to it
 const maxSpanParts = 32
@@ -332,6 +334,7 @@ func keySpans(s string) [][2]int {
 
 // plainKeySpans is keySpans of a key as it is written, its escapes left as they are
 func plainKeySpans(s string) [][2]int {
+	workcount.Add(len(s))
 	// checking if its lower-case words run together in camel case, like previousSnapshotSha256, a snapshot's own field, if so its a name
 	if wordsKey.MatchString(s) {
 		return nil
@@ -387,7 +390,7 @@ func keyHalves(s string) [][2]int {
 }
 
 // keyDomain is the shape of a key's domain, a DNS name with a dot in it
-var keyDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+var keyDomain = workcount.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // domainCut gives back where the slash after a key's domain is, like the / of acme.com/name, or -1 when it has no domain, keyDomain is a domain's shape
 func domainCut(s string) int {
@@ -434,7 +437,7 @@ func secretRuns(path string) [][2]int {
 
 // digestOf matches a hex digest behind its algorithm, sha256: or the @sha256: of an image's reference, or after a field that names a digest, like digest= or checksum:
 // its groups are the character before, the algorithm, the field and the hex, digestSizes tells the lengths each can have
-var digestOf = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])(?:(sha1|sha224|sha256|sha384|sha512|md5):|(digest|checksum|md5sum|md5|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum)[=:])([0-9a-f]+)(?:$|[^A-Za-z0-9])`)
+var digestOf = workcount.MustCompile(`(?i)(^|[^A-Za-z0-9])(?:(sha1|sha224|sha256|sha384|sha512|md5):|(digest|checksum|md5sum|md5|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum)[=:])([0-9a-f]+)(?:$|[^A-Za-z0-9])`)
 
 // digestLength is the length in hex of each algorithm's digest, by the number in its name
 var digestLength = map[string]int{"1": 40, "224": 56, "256": 64, "384": 96, "512": 128}
@@ -450,6 +453,7 @@ var digestSizes = map[string][]int{
 // the digest rule: a hex digest is public, an image's digest or a chart's checksum that restore needs, so its kept only when its shown to be one this way
 // a field glued to a word by _ or -, like api_digest=, names no digest, and bare hex, or hex behind any other word, isnt provably one, every judge hides it, a key that looks like a token or an ID (idShape below)
 func digestSpans(s string) [][2]int {
+	workcount.Add(len(s))
 	// checking if it could hold one, every one has a colon or an equals sign, which keeps the common name fast
 	if !strings.ContainsAny(s, ":=") {
 		return nil
@@ -474,6 +478,7 @@ func digestSpans(s string) [][2]int {
 // a part inside an identifier (identifierSpans in identifier.go) is -1, in no group, the parts of a key's domain are 0 and of its name 1, any other name is one group
 // its the one place a name, a key or a path is told apart from an id, so every judge keeps the same ids, like kubernetes.io/pvc-<uuid>, ebs.csi.aws.com/vol-<id> or an ARM ID's subscription
 func partGroups(s string, locs [][]int) []int {
+	workcount.Add(len(s))
 	group := make([]int, len(locs))
 	// invoking domainCut for the slash after a domain, its defined above
 	if c := domainCut(s); c >= 0 {
@@ -508,6 +513,7 @@ func (l *Labeler) Key(s string) string {
 // each run of parts that looks like a secret is replaced with its stand-in, the rest is kept as it is, a key with dots or slashes in it is judged whole too
 // use PathIn when the object the path is in is at hand, so each key is judged and hidden whole
 func (l *Labeler) Path(path string) string {
+	workcount.Add(len(path))
 	spans := l.judging().secretSpans(path)
 	// checking if theres nothing to hide
 	if len(spans) == 0 {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -187,7 +188,7 @@ func TestSnapshotScanHostileRefused(t *testing.T) {
 				t.Errorf("%s: called clean, stderr = %.300s", name, stderr)
 			case strings.Contains(stdout+stderr+err.Error(), "Hunter2"):
 				t.Errorf("%s: a value was printed", name)
-			case took > time.Minute:
+			case took > testguard.Within(time.Minute):
 				t.Errorf("%s: took %s of CPU", name, took)
 			}
 		}

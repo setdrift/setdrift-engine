@@ -5,22 +5,22 @@
 package redact
 
 import (
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 )
 
 var (
 	// uuidIn matches a UUID inside a name, in either case, identifierSpans checks no letter or digit is glued to it
-	uuidIn = regexp.MustCompile(`[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`)
+	uuidIn = workcount.MustCompile(`[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}`)
 	// awsID matches an ID AWS makes for a resource, its prefix then 17 or 8 hex digits, like i-0123456789abcdef0, eni-, sg-, subnet-, vol-, snap- or fs-
-	awsID = regexp.MustCompile(`(?:i|eni|sg|subnet|vpc|vol|snap|ami|igw|eigw|nat|rtb|acl|eipalloc|eipassoc|fs|fsap|fsmt|lt|tgw|tgw-attach|pcx|vpce|dopt|cvpn-endpoint|vgw|cgw|r)-(?:[0-9a-f]{17}|[0-9a-f]{8})`)
+	awsID = workcount.MustCompile(`(?:i|eni|sg|subnet|vpc|vol|snap|ami|igw|eigw|nat|rtb|acl|eipalloc|eipassoc|fs|fsap|fsmt|lt|tgw|tgw-attach|pcx|vpce|dopt|cvpn-endpoint|vgw|cgw|r)-(?:[0-9a-f]{17}|[0-9a-f]{8})`)
 	// shaName matches a digest written in a name, like sha256-<hex> of a content-addressed file, identifierSpans checks its length
-	shaName = regexp.MustCompile(`sha(1|224|256|384|512)-([0-9a-f]+)`)
+	shaName = workcount.MustCompile(`sha(1|224|256|384|512)-([0-9a-f]+)`)
 	// assignedBefore matches a name and = or : at the end of what comes before a UUID, like client_id= or "token": ", its group is the name
-	assignedBefore = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[=:][ \t]*["']?$`)
+	assignedBefore = workcount.MustCompile(`([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[=:][ \t]*["']?$`)
 	// idName matches a name that says its value is an id, ending in id, uid, uuid or guid, like client_id or subscriptionId, or naming a subscription, a tenant or an account
-	idName = regexp.MustCompile(`(?i:(?:^|[^a-z])(?:id|uid|uuid|guid|ids|subscriptions?|tenant|account)$)|[a-z0-9](?:Id|ID|Ids|IDs|Uid|UID)$`)
+	idName = workcount.MustCompile(`(?i:(?:^|[^a-z])(?:id|uid|uuid|guid|ids|subscriptions?|tenant|account)$)|[a-z0-9](?:Id|ID|Ids|IDs|Uid|UID)$`)
 )
 
 // identifierSpans gives back the byte ranges of a name, a key, a path or a word that are identifiers, which every judge keeps (partGroups in label.go)
@@ -28,6 +28,7 @@ var (
 // a UUID assigned to a name that isnt an id's, like token=<uuid> or x=<uuid>, or joined to a secret-like word, like token-<uuid>, isnt one (uuidKept), so a credential that looks like a UUID is still hidden
 // an ARM ID is its words and its subscription's UUID, so its kept whole, as are a pvc-, disk- or snapshot-<uuid>, whose words are judged alone
 func identifierSpans(s string) [][2]int {
+	workcount.Add(len(s))
 	var out [][2]int
 	// checking if it could hold an id at all, every one has a - or a digest's : or =, which keeps the common name fast
 	if !strings.ContainsAny(s, "-:=") {
@@ -65,6 +66,7 @@ func identifierSpans(s string) [][2]int {
 // a UUID assigned to a name, after = or :, is a value, kept only when the name says its an id (idName) and isnt secret-like, like client_id= but never client_secret=, secret_id= or x=
 // a UUID joined to a word, like pvc-, data- or subscriptions/, names an object, kept unless the word is secret-like, like token- or password.
 func uuidKept(before string) bool {
+	workcount.Add(len(before))
 	if g := assignedBefore.FindStringSubmatch(before); g != nil {
 		return idName.MatchString(g[1]) && !secretName(g[1])
 	}
@@ -108,7 +110,7 @@ func errorUUIDs(s string) string {
 }
 
 // idFieldName matches the name before a UUID in error text, one or two words then : or =, quoted or not, like requestId: or "Correlation ID": , its group is the name
-var idFieldName = regexp.MustCompile(`([A-Za-z][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z][A-Za-z0-9_.\-]*)?)["']?[ \t]*[=:][ \t]*["']?$`)
+var idFieldName = workcount.MustCompile(`([A-Za-z][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z][A-Za-z0-9_.\-]*)?)["']?[ \t]*[=:][ \t]*["']?$`)
 
 // idFields are the names, in lower case with only letters, whose value is a resource's or a request's id, a UUID after one is kept
 var idFields = []string{"requestid", "correlationid", "clientid", "tenantid", "subscriptionid", "objectid", "principalid", "appid", "applicationid", "activityid", "operationid", "trackingid", "traceid"}

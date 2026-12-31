@@ -5,7 +5,7 @@
 package redact
 
 import (
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 )
 
@@ -29,6 +29,7 @@ const (
 // goose tells in one pass if a run could be a token or encoded text, so the deep judge runs only on those, it's the cheap check first
 // a run of lower-case letters and punctuation, like a path, a host or a dashed name, or of digits alone, like a number or a date, isnt one
 func goose(w string) bool {
+	workcount.Add(len(w))
 	if len(w) < minCandidate {
 		return false
 	}
@@ -145,6 +146,7 @@ func colonHex(s string, i int) int {
 
 // upperOrDigit tells if p holds a capital or a digit
 func upperOrDigit(p string) bool {
+	workcount.Add(len(p))
 	for i := 0; i < len(p); i++ {
 		if c := p[i]; 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' {
 			return true
@@ -180,6 +182,7 @@ func pieceList(texts ...string) []tokPiece {
 
 // allPieces gives every piece of s, fillers too
 func allPieces(s string) []string {
+	workcount.Add(len(s))
 	var out []string
 	for i := 0; i < len(s); {
 		if !pieceByte(s[i]) {
@@ -199,6 +202,7 @@ func allPieces(s string) []string {
 // partPiece tells if a piece could be part of a cut token, by tokenPiece, 4 characters or more, a word, a constant's name, a number, a UUID or hex isnt one, it's a filler a join steps over
 // a shorter piece is part of a join only in a spaced-out run (joinWhy)
 func partPiece(p string) bool {
+	workcount.Add(len(p))
 	if len(p) < minRunPiece {
 		return false
 	}
@@ -223,6 +227,7 @@ func partPiece(p string) bool {
 // loosePart tells if a piece of 12 or more could be the half of a cut token that reads as a name by chance, like YaibufnupGJHei7t, both cases and a digit or 3 capitals, not a UUID or hex
 // a loose part is joined only with a part (partPiece), and the join judged as a token, so a name beside a word stays
 func loosePart(p string) bool {
+	workcount.Add(len(p))
 	if len(p) < 12 || len(p) > maxJoinLength {
 		return false
 	}
@@ -256,6 +261,7 @@ func loosePart(p string) bool {
 // nameLike tells if a piece reads as a name, words, capitals like IP or CPU, versions like v4, short numbers and quantities like 100m or 128Mi, as ClusterIP, IPv6, requestsCPU or s3ForcePathStyle do
 // a random token has a lone lower-case letter or one between digits somewhere, which no name has, or isnt words for half its length
 func nameLike(p string) bool {
+	workcount.Add(len(p))
 	if quantity.MatchString(p) {
 		return true
 	}
@@ -324,7 +330,7 @@ func nameLike(p string) bool {
 }
 
 // quantity matches a Kubernetes quantity, like 100m, 128Mi or 2Gi
-var quantity = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:m|k|Ki|Mi|Gi|Ti|Pi|Ei|M|G|T|P|E)?$`)
+var quantity = workcount.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:m|k|Ki|Mi|Gi|Ti|Pi|Ei|M|G|T|P|E)?$`)
 
 // joinWhy takes pieces and tells why a join of them is a secret, with the indexes of the pieces it took, or empty when none is
 // a join is 2 to maxJoinPieces part pieces in order, stepping over up to maxJoinFiller fillers between two, of maxJoinLength or less
@@ -453,6 +459,7 @@ func candidateWhy(s string) string {
 
 // annotationWhy is candidateWhy of an annotation, whose runs past maxAnnotationToken are files, not tokens
 func annotationWhy(s string) string {
+	workcount.Add(len(s))
 	s, why := cutPublicOf(s)
 	if why != "" {
 		return why
@@ -521,6 +528,7 @@ var confusables = strings.NewReplacer(
 
 // folded gives s with its confusables folded to the Latin letters they look like, s itself when its ASCII
 func folded(s string) string {
+	workcount.Add(len(s))
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
 			return confusables.Replace(s)

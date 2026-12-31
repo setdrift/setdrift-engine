@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strconv"
 	"strings"
 	"testing"
@@ -269,12 +270,11 @@ func TestSpeedBudget(t *testing.T) {
 
 // check that a webhook URL whose path is dense with equals signs, dots, separators, escaped slashes or URLs, a.= or A=b. over and over, is judged in linear time
 // each shape is tried on a hooks host and on a Make host, whose lower-case tokens are judged too
-// judging what follows every equals sign took 11 seconds on 30 KB of a.=, a fixed budget flakes on a slow machine, so the test compares two lengths
-// a path 8 times longer takes about 8 times as long in linear time and 64 times in quadratic time, so a ratio over 24 fails, between the two
+// judging what follows every equals sign took 11 seconds on 30 KB of a.=, so the test compares the work counted on two lengths, invoking testguard.Linear, which no load on the machine changes
+// a path 8 times longer does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails, between the two
 func TestHookPathDense(t *testing.T) {
-	redact.Heavy(t)
-	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	// judge gives back judging a path of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	const small, large, maxRatio = 1_250, 10_000, 12.0
+	// judge gives back judging a path of n units
 	judge := func(host, unit string, n int) func() {
 		v := host + strings.Repeat(unit, n)
 		return func() {
@@ -292,15 +292,7 @@ func TestHookPathDense(t *testing.T) {
 	// going through the shapes
 	for _, c := range shapes {
 		host, unit := c[0], c[1]
-		ratio, base, took := cputime.Growth(judge(host, unit, small), judge(host, unit, large), 5, maxRatio)
-		t.Logf("%s%q: %d units %.1fms, %d units %.1fms, ratio %.1f", host, unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
-		// checking if it grew faster than linear or took longer than the cap
-		if ratio > maxRatio {
-			t.Errorf("a path of %q on %s took %.1f times as long at %d units as at %d, linear is about 8, the limit %.0f", unit, host, ratio, large, small, maxRatio)
-		}
-		if took > maxLarge {
-			t.Errorf("a path of %d %q on %s took %.2fs, the cap is %s", large, unit, host, took.Seconds(), maxLarge)
-		}
+		testguard.Linear(t, fmt.Sprintf("a path of %d then %d %q on %s", small, large, unit, host), judge(host, unit, small), judge(host, unit, large), maxRatio, 512<<20, 10*time.Second)
 	}
 }
 
