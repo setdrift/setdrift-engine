@@ -71,7 +71,12 @@ for where in message tag author committer path; do
   repo && surface "$token" "$where"
   both "leaks above in a commit or tag message" "token in $where"
   repo && surface "Zyxa Fixture" "$where"
-  both "denylist entry 1 is in a commit or tag message" "name in $where"
+  case $where in
+  message | tag) found="a commit or tag message" ;;
+  author | committer) found="an author, committer or tagger name" ;;
+  path) found="a file path" ;;
+  esac
+  both "denylist entry 1 is in $found" "name in $where"
 done
 
 # a clean repository with an annotated tag passes
@@ -98,7 +103,7 @@ repo && commit a.txt && git mv a.txt "$token" && git commit -qm move
 both "leaks above in a commit or tag message" "renamed path"
 repo && git checkout -qb side && commit b.txt && git checkout -q main && commit a.txt
 git merge -q --no-commit side >/dev/null && commit "Zyxa Fixture" merge
-both "denylist entry 1 is in a commit or tag message" "path added by a merge"
+both "denylist entry 1 is in a file path" "path added by a merge"
 
 # the staged path, and a range git cant read
 repo && echo shop >"$token" && git add -A

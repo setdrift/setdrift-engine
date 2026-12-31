@@ -87,23 +87,28 @@ annotated_tags() {
   done <"$tmp/unique"
 }
 
-# history_text writes what is public but isnt a line of a diff
+# history_text writes what is public but isnt a line of a diff, one file for names, messages and paths
 # -z keeps a path as it is, --no-renames lists a renamed file by its new name, a deleted path is left out
 history_text() {
   if [[ $mode == staged ]]; then
-    git diff --cached --no-renames --diff-filter=d --name-only -z | tr '\0' '\n'
+    git diff --cached --no-renames --diff-filter=d --name-only -z | tr '\0' '\n' >"$tmp/paths"
     return
   fi
-  git log --no-show-signature --format='%an <%ae>%n%cn <%ce>%n%B' $commits
-  git log --no-show-signature --root --diff-merges=first-parent --no-renames --diff-filter=d --name-only -z --format= $commits | tr '\0' '\n'
+  git log --no-show-signature --format='%an <%ae>%n%cn <%ce>' $commits >"$tmp/names"
+  sed -n 's/^tagger //p' "$tmp/tags" >>"$tmp/names"
+  git log --no-show-signature --format='%B' $commits >"$tmp/messages"
   # a merge of a signed tag keeps the tags message in a mergetag header, which no log format shows
-  git rev-list --merges $commits | git cat-file --batch | awk '/^mergetag /{on=1; print; next} on && /^ /{print; next} {on=0}'
-  cat "$tmp/tags"
+  git rev-list --merges $commits | git cat-file --batch | awk '/^mergetag /{on=1; print; next} on && /^ /{print; next} {on=0}' >>"$tmp/messages"
+  grep -v '^tagger ' "$tmp/tags" >>"$tmp/messages" || true
+  git log --no-show-signature --root --diff-merges=first-parent --no-renames --diff-filter=d --name-only -z --format= $commits | tr '\0' '\n' >"$tmp/paths"
 }
 
 : >"$tmp/tags"
+: >"$tmp/names"
+: >"$tmp/messages"
 [[ $mode == staged ]] || annotated_tags >"$tmp/tags"
-history_text >"$tmp/text"
+history_text
+cat "$tmp/names" "$tmp/messages" "$tmp/paths" >"$tmp/text"
 # gitleaks reads it as plain text, so no path allowlist applies, and a gitleaks:allow in a message doesnt either
 "$gitleaks" stdin --config .gitleaks.toml --redact --no-banner --ignore-gitleaks-allow <"$tmp/text" ||
   fail "gitleaks found the leaks above in a commit or tag message, a name or a file path"
@@ -130,9 +135,12 @@ if [[ -n $list ]]; then
     if grep -qiF -- "$entry" <<<"$text"; then
       fail "denylist entry $n is in what would be committed or pushed"
     fi
-    if grep -qiF -- "$entry" "$tmp/text"; then
-      fail "denylist entry $n is in a commit or tag message, a name or a file path"
-    fi
+    # the refusal says where the entry is, so it can be found without its text
+    for found in "names:an author, committer or tagger name or address" "messages:a commit or tag message" "paths:a file path"; do
+      if grep -qiF -- "$entry" "$tmp/${found%%:*}"; then
+        fail "denylist entry $n is in ${found#*:}"
+      fi
+    done
   done <<<"$list"
 elif [[ ${CI:-} == true ]]; then
   fail "the PII_DENYLIST secret is not set, so names can't be checked"
