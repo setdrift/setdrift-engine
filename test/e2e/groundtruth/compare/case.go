@@ -133,6 +133,8 @@ type Translate struct {
 	// Answers are the decisions the case answers one way on every run, as its source shows them, {ns} as in Decisions,
 	// so translate never takes a default for the case with nobody choosing, they make no runs of their own
 	Answers map[string]string `json:"answers,omitempty"`
+	// AutomaticSkip says why the case's Automatic runs, see Siblings, cant run, empty when they can, a reason is listed in the plan and results
+	AutomaticSkip string `json:"automaticSkip,omitempty"`
 }
 
 // Loss is the one difference a declared-loss case expects on the target
@@ -165,10 +167,12 @@ const (
 var clusters = []string{"fixture", "auto-mode", "autopilot", "aks-automatic", "aks-standard"}
 
 // unswept are the clusters a case cant run on yet, since no sweep deletes what the cloud builds for them, see lib/sweep.sh
-var unswept = []string{"aks-automatic", "aks-standard"}
+// aks-automatic is swept with itself, it's made per run by aks.sh in setdrift-e2e-testing-rg with a node resource group of its own,
+// setdrift-e2e-node-<run>, which AKS deletes with the cluster and aks.sh checks is gone, so nothing Azure builds for a case outlives it
+var unswept = []string{"aks-standard"}
 
-// the targets a translation can be for
-var targets = []string{"eks", "eks/standard", "eks/auto-mode", "aks", "gke", "gke/autopilot"}
+// the targets a translation can be for, aks/automatic is translated with --to aks, AKS has no variant of its own for Automatic
+var targets = []string{"eks", "eks/standard", "eks/auto-mode", "aks", "aks/automatic", "gke", "gke/autopilot"}
 
 // the phases cases are built in, from design.md
 var phases = []string{"1", "1b", "2", "3", "4", "5", "6", "7", "8"}

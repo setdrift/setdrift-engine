@@ -27,7 +27,7 @@ gt_sweep_tags_aws="service.k8s.aws/stack ingress.k8s.aws/stack kubernetes.io/ser
 # gt_az_inventory prints the inventory of the fixture's node resource group, see azure_inventory in azure-guard.sh, failing when any of it cant be read
 gt_az_inventory() {
   local node_rg res lbs nsgs
-  node_rg=$(gt_az_node_rg) || return 1
+  node_rg=$(GT_AZURE_PROBE_CLUSTER="" gt_az_node_rg) || return 1
   res=$(gt_az resource list -g "$node_rg") || return 1
   lbs=$(gt_az network lb list -g "$node_rg") || return 1
   nsgs=$(gt_az network nsg list -g "$node_rg") || return 1
@@ -140,7 +140,7 @@ gt_sweep_list() {
     azure)
       local proof res lbs nsgs
       # the group, the cluster's id and what manages the group, which gt sweep-select checks a second time, on this same read
-      proof=$(gt_az_node_proof) || return 1
+      proof=$(GT_AZURE_PROBE_CLUSTER="" gt_az_node_proof) || return 1
       node_rg=$(sed -n 1p <<<"$proof") cluster_id=$(sed -n 2p <<<"$proof") managed_by=$(sed -n 3p <<<"$proof")
       res=$(gt_az resource list -g "$node_rg") || return 1
       lbs=$(gt_az network lb list -g "$node_rg") || return 1
