@@ -27,7 +27,7 @@ The 69 secrets export missed when the corpus was added, each judged once. Reason
 | blk-p27 | exotic, accepted | a GitHub token as a label value |
 | pr524-label-api-token-16 | exotic, accepted | a token as a label value |
 | pr569-node-instance-type-token, pr569-node-nodegroup-token, pr569-node-region-token, pr569-node-zone-token | exotic, accepted | a GitLab token as a node label value |
-| blk-p36-16, pr524-text-token-word-12 | exotic, accepted | a token after the word token in free text |
+| blk-p36-16, pr524-text-token-word-12 | exotic, since caught by #594 | a token after the word token in free text |
 | blk-p38b-16, blk-p38b-32 | exotic, accepted | UTF-16 with no byte order mark in a ConfigMap string |
 | blk-p48-16, blk-p48-32, pr524-crd-annotation-password-assign, pr524-crd-annotation-token-key, pr571-crd-annotation-password | exotic, accepted | a password on a CustomResourceDefinition, which describes a schema |
 | pr524-tls-pem-short, pr524-env-tls-pem, pr548-env-tls-pem | exotic, accepted | 14 random characters under a name for PEM material |

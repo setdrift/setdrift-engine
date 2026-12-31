@@ -21,11 +21,11 @@ CI also checks the pull request's `baseline.json` against main's. A case main ca
 
 ## Baseline
 
-Measured 2026-12-30 on main at 61ca5508, plus the patterns added with it: 1,381 cases, 750 of them secrets and 631 ordinary values. Each cell gives missed secrets, or false positives, for export / snapshot / errtext / agent. It's measured again on the commit to tag.
+Measured 2026-12-30 on main at b5205e5e, plus the patterns added with it: 1,381 cases, 750 of them secrets and 631 ordinary values. Each cell gives missed secrets, or false positives, for export / snapshot / errtext / agent. It's measured again on the commit to tag.
 
 | Where | Secrets | Missed | Not secrets | False positives |
 |---|---|---|---|---|
-| configmap | 141 | 5 / 5 / 49 / 5 | 86 | 1 / 1 / 1 / 1 |
+| configmap | 141 | 3 / 3 / 49 / 3 | 86 | 1 / 1 / 1 / 1 |
 | embedded | 285 | 5 / 5 / 52 / 5 | 63 | 0 / 0 / 18 / 0 |
 | env | 245 | 19 / 19 / 161 / 19 | 126 | 0 / 0 / 0 / 0 |
 | args | 6 | 0 / 0 / 4 / 0 | 54 | 0 / 0 / 2 / 0 |
@@ -33,7 +33,7 @@ Measured 2026-12-30 on main at 61ca5508, plus the patterns added with it: 1,381 
 | label | 7 | 6 / 6 / 1 / 6 | 157 | 0 / 0 / 0 / 0 |
 | crd | 8 | 0 / 0 / 4 / 0 | 30 | 0 / 0 / 0 / 0 |
 | errtext | 32 | - / - / 5 / - | 13 | - / - / 1 / - |
-| **all** | 750 | 40 / 40 / 284 / 40 | 631 | 1 / 1 / 23 / 1 |
+| **all** | 750 | 38 / 38 / 284 / 38 | 631 | 1 / 1 / 23 / 1 |
 
 Error text sits on no object, so only the errtext path measures it. Most errtext misses are bare tokens. A denial quotes the value without its env name, so `Message` has no key to go on.
 
