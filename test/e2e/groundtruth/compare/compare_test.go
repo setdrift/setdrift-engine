@@ -1352,9 +1352,6 @@ func TestPlanCountsGCPVCPUs(t *testing.T) {
 	}
 }
 
-// Copyright The SetDrift Authors
-// SPDX-License-Identifier: Apache-2.0
-
 // check every fixture target gets an Automatic sibling on its own cloud, with its choice, answers and the needs Automatic can have,
 // and a case that already targets the Automatic cluster gets none for it
 func TestSiblings(t *testing.T) {
@@ -1431,3 +1428,6 @@ func TestPlanAutomatic(t *testing.T) {
 		t.Errorf("a failed Automatic run didnt count: %v", r)
 	}
 }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
