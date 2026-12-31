@@ -897,7 +897,10 @@ func agicExposure(r IngressReading, ing map[string]any) IngressReading {
 }
 
 // appRoutingExposure reads an Ingress's exposure from the NginxIngressController that serves its class, as AKS application routing builds it
-// its Service takes the controller's loadBalancerAnnotations, and Azure's cloud provider makes it internal only for azure-load-balancer-internal exactly "true"
+// its Service takes the controller's loadBalancerAnnotations, and Azure's cloud provider makes it internal only for azure-load-balancer-internal exactly "true", and public for false or none
+// any other value is a decision, as on a Service: True gets a public frontend its security group lets no Internet client reach, and a typo like ture a reachable one
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/configuration.go#L31-L35
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L180-L202
 // the default controller's annotations follow the cluster's default controller type, which the add-on writes onto it
 // https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/default.go#L93-L102
 // https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L526-L566
@@ -912,11 +915,17 @@ func appRoutingExposure(r IngressReading, s *IngressServed, f *IngressFacts) Ing
 	}
 	r.Basis = append(r.Basis, nic)
 	name, _ := str(nic, "metadata", "name")
-	if v, _ := str(nic, "spec", "loadBalancerAnnotations", k); v == "true" {
+	v, set := str(nic, "spec", "loadBalancerAnnotations", k)
+	switch {
+	case set && v == "true":
 		r.Exposure, r.By = "internal", "NginxIngressController "+name+" "+k+": true"
 		return r
+	case !set || v == "false":
+		r.Exposure, r.By = "external", "NginxIngressController "+name+", whose load balancer isn't internal"
+		return r
 	}
-	r.Exposure, r.By = "external", "NginxIngressController "+name+", whose load balancer isn't internal"
+	r.By = "NginxIngressController " + name + " " + k + ": " + strconv.Quote(v)
+	r.Why = append(r.Why, fmt.Sprintf("The NginxIngressController %s sets %s to %q in its loadBalancerAnnotations, and Azure's cloud provider is internal only for true and public only for false or none, as written, so SetDrift won't guess its exposure", name, k, v))
 	return r
 }
 
