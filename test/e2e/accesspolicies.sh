@@ -39,6 +39,7 @@ if [ -n "${ACCESS_KUBECONFIG:-}" ]; then
   export KUBECONFIG=$ACCESS_KUBECONFIG
 else
   export KUBECONFIG=$work/kubeconfig
+  # takes a slot the way every test cluster does, so the slot math counts it
   e2e_kind_create --name "$name" --wait 120s
 fi
 
@@ -93,9 +94,9 @@ install() {
 }
 
 kubectl create namespace "$ns" >/dev/null
-# the agent and the gatekeeper's names, with request = limit on each so the run takes a fixed share of the node
+# the agent and the gatekeeper's names, with request = limit on each from the capped values, so the run takes a fixed share of the node
 # the claim holds the agent's key, as with ingest, so the cases below can try to read it
-install install --set resources.requests.cpu=300m --set resources.requests.memory=960Mi --set buffer.persistence.enabled=true --wait --timeout 170s
+install install --set buffer.persistence.enabled=true --wait --timeout 170s
 for p in setdrift-agent-tokens setdrift-agent-exec; do
   kubectl get validatingadmissionpolicy "$p" >/dev/null && kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$p missing"
 done
