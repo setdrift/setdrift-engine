@@ -104,8 +104,17 @@ e2e-setup: ## Deploy the e2e reaper (once per account and region)
 e2e-up: ## Start creating the e2e cluster in the background
 	test/e2e/cluster.sh up
 
-e2e-ready: ## Create the e2e cluster if needed and wait until it is ready; CLOUD=azure|gcp ups that standing fixture
+# the footprint measures only a session that installs SetDrift, E2E_STEPS naming split-steps.sh or E2E_FOOTPRINT=1, see e2e_installs_setdrift in test/e2e/e2e-lib.sh
+e2e-ready: ## Create the e2e cluster if needed and wait until it is ready, and start measuring SetDrift's footprint on EKS when the session installs SetDrift; CLOUD=azure|gcp ups that standing fixture
 	@case '$(CLOUD)' in all|aws) test/e2e/cluster.sh ensure ;; azure|gcp) test/e2e/testclusters.sh up '$(CLOUD)' fixture ;; *) echo "CLOUD is aws, azure or gcp" >&2; exit 2 ;; esac
+	@case '$(CLOUD)' in all|aws) ;; *) exit 0 ;; esac; \
+	installs=$$(test/e2e/footprint.sh installs --cloud eks) || exit 1; \
+	case $$installs in \
+	  yes) ctx=$$(test/e2e/cluster.sh context) && test/e2e/footprint.sh begin --context "$$ctx" --cluster "$${ctx%-admin}" --namespaces setdrift,setdrift-agent --keep auto --cloud eks || \
+	    echo "WARNING: the footprint didn't start, make e2e-down fails on it, see test/e2e/footprint.sh" >&2 ;; \
+	  no) echo "footprint: this session installs no SetDrift, so there's no footprint to measure" >&2 ;; \
+	  *) echo "footprint.sh installs printed '$$installs'" >&2; exit 1 ;; \
+	esac
 
 e2e-populate: ## Install Argo CD, Flux, ESO and the fixtures (EKS only)
 	@case '$(CLOUD)' in all|aws) ;; *) echo "e2e-populate is EKS only" >&2; exit 2 ;; esac
@@ -118,8 +127,8 @@ e2e-restore: ## Follow RESTORE.md into a second e2e cluster and check the result
 e2e-status: ## Show the e2e cluster's state and time until teardown
 	test/e2e/cluster.sh status
 
-e2e-down: ## Tear the e2e cluster down now; CLOUD=azure|gcp downs that standing fixture
-	@case '$(CLOUD)' in all|aws) test/e2e/cluster.sh down ;; azure|gcp) test/e2e/testclusters.sh down '$(CLOUD)' fixture ;; *) echo "CLOUD is aws, azure or gcp" >&2; exit 2 ;; esac
+e2e-down: ## Check SetDrift's footprint on EKS against its budget when one was begun, then tear the e2e cluster down now; CLOUD=azure|gcp downs that standing fixture
+	@case '$(CLOUD)' in all|aws) ctx=$$(test/e2e/cluster.sh context) && test/e2e/footprint.sh end --cluster "$${ctx%-admin}" --cloud eks; rc=$$?; test/e2e/cluster.sh down && exit $$rc ;; azure|gcp) test/e2e/testclusters.sh down '$(CLOUD)' fixture ;; *) echo "CLOUD is aws, azure or gcp" >&2; exit 2 ;; esac
 
 # the cloud, phase and case of a ground-truth run, like make e2e-groundtruth CLOUD=aws PHASE=1 CASE='lb/eks-*'
 # RELEASE=1 makes it release step 3a's run, strict, with the catalog checks, and failing on any skip, it needs GT_RELEASE too

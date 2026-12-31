@@ -185,8 +185,86 @@ expect "phase hides none of the caller's names" test "$(phase identity seen 2>/d
 expect "the library declares no local the scripts use as a global" \
   not grep -nE 'local [^#]*\b(name|context|config|nodes|started|run|work|zone|project|cloud|rg|version|size|location)\b' "$here/e2e-lib.sh"
 
+# the footprint measures only a session that means to install SetDrift, read from what it asked for, as cloud-run.sh and the EKS make targets ask
+inst() { local d=$1; shift; env -u E2E_STEPS -u E2E_AGENT -u E2E_FOOTPRINT "$@" bash -c 'source "$1/e2e-lib.sh"; e2e_installs_setdrift "$2"' _ "$here" "$d"; }
+expect "a session with no install isn't measured" not inst eks
+expect "the split steps are, on every cloud" inst aks E2E_STEPS=/x/split-steps.sh
+expect "other steps aren't" not inst gke E2E_STEPS=/x/translate.sh
+expect "the agent step on GKE is" inst gke E2E_AGENT=1
+expect "E2E_AGENT on AKS isn't, aks.sh never runs the agent step" not inst aks E2E_AGENT=1
+expect "an install by hand with E2E_FOOTPRINT=1 is" inst eks E2E_FOOTPRINT=1
+expect "cloud-run.sh's footprint_begin asks it" grep -q 'e2e_installs_setdrift "$distribution"' "$here/cloud-run.sh"
+
 # mask hides subscription ids, account ids and addresses
 expect "mask hides ids and addresses" test "$(echo 'sub 00000000-1111-2222-3333-444444444444 acct 123456789012 ip 10.1.2.3' | mask)" = 'sub <id> acct <account> ip <ip>'
+
+# a delete by pattern runs only on a cluster the kubeconfig has, never a fixture, by its context or the cluster entry it points at
+cat >"$scratch/kubeconfig" <<'YAML'
+apiVersion: v1
+kind: Config
+clusters:
+- {name: setdrift-e2e-1229a, cluster: {server: "https://127.0.0.1:1"}}
+- {name: setdrift-fixture, cluster: {server: "https://127.0.0.1:2"}}
+- {name: acme/sd-aws-fixture-eks, cluster: {server: "https://127.0.0.1:3"}}
+- {name: gke_acme_us-central1-a_sd-gcp-fixture-gke, cluster: {server: "https://127.0.0.1:4"}}
+- {name: gke_acme_us-central1-a_setdrift-e2e-1229b, cluster: {server: "https://127.0.0.1:5"}}
+contexts:
+- {name: setdrift-e2e-1229a, context: {cluster: setdrift-e2e-1229a, user: u}}
+- {name: setdrift-fixture, context: {cluster: setdrift-fixture, user: u}}
+- {name: shop, context: {cluster: acme/sd-aws-fixture-eks, user: u}}
+- {name: gke_acme_us-central1-a_sd-gcp-fixture-gke, context: {cluster: gke_acme_us-central1-a_sd-gcp-fixture-gke, user: u}}
+- {name: gke_acme_us-central1-a_setdrift-e2e-1229b, context: {cluster: gke_acme_us-central1-a_setdrift-e2e-1229b, user: u}}
+- {name: setdrift-e2e-1229c, context: {cluster: setdrift-fixture, user: u}}
+users:
+- {name: u, user: {}}
+YAML
+export KUBECONFIG=$scratch/kubeconfig
+expect "a run's own cluster passes the fixture guard" e2e_not_fixture setdrift-e2e-1229a
+expect "setdrift-fixture doesn't" not e2e_not_fixture setdrift-fixture
+expect "nor a context named otherwise that points at sd-aws-fixture-eks" not e2e_not_fixture shop
+expect "nor sd-gcp-fixture-gke" not e2e_not_fixture gke_acme_us-central1-a_sd-gcp-fixture-gke
+expect "nor a context the kubeconfig doesn't have" not e2e_not_fixture setdrift-e2e-1229z
+# split-steps.sh's guard before its namespace deletes: the run's own cluster by name, context and kubeconfig entry
+# shellcheck source=split-steps.sh
+source "$here/split-steps.sh"
+own() { distribution=$1 name=$2 E2E_CLUSTER=$2 context=$3 split_own_cluster; }
+expect "split's guard passes the run's own AKS cluster" own aks setdrift-e2e-1229a setdrift-e2e-1229a
+expect "and its own GKE one" own gke setdrift-e2e-1229b gke_acme_us-central1-a_setdrift-e2e-1229b
+expect "not a fixture by name" not own aks setdrift-fixture setdrift-fixture
+expect "not an e2e name whose context points at the fixture" not own aks setdrift-e2e-1229c setdrift-e2e-1229c
+expect "not the GKE fixture" not own gke sd-gcp-fixture-gke gke_acme_us-central1-a_sd-gcp-fixture-gke
+expect "not a context that isn't the run's cluster" not own aks setdrift-e2e-1229a shop
+# steps_run refuses a fixture before its first call: kubectl, but for reading the kubeconfig, helm and go only record, so nothing is changed whatever it tries
+steps_on() {
+  local calls=$scratch/steps-calls pid
+  : >"$calls"
+  (
+    kubectl() { if [ "$1" = config ]; then command kubectl "$@"; else echo "kubectl $*" >>"$calls"; fi; }
+    helm() { echo "helm $*" >>"$calls"; }
+    go() { echo "go $*" >>"$calls"; }
+    check() { [ "$2" != false ] || echo "check failed: $1" >>"$calls.checks"; }
+    fails=0 checks_ok=0 e2e_root=$here/../..
+    distribution=$1 name=$2 E2E_CLUSTER=$2 context=$3 steps_run
+  ) >/dev/null 2>&1 &
+  pid=$!
+  # a steps_run that got past its guard goes on with the stand-ins, so it's stopped after 10 seconds and fails
+  for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 0
+  fi
+  wait "$pid"
+}
+refused_first() {
+  rm -f "$scratch/steps-calls.checks"
+  ! steps_on "$@" && ! grep -q . "$scratch/steps-calls" && grep -q "own e2e cluster, so the split steps may change it" "$scratch/steps-calls.checks"
+}
+expect "steps_run refuses setdrift-fixture before any call that could change it" refused_first aks setdrift-fixture setdrift-fixture
+expect "and an e2e name whose context points at the fixture" refused_first aks setdrift-e2e-1229c setdrift-e2e-1229c
+expect "and the GKE fixture" refused_first gke sd-gcp-fixture-gke gke_acme_us-central1-a_sd-gcp-fixture-gke
+unset KUBECONFIG
 
 # e2e_lock lets one of two racing takers win, on a free lock and on the lock of an ended run, and the loser stops
 locks=$scratch/cache/setdrift-e2e/locks
@@ -936,8 +1014,10 @@ unset E2E_CLI_DEADLINE
 
 # e2e_none_left, and the cleanup checks of agent.sh, matrix-steps.sh and split-steps.sh that use it, with a kubectl that fails on cue
 # FAKE_GET is what a kubectl get prints, or fail for a lost API server, every other kubectl call passes
+# the kubeconfig's cluster for any context is FAKE_CLUSTER, none when unset, so the fixture guard refuses it
 kubectl() {
   case " $* " in
+    " config view "*) printf '%s' "${FAKE_CLUSTER:-}" ;;
     *" get "*) [[ $FAKE_GET != fail ]] || { echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; return 1; }; [[ -z $FAKE_GET ]] || printf '%s\n' "$FAKE_GET" ;;
   esac
 }
@@ -985,9 +1065,10 @@ reset_done() (
   sleep() { :; }
   date() { local t; t=$(cat "$scratch/clock" 2>/dev/null || echo 0); echo $((t + 300)) >"$scratch/clock"; echo "$t"; }
   rm -f "$scratch/clock"
-  FAKE_GET=$1 matrix_reset aks >/dev/null 2>&1
+  FAKE_CLUSTER=${2:-setdrift-e2e-1229a} FAKE_GET=$1 matrix_reset aks >/dev/null 2>&1
 )
 expect "matrix reset passes when the namespaces are gone" reset_done namespace/default
+expect "matrix reset refuses a fixture" sh_not reset_done namespace/default setdrift-fixture
 expect "matrix reset fails when the namespaces cant be read" sh_not reset_done fail
 expect "matrix reset fails when a namespace is left" sh_not reset_done namespace/sd-apps
 # split_remove, its wait for the volumes of its claim to go
@@ -1001,6 +1082,33 @@ split_gone() (
 expect "split remove passes when its volumes are gone" split_gone ""
 expect "split remove fails when the volumes cant be read" sh_not split_gone fail
 expect "split remove fails when a volume is left" sh_not split_gone pvc-1
+# split_remove's order, each step it runs, recorded by kubectl delete calls and the footprint's leftovers checks, whether or not a volume is left
+split_steps() (
+  # shellcheck source=split-steps.sh
+  source "$here/split-steps.sh"
+  context=shop
+  sleep() { :; }
+  kubectl() {
+    case " $* " in
+      *" delete "*) printf 'delete %s\n' "$(printf '%s\n' "$@" | grep -Ev '^(-.*|shop|delete|[0-9]+s)$' | tr '\n' ' ' | sed 's/ $//')" >>"$scratch/split-steps" ;;
+      *" get "*) [[ $FAKE_GET != fail ]] || return 1; [[ -z $FAKE_GET ]] || printf '%s\n' "$FAKE_GET" ;;
+    esac
+  }
+  footprint_leftovers() { echo "leftovers $1 $2" >>"$scratch/split-steps"; }
+  rm -f "$scratch/split-steps"
+  FAKE_GET=$1 split_remove >/dev/null 2>&1 || true
+  cat "$scratch/split-steps"
+)
+split_want="delete setdrift networkpolicy gatekeeper-stand-in-ingest
+delete setdrift pod e2e=crafted
+leftovers namespace setdrift
+delete setdrift pvc
+delete namespace setdrift setdrift-ingest
+leftovers cluster setdrift"
+split_order() { local got; got=$(split_steps "$1"); [[ $got == "$split_want" ]] || { printf 'got:\n%s\n' "$got" >&2; return 1; }; }
+expect "split remove deletes the test's objects, checks the namespace's leftovers, the claim, both namespaces, then the cluster's" split_order ""
+expect "and does every step with a volume left, failing after" split_order pvc-1
+expect "and with the volumes unread" split_order fail
 unset -f kubectl helm
 
 if ((fails > 0)); then

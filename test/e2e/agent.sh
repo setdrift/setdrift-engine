@@ -130,10 +130,16 @@ agent_down() {
   agent_pf_stop
   kubectl --context "$context" -n default delete configmap setdrift-e2e-agent-edit --ignore-not-found >/dev/null 2>&1
   helm --kube-context "$context" -n "$agent_ans" uninstall setdrift-agent --wait >/dev/null 2>&1
+  # anything the uninstall left in the agent's namespace, before the namespace goes, see footprint.sh leftovers
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers namespace "$agent_ans"
   helm --kube-context "$context" -n "$agent_fns" uninstall setdrift-facade --wait >/dev/null 2>&1
   kubectl --context "$context" delete namespace "$agent_ans" "$agent_fns" --ignore-not-found --timeout 180s >/dev/null 2>&1
+  local rc=0
   check "agent: both uninstalled, their namespaces gone" \
-    e2e_none_left '' kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name
+    e2e_none_left '' kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name || rc=1
+  # anything of the agent's still on the cluster, the namespace itself included; the namespaces' check is still what agent_down gives back
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers cluster "$agent_ans"
+  return "$rc"
 }
 
 # agent_run takes the settings of the run, installs the stand-in and the agent, checks them and uninstalls both
@@ -181,6 +187,8 @@ agent_run() {
   say "agent: installing the agent chart from this checkout"
   helm --kube-context "$context" install setdrift-agent "$e2e_root/charts/setdrift-agent" -n "$agent_ans" -f "$values" --set destination.type=ingest --wait --timeout 4m >/dev/null ||
     { check "agent: the agent runs" false; kubectl --context "$context" -n "$agent_ans" logs deploy/setdrift-agent --tail 30 >&2 || true; agent_down; return 1; }
+  # the footprint's inventory with the agent installed, see footprint.sh
+  footprint_mark after-install
 
   # the cluster's fingerprint, the UID of kube-system, as the agent reports it when it enrolls
   fp=$(kubectl --context "$context" get namespace kube-system -o jsonpath='{.metadata.uid}')

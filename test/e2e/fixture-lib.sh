@@ -9,9 +9,9 @@
 #
 # the caller sources e2e-lib.sh first, for say, retry, kc and e2e_wait_until, and sets e2e_ctx to the fixture's context
 
-# sourcing footprint.sh for fp_cronjob_left, part of the check that nothing of a run is left
-# shellcheck source=footprint.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/footprint.sh"
+# sourcing footprint-watch.sh for fp_cronjob_left, part of the check that nothing of a run is left
+# shellcheck source=footprint-watch.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/footprint-watch.sh"
 
 # the label every object a fixture run applies carries, its value the run's id
 fx_label=setdrift.io/e2e-run
@@ -477,7 +477,7 @@ fx_cluster_left() {
   fx_labeled cluster || return 1
   fx_labeled namespaced || return 1
   fx_helm_left "$rec" || return 1
-  # what a CronJob left, in the run's namespaces anything it made, and SetDrift's own Jobs and Pods piling up, see footprint.sh
+  # what a CronJob left, in the run's namespaces anything it made, and SetDrift's own Jobs and Pods piling up, see footprint-watch.sh
   # shellcheck disable=SC2046 # one word per namespace
   fp_cronjob_left "$(fx_prefix)" $(fx_recorded "$rec" ns) || return 1
   out=$(kc get pv -o json) || return 1

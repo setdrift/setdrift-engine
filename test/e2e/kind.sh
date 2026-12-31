@@ -227,8 +227,8 @@ restore_target() {
 }
 # SetDrift's own footprint, its agent installed only now so no export above holds it, see footprint-kind.sh
 if [[ ${E2E_FOOTPRINT:-} != off ]]; then
-  # shellcheck source=footprint.sh
-  source "$here/footprint.sh"
+  # shellcheck source=footprint-watch.sh
+  source "$here/footprint-watch.sh"
   # shellcheck source=footprint-kind.sh
   source "$here/footprint-kind.sh"
   phase footprint fpk_run

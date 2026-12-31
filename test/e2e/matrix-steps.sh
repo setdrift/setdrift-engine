@@ -20,6 +20,8 @@ matrix_baseline() {
 matrix_reset() {
   local cloud=$1 ctx ns obj
   ctx=$(ctx_of "$cloud")
+  # a reset deletes namespaces by pattern, so never on a fixture
+  e2e_not_fixture "$ctx" || { say "$ctx is a fixture or isn't in the kubeconfig, it isn't reset"; return 1; }
   say "resetting $ctx"
   # deleting the classes the cluster didn't come with, like populate.sh's gp3 on EKS or one an earlier translation wrote
   for obj in $(kubectl --context "$ctx" get "$matrix_classes" -o name); do

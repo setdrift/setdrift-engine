@@ -1,0 +1,147 @@
+# the most SetDrift may put on or ask of a cluster in an e2e run, read by footprint.sh end
+# one item a line, item: number; an item over its number fails the run, one at 80% or more of it warns
+# every item must be one footprint.py measures, set once, and the core items footprint.py names in CORE_KEYS must all be set;
+# an item with nothing measured fails the run, a core item always, and outside them only a usage item on a run that read no usage, as on a cluster
+# with no metrics API and no cAdvisor reading, is named in the report instead; a usage item with nothing measured, a core one or one on a run
+# that read usage, only warns on a cloud whose block doesn't set it, as its breach would;
+# a container.<name>.<item> line must name a container that ran, and fails when it ran and nothing measured the item, unless the item is usage
+# on a cloud whose block doesn't set it
+# a read footprint.sh couldn't make, or that came back empty where no cluster's is, a watch that failed, a sampler that stopped early,
+# or a run with no SetDrift pod in any inventory fails the run whatever this says; so do the sampler's cAdvisor reads past the coverage bound
+# at the top of footprint.py (more than 2% failed after retries, or a long-running container under 95% measured or unmeasured over 60 s in a row),
+# a container read with no CPU or memory measure, and a usage sample whose unit isn't a quantity; a failed read under the bound is a warning
+# kind:, eks:, aks: and gke: open a block of that cloud's own numbers, indented, which replace the ones above on that cloud
+# usage items fail only on kind, or on a cloud whose block sets them; elsewhere they warn until a cloud run calibrates them
+# allow <item>: <name> ... leaves objects out of that count by name, a * matching any part; a name with a / matches namespace/name
+#
+# the first numbers are the kind measurement of footprint-test.sh on 2026-12-29 (the Guarded install, collector and gatekeeper, v0.6.0 images)
+# with a modest margin, and the requests and limits again on 2026-12-31 (v0.7.0's agent, the chart's 10k sizing from #559), each at least 10% over
+# what was measured and the totals under the 80% warning; raise one only with the change that needs it, so growth is a choice someone made
+# units: CPU in millicores (m), memory and storage in MiB, images compressed as the registry stores them, time in seconds
+
+# workloads: kind ran 2 pods of one container each; pods counts only Pending and Running ones, a finished Job's pod is reported apart
+pods: 3
+containers: 3
+init_containers: 1
+workloads: 3
+# no CronJob or Job on main; the role syncer's (#524) CronJob and hook Jobs are allowed by name below, so any other one counts
+cronjobs: 0
+cronjob_runs_per_hour: 2
+install_job_runs: 0
+job_seconds_max: 300
+job_pod_failures: 0
+# restarts and failed Job pods count only from the run, not what a pod or Job from before it shows;
+# an OOMKilled SetDrift container fails the run whatever its budget
+oom_killed: 0
+# the most Jobs, or pods of them, any SetDrift CronJob had at once: the role syncer (#524) keeps 1 succeeded and 3 failed, and runs 1;
+# one past its own history limits fails the run whatever this says
+jobs_retained_max: 5
+# what an uninstall leaves, which footprint.sh leftovers looks for twice: right after helm uninstall, every object in the release namespace but
+# the default ServiceAccount, kube-root-ca.crt, the enrollment Secret and Events; once the namespace is deleted, the namespace itself and anything
+# of SetDrift's anywhere, of every kind the cluster serves, Secrets by name and type alone, except what was there before the install;
+# any one, or a list that can't be read, fails the run whatever this says
+leftovers: 0
+
+# what the running pods ask the scheduler for, with each pod's overhead and native sidecars: kind 150m and 128 MiB requested, 450m and 1536 MiB of limits
+requests_cpu_m: 190
+requests_memory_mib: 256
+limits_cpu_m: 570
+limits_memory_mib: 1950
+# every container sets a memory limit and a CPU limit
+containers_without_memory_limit: 0
+containers_without_cpu_limit: 0
+
+# what they use, summed over SetDrift's containers at each sample: kind peaked at 12m to 21m and 239 MiB over three runs on a near-empty cluster
+# the agent's memory grows with the objects it reads, so these get the widest margin
+usage_cpu_peak_m: 50
+usage_memory_peak_mib: 320
+
+# each container: its request and limit as the chart sets them, and its own memory peak; footprint.py also checks each peak stays at or below 80% of
+# its limit and each request at or above its median use, a warning until load tests at the platforms' limits size the chart's requests and limits
+# kind 2026-12-31: the agent 100m and 96Mi, limits 300m and 960Mi; the gatekeeper 50m and 32Mi, limits 150m and 576Mi (docs/agent/install.md#sizing)
+container.agent.requests_cpu_m: 115
+container.agent.requests_memory_mib: 128
+container.agent.limits_cpu_m: 330
+container.agent.limits_memory_mib: 1060
+container.agent.usage_memory_peak_mib: 200
+container.gatekeeper.requests_cpu_m: 60
+container.gatekeeper.requests_memory_mib: 64
+container.gatekeeper.limits_cpu_m: 165
+container.gatekeeper.limits_memory_mib: 640
+container.gatekeeper.usage_memory_peak_mib: 160
+
+# images: kind 2, 14.7 MiB for the node's architecture
+images: 3
+images_total_mib: 20
+
+# RBAC: kind 1 ClusterRole, 1 binding, 19 rules naming 60 distinct built-in resources, every one read only (12-31, after #524 named each resource
+# instead of a group's *; with rbac.syncRoles=false the chart lists what the cluster serves at install, so a newer Kubernetes adds some)
+# a role that a binding to a SetDrift ServiceAccount names counts, a cluster's own like cluster-admin too
+# the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported, one per group, and not budgeted
+# every binding SetDrift's labels, Helm or name mark, or that names a SetDrift ServiceAccount, by kind or as a User, every ServiceAccount of a
+# release namespace, system:serviceaccounts or system:authenticated, grants its role; a group binding the cluster had before the install is its own
+# a * group, verb or nonResourceURL, or a * resource in the core group, a */ subresource or a * with a write, is a wildcard, and fails the run
+# whatever this says; a named group's * resource, read only, is how the agent reads a group, and is counted in rbac_read_wildcards
+rbac_wildcards: 0
+# a verb besides get, list and watch fails the run whatever this says; the only write allowed is the role syncer's (#524) create and update of
+# <release>-crds by the <release>-roles ClusterRole of a Helm release in a release namespace
+# a binding to an aggregated ClusterRole or to a role that isn't there fails the run too
+rbac_write_verbs: 0
+cluster_roles: 2
+roles: 1
+bindings: 2
+rbac_rules: 25
+rbac_resources: 80
+
+# other objects: kind 1 ServiceAccount besides the namespace's default one, which isn't counted, 2 NetworkPolicies (split-steps.sh adds a third
+# of its own), 1 claim of 314 MiB, 1 Secret besides Helm's release history, 2 ConfigMaps, 1 Service
+service_accounts: 3
+network_policies: 4
+pvcs: 2
+pvc_storage_mib: 400
+secrets: 2
+configmaps: 3
+services: 2
+priority_classes: 1
+# the chart installs none of these; the role syncer's (#524) admission policy and its binding are allowed by name below
+crds: 0
+webhooks: 0
+admission_policies: 0
+admission_policy_bindings: 0
+
+# where SetDrift sends data: kind 3, the collector's destination and gatekeeper service and the gatekeeper's ingest URL; the cloud reader will add its cloud API endpoint
+egress_endpoints: 4
+# a NetworkPolicy egress rule to anywhere, with no peers, a /0 or a CIDR that can't be read, fails the run whatever its budget, and so does a running
+# SetDrift pod no NetworkPolicy with Egress in its policyTypes selects, or whose policies' address blocks together cover all of IPv4 or IPv6
+egress_open_peers: 0
+
+# SetDrift makes no cloud resources: no load balancer, ingress or cloud operator object
+cloud_resources: 0
+# a cloud disk backs the buffer's claim when persistence is on, as it is with ingest; kind's claims are host paths, so it measured 0
+cloud_disks: 1
+
+# the role syncer of #524, by the names its chart gives them, so these count for nothing until it's on main and then for only these:
+# its <release>-roles ClusterRole, binding, ServiceAccount, NetworkPolicy and CronJob, the <release>-crds ClusterRole and binding it keeps,
+# its <release>-rbac admission policy and binding, and its hook Jobs <release>-roles-now and <release>-roles-remove;
+# and the chart's tokens and exec admission policies (#595, on Kubernetes 1.30 or later) and their bindings, <release>-tokens and <release>-exec
+allow cluster_roles: *-roles *-crds
+allow bindings: *-roles *-crds
+allow rbac_rules: *-roles *-crds
+allow service_accounts: *-roles
+allow network_policies: *-roles
+allow cronjobs: *-roles
+allow install_job_runs: *-roles-now *-roles-remove
+allow admission_policies: *-rbac *-tokens *-exec
+allow admission_policy_bindings: *-rbac *-tokens *-exec
+
+# each cloud's own numbers go in its block once a run there measures them; until then a cloud uses the numbers above, and its usage only warns
+# GKE Autopilot raises each pod's requests to its minimum, so its block can't reuse the chart's numbers: for the general-purpose class, 50m CPU and 52 MiB
+# with bursting (250m and 512 MiB without), a CPU to memory ratio between 1:1 and 1:6.5, the smaller one raised to fit, and limits set to requests without bursting
+# (https://docs.cloud.google.com/kubernetes-engine/docs/concepts/autopilot-resource-requests, read 2026-12-31); its block, and EKS Auto Mode's and
+# AKS Automatic's, wait on a measured run on each, the release e2e's Automatic clusters
+eks:
+aks:
+gke:
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
