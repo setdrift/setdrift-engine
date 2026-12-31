@@ -62,7 +62,7 @@ func answer(t *testing.T, objs []*unstructured.Unstructured, from, to platform.D
 	}
 	ds[i].Choose = choose
 	dir := t.TempDir()
-	if err := WriteDecisions(dir, ds); err != nil {
+	if err := WriteDecisions(dir, ds, nil); err != nil {
 		t.Fatal(err)
 	}
 	back, err := ReadDecisions(dir)
@@ -271,7 +271,7 @@ func TestExposureOverrideAnswers(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	if err := WriteDecisions(dir, []Decision{{Feature: overrideFeature, What: "shop/web", Options: []string{KeepSource, AcceptPublic}, Choose: External}}); err != nil {
+	if err := WriteDecisions(dir, []Decision{{Feature: overrideFeature, What: "shop/web", Options: []string{KeepSource, AcceptPublic}, Choose: External}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadDecisions(dir); err == nil {
@@ -395,7 +395,7 @@ func walkPublic(t *testing.T, m *capability.Map, objs []*unstructured.Unstructur
 		for _, opt := range d.Options {
 			ds := slices.Clone(r.Decisions)
 			ds[i].Choose = opt
-			if err := WriteDecisions(dir, ds); err != nil {
+			if err := WriteDecisions(dir, ds, nil); err != nil {
 				t.Fatal(err)
 			}
 			back, err := ReadDecisions(dir)

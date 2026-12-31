@@ -753,7 +753,7 @@ func chosen(t *testing.T, r *Result, feature, choose string) []Decision {
 	}
 	ds[i].Choose = choose
 	dir := t.TempDir()
-	if err := WriteDecisions(dir, ds); err != nil {
+	if err := WriteDecisions(dir, ds, nil); err != nil {
 		t.Fatal(err)
 	}
 	back, err := ReadDecisions(dir)
