@@ -358,7 +358,7 @@ func redactAnnotations(meta any, b *budget, redact func(path, why string), drop 
 			continue
 		}
 		// checking if the key names a secret and the value mixes letters and digits, or the value assigns one, like a check's config
-		if name := k[strings.LastIndexByte(k, '/')+1:]; !knownAnnotation(k) && (namedSecret(name, ann[k]) && mixedValue(ann[k]) || assignedSecret(ann[k])) {
+		if name := k[strings.LastIndexByte(k, '/')+1:]; !knownAnnotation(k) && !readsShell(ann[k]) && !enumValues[ann[k]] && (namedSecret(name, ann[k]) && mixedValue(ann[k]) || assignedSecret(ann[k])) {
 			raw[k] = Placeholder
 			redact("metadata.annotations."+k, "secret-like annotation")
 			continue
@@ -379,6 +379,9 @@ func redactAnnotations(meta any, b *budget, redact func(path, why string), drop 
 		}
 	}
 }
+
+// enumValues are settings an annotation with a secret-like name takes, like cert-manager's private-key-encoding
+var enumValues = map[string]bool{"PKCS1": true, "PKCS8": true}
 
 // mixedValue tells if v is one word with both letters and digits or both cases
 func mixedValue(v string) bool {
@@ -704,7 +707,7 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 
 // passwordShort tells if -p after a user flag gives a password, not a port
 func passwordShort(before []any, prev, v string) bool {
-	return prev == "-p" && strings.Trim(v, "0123456789:.") != "" && slices.ContainsFunc(before, func(a any) bool { return a == "-u" || a == "--user" })
+	return prev == "-p" && !readsShell(v) && strings.Trim(v, "0123456789:.") != "" && slices.ContainsFunc(before, func(a any) bool { return a == "-u" || a == "--user" })
 }
 
 // listStrings gives the indexes of a list's items that are strings, or name and value pairs like env vars, and the strings, each item's string or value

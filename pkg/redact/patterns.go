@@ -145,9 +145,9 @@ var valuePatterns = []valuePattern{
 	{"a Cloudflare origin CA key", alnumBound(`v1\.0-[a-f0-9]{24}-[a-f0-9]{146}`, true), nil},
 	{"a PlanetScale token", alnumBound(`pscale_(?:pw|tkn|oauth)_[A-Za-z0-9_=.-]{32,64}`, false), nil},
 	// curl given its user and password, or an Authorization header with no scheme word before the credential
-	{"a password on a curl command", regexp.MustCompile(`\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]+["']?[^\s:"']+:([^\s"']{4,})`), last(mysqlPassword)},
+	{"a password on a curl command", regexp.MustCompile(`\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]+["']?[^\s:"']+:([^\s"']{4,})`), last(scriptPassword)},
 	{"a credential in a curl header", regexp.MustCompile(`\bcurl\b[^\n]*?Authorization:[ \t]*([A-Za-z0-9._~+/=-]{16,})["']`), last(plausibleAssigned)},
-	{"a password after a --password flag", regexp.MustCompile(`(?m)^[ \t]*(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]--password[ \t]+([^\s;&|'"-][^\s;&|'"]{3,})`), last(mysqlPassword)},
+	{"a password after a --password flag", regexp.MustCompile(`(?m)^[ \t]*(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]--password[ \t]+([^\s;&|'"-][^\s;&|'"]{3,})`), last(scriptPassword)},
 	// a name and its value on two lines of YAML, like a container's env list in a config file
 	{"a password in a name and value pair", regexp.MustCompile(`\bname:[ \t]*["']?([A-Za-z0-9_.-]+)["']?[ \t]*\r?\n[ \t]*value:[ \t]*["']?([^\s"']{4,})`), checkNamed},
 	// the same in JSON, in either order
@@ -158,8 +158,8 @@ var valuePatterns = []valuePattern{
 	// the default a program falls back to when an env var is unset
 	{"a password as an env default", regexp.MustCompile(`(?:environ\.get|getenv)\([ \t]*["']([A-Za-z0-9_]+)["'][ \t]*,[ \t]*["']([^"'\n]{4,})["']`), checkNamed},
 	// database addresses written without a scheme, and Oracle's user/password@host
-	{"a password in a database address", regexp.MustCompile(`^[A-Za-z0-9_.-]+:([^\s:/@]{4,})@(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+:\d{2,5}(?:/\S*)?$`), last(mysqlPassword)},
-	{"a password in an Oracle JDBC URL", regexp.MustCompile(`(?i)jdbc:oracle:[a-z]+:[A-Za-z0-9_$#]+/([^\s@/]{4,})@`), last(mysqlPassword)},
+	{"a password in a database address", regexp.MustCompile(`^[A-Za-z0-9_.-]+:([^\s:/@]{4,})@(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+:\d{2,5}(?:/\S*)?$`), last(scriptPassword)},
+	{"a password in an Oracle JDBC URL", regexp.MustCompile(`(?i)jdbc:oracle:[a-z]+:[A-Za-z0-9_$#]+/([^\s@/]{4,})@`), last(scriptPassword)},
 	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
 	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
@@ -1855,7 +1855,7 @@ func checkNamed(m []string) bool { return namedCheck(m) }
 // namedValue tells if a match's first group is a secret-like name and its second a value that could be the secret
 func namedValue(m []string) bool {
 	name, v := m[len(m)-2], m[len(m)-1]
-	return namedSecret(name, v) && plausibleAssigned(v) && !shellVariable(v)
+	return namedSecret(name, v) && scriptPassword(v)
 }
 
 // valueThenName reads a JSON pair written value first
@@ -1866,6 +1866,17 @@ func reversedPair(m []string) bool {
 	g := valueThenName.FindStringSubmatch(m[len(m)-1])
 	return g != nil && namedValue([]string{g[2], g[1]})
 }
+
+// reference to a shell variable or a command's output, $VAR, ${VAR} or $(cmd), in one case only, a password like $Tr0ub4dor isnt one
+var shellReference = regexp.MustCompile(`^\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*|\{(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}|\([^()]*\))$`)
+
+// readsShell tells if v only reads from the shell, whatever ends the command after it left off
+func readsShell(v string) bool {
+	return shellReference.MatchString(strings.TrimRight(v, ";&|`")) || shellReference.MatchString(strings.TrimRight(v, ");&|`"))
+}
+
+// scriptPassword is mysqlPassword that also takes any shell reference for no password, whatever the variable is called
+func scriptPassword(v string) bool { return mysqlPassword(v) && !readsShell(v) }
 
 // mysqlPassword tells if what follows a MySQL client's -p is a password, not a variable like $MYSQL_PASSWORD or ${PW}, invoking plausibleAssigned and shellVariable, theyre defined above and in assign.go
 func mysqlPassword(v string) bool { return plausibleAssigned(v) && !shellVariable(v) }

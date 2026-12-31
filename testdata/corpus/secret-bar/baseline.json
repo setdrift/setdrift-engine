@@ -1389,8 +1389,6 @@
         "blk-p27",
         "blk-p38b-16",
         "blk-p38b-32",
-        "blk-p48-16",
-        "blk-p48-32",
         "gl-adobe-client-id-env",
         "gl-asana-client-id-env",
         "gl-bitbucket-client-id-env",
@@ -1410,8 +1408,6 @@
         "gl-sendbird-access-id-env",
         "gl-sidekiq-sensitive-url-env",
         "gl-sumologic-access-id-env",
-        "pr524-crd-annotation-password-assign",
-        "pr524-crd-annotation-token-key",
         "pr524-env-keydata",
         "pr524-env-tls-pem",
         "pr524-label-api-token-16",
@@ -1421,8 +1417,7 @@
         "pr569-node-instance-type-token",
         "pr569-node-nodegroup-token",
         "pr569-node-region-token",
-        "pr569-node-zone-token",
-        "pr571-crd-annotation-password"
+        "pr569-node-zone-token"
       ],
       "flagged": [
         "pr524-keep-cert-under-secret-name"
@@ -1747,8 +1742,6 @@
         "blk-p27",
         "blk-p38b-16",
         "blk-p38b-32",
-        "blk-p48-16",
-        "blk-p48-32",
         "gl-adobe-client-id-env",
         "gl-asana-client-id-env",
         "gl-bitbucket-client-id-env",
@@ -1768,8 +1761,6 @@
         "gl-sendbird-access-id-env",
         "gl-sidekiq-sensitive-url-env",
         "gl-sumologic-access-id-env",
-        "pr524-crd-annotation-password-assign",
-        "pr524-crd-annotation-token-key",
         "pr524-env-keydata",
         "pr524-env-tls-pem",
         "pr524-label-api-token-16",
@@ -1779,8 +1770,7 @@
         "pr569-node-instance-type-token",
         "pr569-node-nodegroup-token",
         "pr569-node-region-token",
-        "pr569-node-zone-token",
-        "pr571-crd-annotation-password"
+        "pr569-node-zone-token"
       ],
       "flagged": [
         "pr524-keep-cert-under-secret-name"
@@ -1792,8 +1782,6 @@
         "blk-p27",
         "blk-p38b-16",
         "blk-p38b-32",
-        "blk-p48-16",
-        "blk-p48-32",
         "gl-adobe-client-id-env",
         "gl-asana-client-id-env",
         "gl-bitbucket-client-id-env",
@@ -1813,8 +1801,6 @@
         "gl-sendbird-access-id-env",
         "gl-sidekiq-sensitive-url-env",
         "gl-sumologic-access-id-env",
-        "pr524-crd-annotation-password-assign",
-        "pr524-crd-annotation-token-key",
         "pr524-env-keydata",
         "pr524-env-tls-pem",
         "pr524-label-api-token-16",
@@ -1824,8 +1810,7 @@
         "pr569-node-instance-type-token",
         "pr569-node-nodegroup-token",
         "pr569-node-region-token",
-        "pr569-node-zone-token",
-        "pr571-crd-annotation-password"
+        "pr569-node-zone-token"
       ],
       "flagged": [
         "pr524-keep-cert-under-secret-name"
