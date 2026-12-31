@@ -319,7 +319,7 @@ var plainJSONName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$`)
 
 // nameWords are the words, in lower case, one of which every name secretName takes for secret-like holds, from the lists in names.go
 // a test in keywords_test.go checks each list word holds one
-var nameWords = []string{"pass", "pwd", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt", "siphash"}
+var nameWords = []string{"pass", "pwd", "pw", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt", "siphash"}
 
 // jsonNamed takes decoded JSON and gives back the first secret-like name holding a plausible value, a key or a name/value pair's name, or empty
 func jsonNamed(v any) string {

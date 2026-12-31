@@ -1,0 +1,30 @@
+id: lb/aks-automatic-internal
+phase: "1"
+covers:
+  - LB1
+  - aks/translate/loadBalancer/annotation
+  - eks/translate/loadBalancer/internal
+# the internal load balancer on AKS Automatic, which runs the same cloud-provider-azure as AKS Standard, so it builds the same frontend
+# it runs on the per-run cluster of aks.sh with AKS_SKU=automatic, held for the run by E2E_HOLD, and is skipped without it
+source: {cloud: azure, cluster: aks-automatic, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's frontend a<uid> on the kubernetes-internal load balancer of the Automatic cluster's node resource group, az network lb show (its private address)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme or forwarding rule scheme"
+expect:
+  source: {exposure: internal, controller: cloud-provider-azure, address: private}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332"
+    - "https://learn.microsoft.com/en-us/azure/aks/internal-lb read 2026-12-29"
+    - "https://learn.microsoft.com/en-us/azure/aks/intro-aks-automatic read 2026-12-30"
+translate:
+  targets: [gke, eks/standard]
+  targetNeeds:
+    eks/standard: [lbc, internal-elb-subnets]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

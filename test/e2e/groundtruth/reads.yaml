@@ -38,6 +38,9 @@ reads:
   - eks/translate/ingress/internal
   - gke/markers/ingressClassAnnotations
   - keys/gke/ingress-class/gce-internal
+  lb/aks-automatic-internal:
+  - aks/translate/loadBalancer/annotation
+  - eks/translate/loadBalancer/internal
   lb/aks-bare:
   - aks/translate/loadBalancer/default
   - aks/translate/loadBalancer/idleTimeout/default
@@ -68,6 +71,7 @@ reads:
   - keys/aks/annotation/service.beta.kubernetes.io/azure-
   lb/aks-internal-capital-true:
   - aks/translate/loadBalancer/exact
+  - decision/exposure
   - gke/variants/autopilot
   lb/aks-internal-target-defaults:
   - gke/variants/autopilot

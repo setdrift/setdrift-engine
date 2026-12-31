@@ -1,0 +1,6 @@
+# Written by setdrift export and read by setdrift verify: the cluster this
+# export came from. Not a Kubernetes manifest.
+cluster: shop
+exportedAt: "2026-12-30T13:33:54Z"
+kubernetesVersion: v1.30.0
+setdriftVersion: v0.6.1

@@ -1,0 +1,12 @@
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata: {name: acme}
+target:
+  platform: gke
+objects:
+  Service/__NS__/web:
+    set:
+      "metadata.annotations.networking.gke.io/load-balancer-type": __VALUE__
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

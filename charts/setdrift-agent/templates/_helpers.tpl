@@ -1,6 +1,22 @@
-{{/* the name every object of the release takes */}}
+{{/* the name every object of the release takes; a release name ending in -roles or -crds is refused, the role syncer's names end in them,
+so acme-crds's own ClusterRole would be release acme's syncer-written role; rolesync.Names refuses it the same */}}
 {{- define "setdrift-agent.name" -}}
+{{- if or (hasSuffix "-roles" .Release.Name) (hasSuffix "-crds" .Release.Name) }}
+{{- fail (printf "release name %q ends in -roles or -crds, the suffixes of the role syncer's names, so its objects could be another release's. Pick a name that doesn't, like %s-agent" .Release.Name (.Release.Name | trimSuffix "-roles" | trimSuffix "-crds")) }}
+{{- end }}
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* the name the role syncer's CronJob and Jobs take before their suffixes: the release's name, or for one longer than 46 characters
+its first 37 and the first 8 hex digits of its SHA-256, so the CronJob's name stays within the 52 characters Kubernetes allows and each Job's within 63,
+and two long names that start the same still differ; rolesync.Names works it out the same */}}
+{{- define "setdrift-agent.runBase" -}}
+{{- $r := include "setdrift-agent.name" . }}
+{{- if gt (len $r) 46 }}
+{{- printf "%s-%s" (trunc 37 $r | trimSuffix "-") (trunc 8 (sha256sum $r)) }}
+{{- else }}
+{{- $r }}
+{{- end }}
 {{- end -}}
 
 {{/* the labels every object carries */}}
@@ -85,34 +101,24 @@ app.kubernetes.io/name: setdrift-agent
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{/* the API groups other than the core one the agent reads, as a JSON list: the built-in groups, every CRD's group and rbac.extraApiGroups */}}
-{{- define "setdrift-agent.apiGroups" -}}
-{{- /* coordination.k8s.io (leases) and events.k8s.io hold only runtime state the collector skips, so theyre not read */}}
-{{- $groups := list "admissionregistration.k8s.io" "apiextensions.k8s.io" "apiregistration.k8s.io" "apps" "autoscaling" "batch"
-  "certificates.k8s.io" "discovery.k8s.io" "flowcontrol.apiserver.k8s.io"
-  "internal.apiserver.k8s.io" "networking.k8s.io" "node.k8s.io" "policy" "rbac.authorization.k8s.io" "resource.k8s.io"
-  "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" -}}
+{{/* the custom resources the agent reads with rbac.syncRoles=false, as rules, one per group, each resource named, never "*":
+every CRD's plural when the chart is installed or upgraded, or without a cluster each of rbac.renderedGroups' resources, from setdrift-agent.renderedResources;
+the built-in groups are setdrift-agent.builtinRules, and rbac.extraApiResources adds its resources one by one, in rules of their own */}}
+{{- define "setdrift-agent.crdRules" -}}
 {{- /* never granted: aks.clusterconfig.azure.com and clusterconfig.azure.com hold the protected settings and Git credentials Azure sends AKS and Arc clusters
 (https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-data-exchange), and tap.linkerd.io streams live traffic, which isnt configuration */}}
 {{- $never := list "aks.clusterconfig.azure.com" "clusterconfig.azure.com" "tap.linkerd.io" }}
 {{- /* read with defaults, so an upgrade with --reuse-values from a chart without rbac still renders */}}
 {{- $rbac := .Values.rbac | default dict }}
-{{- range (dig "extraApiGroups" list $rbac) }}
-{{- if or (eq . "") (eq . "*") }}
-{{- fail "rbac.extraApiGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
-{{- end }}
-{{- if has . $never }}
-{{- fail (printf "rbac.extraApiGroups can't hold %s, the agent never reads it: its objects hold secrets or live traffic" .) }}
-{{- end }}
-{{- $groups = append $groups . }}
-{{- end }}
+{{- $byGroup := dict }}
 {{- if (dig "customResourceGroups" true $rbac) }}
 {{- /* without a cluster to look CRDs up in, as under Argo CD or helm template, lookup gives nothing, so the common groups stand in */}}
 {{- if (include "setdrift-agent.rendered" .) }}
 {{- /* and the render fails unless the CRD groups are named, so a role that can't read the cluster's custom resources is never quiet */}}
-{{- if not (or (dig "extraApiGroups" list $rbac) (dig "renderedGroupsOnly" false $rbac)) }}
-{{- fail `rendered without a cluster (Argo CD, helm template, a client dry run), so the chart can't look up your CRDs and the agent would read only the common groups in rbac.renderedGroups. List your CRDs' groups in rbac.extraApiGroups, from kubectl get crd -o jsonpath='{.items[*].spec.group}', or set rbac.renderedGroupsOnly=true to read only rbac.renderedGroups, or rbac.customResourceGroups=false to read no custom resources` }}
+{{- if not (or (dig "extraApiResources" list $rbac) (dig "renderedGroupsOnly" false $rbac)) }}
+{{- fail `rendered without a cluster (Argo CD, helm template, a client dry run), so the chart can't look up your CRDs and the agent would read only the common groups in rbac.renderedGroups. List your CRDs' resources in rbac.extraApiResources, from kubectl api-resources --api-group=GROUP -o name, or set rbac.renderedGroupsOnly=true to read only rbac.renderedGroups; or set rbac.customResourceGroups=false to read no custom resources; or leave rbac.syncRoles on, which reads every CRD wherever the chart is rendered` }}
 {{- end }}
+{{- $known := include "setdrift-agent.renderedResources" . | fromJson }}
 {{- range (dig "renderedGroups" list $rbac) }}
 {{- if or (eq . "") (eq . "*") }}
 {{- fail "rbac.renderedGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
@@ -120,11 +126,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if has . $never }}
 {{- fail (printf "rbac.renderedGroups can't hold %s, the agent never reads it: its objects hold secrets or live traffic" .) }}
 {{- end }}
-{{- $groups = append $groups . }}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (toString .))) (gt (len (toString .)) 253) }}
+{{- fail (printf "rbac.renderedGroups: %q isn't an API group, a lowercase DNS name like cert-manager.io" .) }}
+{{- end }}
+{{- /* the agent never grants every resource of a group, so a group the chart doesn't know the resources of is named one resource at a time */}}
+{{- if not (hasKey $known .) }}
+{{- fail (printf "rbac.renderedGroups: the chart doesn't know the resources of %s, and never grants a whole group; take it out of rbac.renderedGroups and name each of its resources in rbac.extraApiResources, from kubectl api-resources --api-group=%s -o name" . .) }}
+{{- end }}
+{{- $_ := set $byGroup . (get $known .) }}
 {{- end }}
 {{- else }}
 {{- /* a group an aggregated API serves, an APIService with a Service, is opt-in even when a CRD has it too, since the APIService takes its version
-and every resource there would grant its subresources; rbac.extraApiGroups, added above, opts one in */}}
+and can serve resources no CRD defines; rbac.extraApiResources opts its resources in one by one */}}
 {{- $aggregated := list }}
 {{- $apiServices := lookup "apiregistration.k8s.io/v1" "APIService" "" "" | default dict }}
 {{- range (dig "items" list $apiServices) }}
@@ -134,23 +147,206 @@ and every resource there would grant its subresources; rbac.extraApiGroups, adde
 {{- end }}
 {{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" }}
 {{- range (dig "items" list $crds) }}
-{{- if not (or (has .spec.group $never) (has .spec.group $aggregated)) }}
-{{- $groups = append $groups .spec.group }}
+{{- $g := dig "spec" "group" "" . | toString }}
+{{- $plural := dig "spec" "names" "plural" "" . | toString }}
+{{- if and $g $plural (not (or (has $g $never) (has $g $aggregated))) }}
+{{- $_ := set $byGroup $g (append (get $byGroup $g | default list) $plural) }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $groups | uniq | sortAlpha | toJson }}
+{{- range $g := keys $byGroup | sortAlpha }}
+- apiGroups: [{{ $g | quote }}]
+  resources: {{ get $byGroup $g | uniq | sortAlpha | toJson }}
+  verbs: [get, list, watch]
+{{- end }}
 {{- end -}}
 
-{{/* how the ClusterRole gets its custom resource groups: lookup when the chart looks every CRD's group up at install, rendered when it was rendered without a cluster
+{{/* the resources of each group in rbac.renderedGroups' default, which stand in for the cluster's CRDs without a cluster to look them up in, as a JSON object;
+runtime state, like Argo Workflows' task results, is left out, as the collector skips it */}}
+{{- define "setdrift-agent.renderedResources" -}}
+{{- dict
+  "approuting.kubernetes.azure.com" (list "nginxingresscontrollers")
+  "argoproj.io" (list "analysisruns" "analysistemplates" "applications" "applicationsets" "appprojects" "clusteranalysistemplates" "clusterworkflowtemplates" "cronworkflows" "eventbus" "eventsources" "experiments" "rollouts" "sensors" "workfloweventbindings" "workflows" "workflowtemplates")
+  "cert-manager.io" (list "certificaterequests" "certificates" "clusterissuers" "issuers")
+  "eks.amazonaws.com" (list "nodeclasses")
+  "elbv2.k8s.aws" (list "ingressclassparams" "targetgroupbindings")
+  "external-secrets.io" (list "clusterexternalsecrets" "clustersecretstores" "externalsecrets" "pushsecrets" "secretstores")
+  "gateway.networking.k8s.io" (list "backendtlspolicies" "gatewayclasses" "gateways" "grpcroutes" "httproutes" "referencegrants" "tcproutes" "tlsroutes" "udproutes")
+  "helm.toolkit.fluxcd.io" (list "helmreleases")
+  "image.toolkit.fluxcd.io" (list "imagepolicies" "imagerepositories" "imageupdateautomations")
+  "karpenter.k8s.aws" (list "ec2nodeclasses")
+  "karpenter.sh" (list "nodeclaims" "nodepools")
+  "keda.sh" (list "clustertriggerauthentications" "scaledjobs" "scaledobjects" "triggerauthentications")
+  "kustomize.toolkit.fluxcd.io" (list "kustomizations")
+  "kyverno.io" (list "cleanuppolicies" "clustercleanuppolicies" "clusterpolicies" "globalcontextentries" "policies" "policyexceptions")
+  "monitoring.coreos.com" (list "alertmanagerconfigs" "alertmanagers" "podmonitors" "probes" "prometheusagents" "prometheuses" "prometheusrules" "scrapeconfigs" "servicemonitors" "thanosrulers")
+  "networking.istio.io" (list "destinationrules" "envoyfilters" "gateways" "proxyconfigs" "serviceentries" "sidecars" "virtualservices" "workloadentries" "workloadgroups")
+  "notification.toolkit.fluxcd.io" (list "alerts" "providers" "receivers")
+  "policy.networking.k8s.io" (list "adminnetworkpolicies" "baselineadminnetworkpolicies")
+  "security.istio.io" (list "authorizationpolicies" "peerauthentications" "requestauthentications")
+  "snapshot.storage.k8s.io" (list "volumesnapshotclasses" "volumesnapshotcontents" "volumesnapshots")
+  "source.toolkit.fluxcd.io" (list "buckets" "gitrepositories" "helmcharts" "helmrepositories" "ocirepositories")
+  "traefik.io" (list "ingressroutes" "ingressroutetcps" "ingressrouteudps" "middlewares" "middlewaretcps" "serverstransports" "serverstransporttcps" "tlsoptions" "tlsstores" "traefikservices")
+| toJson }}
+{{- end -}}
+
+{{/* how the ClusterRole gets its custom resource groups: sync with rbac.syncRoles, the default, when the role syncer writes them into a second ClusterRole on install, upgrade and hourly, lookup when the chart looks every CRD's group up at install, rendered when it was rendered without a cluster
 and takes rbac.renderedGroups, off with rbac.customResourceGroups=false, manual with rbac.create=false, when you apply the ClusterRole yourself;
 the agent's command for a group it can't read follows it */}}
 {{- define "setdrift-agent.rbacGroups" -}}
 {{- if not (dig "create" true (.Values.rbac | default dict)) }}manual
 {{- else if not (dig "customResourceGroups" true (.Values.rbac | default dict)) }}off
+{{- else if (include "setdrift-agent.syncRoles" .) }}sync
 {{- else if include "setdrift-agent.rendered" . }}rendered
 {{- else }}lookup
+{{- end }}
+{{- end -}}
+
+{{/* true when the chart runs the role syncer, with rbac.create and rbac.syncRoles, the default; it writes the CRD groups, unless rbac.customResourceGroups=false,
+and rbac.extraApiResources into the ClusterRole <release>-crds */}}
+{{- define "setdrift-agent.syncRoles" -}}
+{{- $rbac := .Values.rbac | default dict }}
+{{- if and (dig "create" true $rbac) (dig "syncRoles" true $rbac) }}true{{ end -}}
+{{- end -}}
+
+{{/* rbac.extraApiResources checked, as a JSON list of {group, resource}, sorted: each one resource of one group, never a whole group, a wildcard,
+a subresource, Secrets in any group, the core group, a built-in group or a group the agent never reads, the same the admission policy and the role syncer refuse;
+rbac.extraApiGroups, which granted whole groups, fails with the list that stands in for it */}}
+{{- define "setdrift-agent.extraResources" -}}
+{{- $rbac := .Values.rbac | default dict }}
+{{- $never := list "aks.clusterconfig.azure.com" "clusterconfig.azure.com" "tap.linkerd.io" }}
+{{- $old := dig "extraApiGroups" list $rbac }}
+{{- if $old }}
+{{- $pairs := list }}
+{{- $unknown := list }}
+{{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" | default dict }}
+{{- range $g := $old }}
+{{- $found := false }}
+{{- range (dig "items" list $crds) }}
+{{- if eq (dig "spec" "group" "" .) $g }}
+{{- $pairs = append $pairs (printf "{\"group\":%q,\"resource\":%q}" $g (dig "spec" "names" "plural" "" .)) }}
+{{- $found = true }}
+{{- end }}
+{{- end }}
+{{- if not $found }}
+{{- $pairs = append $pairs (printf "{\"group\":%q,\"resource\":\"RESOURCE\"}" $g) }}
+{{- $unknown = append $unknown (printf "kubectl api-resources --api-group=%s -o name" $g) }}
+{{- end }}
+{{- end }}
+{{- $more := "" }}
+{{- if $unknown }}
+{{- $more = printf " Replace each RESOURCE with the resources you want read, one item each, from %s." (join " and " $unknown) }}
+{{- end }}
+{{- fail (printf "rbac.extraApiGroups is gone: it granted every resource of a group, and an aggregated API's group can serve resources that reach into workloads or hold Secrets. Name each resource instead in rbac.extraApiResources, and remove rbac.extraApiGroups. For the groups you have, that's --set-json 'rbac.extraApiGroups=null' --set-json 'rbac.extraApiResources=[%s]'.%s A CRD's group needs no entry with rbac.syncRoles, which reads every CRD" (join "," $pairs) $more) }}
+{{- end }}
+{{- $out := list }}
+{{- range (dig "extraApiResources" list $rbac) }}
+{{- if not (kindIs "map" .) }}
+{{- fail (printf "rbac.extraApiResources takes one {group, resource} per item, like {group: usage.acme.example.com, resource: usages}, not %v" .) }}
+{{- end }}
+{{- $g := toString (dig "group" "" .) }}
+{{- $r := toString (dig "resource" "" .) }}
+{{- $lower := lower (trimSuffix "." $g) }}
+{{- if eq $g "" }}
+{{- fail (printf "rbac.extraApiResources can't name the core group, whose resources the chart names one by one: %s" $r) }}
+{{- end }}
+{{- if eq $g "*" }}
+{{- fail "rbac.extraApiResources can't name the group \"*\", which would match the core group and its subresources" }}
+{{- end }}
+{{- range $never }}
+{{- if or (eq $lower .) (hasSuffix (printf ".%s" .) $lower) }}
+{{- fail (printf "rbac.extraApiResources can't name %s, the agent never reads %s: its objects hold secrets or live traffic" $g .) }}
+{{- end }}
+{{- end }}
+{{- $builtin := list "admissionregistration.k8s.io" "apiextensions.k8s.io" "apiregistration.k8s.io" "apps" "authentication.k8s.io" "authorization.k8s.io"
+  "autoscaling" "batch" "certificates.k8s.io" "coordination.k8s.io" "custom.metrics.k8s.io" "discovery.k8s.io" "events.k8s.io" "extensions"
+  "external.metrics.k8s.io" "flowcontrol.apiserver.k8s.io" "internal.apiserver.k8s.io" "metrics.k8s.io" "networking.k8s.io" "node.k8s.io" "policy"
+  "rbac.authorization.k8s.io" "resource.k8s.io" "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" }}
+{{- if or (has $lower $builtin) (not (contains "." $lower)) }}
+{{- fail (printf "rbac.extraApiResources can't name %s, a group the API server serves itself, or one without a dot: the chart's own role names the built-in resources it reads, and a newer chart adds new ones" $g) }}
+{{- end }}
+{{- /* the SaaS builds the opt-in's shell command from these names, so each is a DNS name, nothing else */}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $g)) (gt (len $g) 253) }}
+{{- fail (printf "rbac.extraApiResources: %q isn't an API group, a lowercase DNS name like usage.acme.example.com" $g) }}
+{{- end }}
+{{- if eq $r "*" }}
+{{- fail (printf "rbac.extraApiResources can't name every resource of %s (\"*\"); name each one, from kubectl api-resources --api-group=%s -o name" $g $g) }}
+{{- end }}
+{{- if contains "/" $r }}
+{{- fail (printf "rbac.extraApiResources can't name the subresource %s: subresources like a VM's console or pods/exec reach into workloads, and the agent never needs one" $r) }}
+{{- end }}
+{{- if eq (lower $r) "secrets" }}
+{{- fail (printf "rbac.extraApiResources can't name secrets in %s, the agent never reads Secrets in any group" $g) }}
+{{- end }}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $r)) (gt (len $r) 63) }}
+{{- fail (printf "rbac.extraApiResources: %q in %s isn't a resource, the lowercase plural kubectl api-resources lists, like pods" $r $g) }}
+{{- end }}
+{{- $out = append $out (dict "group" $g "resource" $r) }}
+{{- end }}
+{{- $keys := list }}
+{{- $byKey := dict }}
+{{- range $out }}
+{{- $k := printf "%s/%s" .group .resource }}
+{{- $keys = append $keys $k }}
+{{- $_ := set $byKey $k . }}
+{{- end }}
+{{- $sorted := list }}
+{{- range ($keys | uniq | sortAlpha) }}
+{{- $sorted = append $sorted (get $byKey .) }}
+{{- end }}
+{{- $sorted | toJson }}
+{{- end -}}
+
+{{/* the minute past each hour the role syncer runs, rbac.syncMinute when it's set, else 5 minutes before this cluster's hourly timer snapshot:
+the agent places that snapshot by its IdentityOffset, the first 8 hex digits of the SHA-256 of the kube-system namespace's UID, as a number,
+modulo capture.interval's seconds, and this works out the same, so the syncer's grants are in place for it;
+rendered without a cluster, as under Argo CD, it's minute 55; an interval written other than as whole hours, minutes and seconds, like 1.5h, fails the render
+unless rbac.syncMinute is set, rather than run the syncer at a minute that misses the snapshot */}}
+{{- define "setdrift-agent.syncMinute" -}}
+{{- $rbac := .Values.rbac | default dict }}
+{{- $set := dig "syncMinute" nil $rbac }}
+{{- if not (kindIs "invalid" $set) }}
+{{- if or (not (or (kindIs "float64" $set) (kindIs "int64" $set) (kindIs "int" $set))) (lt (float64 $set) 0.0) (gt (float64 $set) 59.0) (ne (float64 $set) (floor $set)) }}
+{{- fail (printf "rbac.syncMinute is the minute past each hour the role syncer runs, a whole number from 0 to 59, not %v" $set) }}
+{{- end }}
+{{- int $set }}
+{{- else }}
+{{- $minute := 55 }}
+{{- $interval := toString (dig "interval" "1h" (.Values.capture | default dict)) }}
+{{- $secs := 0 }}
+{{- if not (regexMatch "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$" $interval) }}
+{{- fail (printf "capture.interval %s isn't written in whole hours, minutes and seconds, like 1h or 1h30m, so the chart can't work out the role syncer's minute the way the agent places its hourly snapshot; write it that way, or set rbac.syncMinute" $interval) }}
+{{- end }}
+{{- range (regexFindAll "[0-9]+[hms]" $interval -1) }}
+{{- $n := int (trimSuffix "s" (trimSuffix "m" (trimSuffix "h" .))) }}
+{{- $secs = add $secs (mul $n (ternary 3600 (ternary 60 1 (hasSuffix "m" .)) (hasSuffix "h" .))) }}
+{{- end }}
+{{- $ns := lookup "v1" "Namespace" "" "kube-system" }}
+{{- $uid := dig "metadata" "uid" "" ($ns | default dict) }}
+{{- if and $uid (gt $secs 0) }}
+{{- $hex := dict "0" 0 "1" 1 "2" 2 "3" 3 "4" 4 "5" 5 "6" 6 "7" 7 "8" 8 "9" 9 "a" 10 "b" 11 "c" 12 "d" 13 "e" 14 "f" 15 }}
+{{- $v := 0 }}
+{{- range (splitList "" (trunc 8 (sha256sum $uid))) }}
+{{- $v = add (mul $v 16) (get $hex .) }}
+{{- end }}
+{{- $offset := mod $v $secs }}
+{{- $minute = mod (add (div (mod $offset 3600) 60) 55) 60 }}
+{{- end }}
+{{- $minute }}
+{{- end }}
+{{- end -}}
+
+{{/* the rules rbac.extraApiResources adds with rbac.syncRoles=false, one per group with its resources named, reads only */}}
+{{- define "setdrift-agent.extraRules" -}}
+{{- $byGroup := dict }}
+{{- range (include "setdrift-agent.extraResources" . | fromJsonArray) }}
+{{- $_ := set $byGroup .group (append (get $byGroup .group | default list) .resource) }}
+{{- end }}
+{{- range $g := (keys $byGroup | sortAlpha) }}
+- apiGroups: [{{ $g | quote }}]
+  resources: {{ get $byGroup $g | toJson }}
+  verbs: [get, list, watch]
 {{- end }}
 {{- end -}}
 
@@ -264,6 +460,157 @@ a collector you pin by image.tag or image.digest is yours and passes */}}
 {{- end }}
 {{- end -}}
 
+{{/* the built-in groups' resources the agent reads, named one by one, so no rule grants a wildcard resource and with it a subresource like pods/exec; with rbac.syncRoles
+a resource a newer Kubernetes adds shows in an UNREAD_GROUPS finding, and a newer chart adds it
+coordination.k8s.io (leases) and events.k8s.io hold only runtime state the collector skips, so theyre not read */}}
+{{- define "setdrift-agent.builtinRules" -}}
+{{- $groups := dict
+  "admissionregistration.k8s.io" (list "mutatingadmissionpolicies" "mutatingadmissionpolicybindings" "mutatingwebhookconfigurations" "validatingadmissionpolicies" "validatingadmissionpolicybindings" "validatingwebhookconfigurations")
+  "apiextensions.k8s.io" (list "customresourcedefinitions")
+  "apiregistration.k8s.io" (list "apiservices")
+  "apps" (list "controllerrevisions" "daemonsets" "deployments" "replicasets" "statefulsets")
+  "autoscaling" (list "horizontalpodautoscalers")
+  "batch" (list "cronjobs" "jobs")
+  "certificates.k8s.io" (list "certificatesigningrequests" "clustertrustbundles" "podcertificaterequests")
+  "discovery.k8s.io" (list "endpointslices")
+  "flowcontrol.apiserver.k8s.io" (list "flowschemas" "prioritylevelconfigurations")
+  "internal.apiserver.k8s.io" (list "storageversions")
+  "networking.k8s.io" (list "ingressclasses" "ingresses" "ipaddresses" "networkpolicies" "servicecidrs")
+  "node.k8s.io" (list "runtimeclasses")
+  "policy" (list "poddisruptionbudgets")
+  "rbac.authorization.k8s.io" (list "clusterrolebindings" "clusterroles" "rolebindings" "roles")
+  "resource.k8s.io" (list "deviceclasses" "devicetaintrules" "resourceclaims" "resourceclaimtemplates" "resourceslices")
+  "scheduling.k8s.io" (list "priorityclasses")
+  "storage.k8s.io" (list "csidrivers" "csinodes" "csistoragecapacities" "storageclasses" "volumeattachments" "volumeattributesclasses")
+  "storagemigration.k8s.io" (list "storageversionmigrations")
+}}
+{{- range $g := keys $groups | sortAlpha }}
+- apiGroups: [{{ $g | quote }}]
+  resources: {{ get $groups $g | toJson }}
+  verbs: [get, list, watch]
+{{- end }}
+{{- end -}}
+
+{{/* the image the agent, its role syncer and its hook Job run, repository@digest when image.digest is set, so a moved tag can't change what runs */}}
+{{- define "setdrift-agent.image" -}}
+{{- with .Values.image.digest }}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .) }}
+{{- fail "image.digest must be sha256: and 64 hex digits" }}
+{{- end }}
+{{- printf "%s@%s" $.Values.image.repository . }}
+{{- else }}
+{{- printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- end }}
+{{- end -}}
+
+{{/* the egress rule for the Kubernetes API server: networkPolicy.apiServer.cidrs, or the default/kubernetes EndpointSlice read at install, and without a cluster to read its ports anywhere */}}
+{{- define "setdrift-agent.apiServerEgress" -}}
+{{- $api := dig "apiServer" dict (.Values.networkPolicy | default dict) }}
+{{- $apiCIDRs := dig "cidrs" list $api }}
+{{- $apiPorts := dig "ports" list $api }}
+{{- if not $apiCIDRs }}
+{{- $slice := lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" }}
+{{- range (dig "endpoints" list $slice) }}
+{{- range .addresses }}
+{{- $apiCIDRs = append $apiCIDRs (printf "%s/%s" . (ternary "128" "32" (contains ":" .))) }}
+{{- end }}
+{{- end }}
+{{- if $slice }}
+{{- $apiPorts = list }}
+{{- range (dig "ports" list $slice) }}
+{{- $apiPorts = append $apiPorts .port }}
+{{- end }}
+{{- end }}
+{{- end -}}
+# the Kubernetes API server
+- ports:
+    {{- range $apiPorts }}
+    - port: {{ . }}
+      protocol: TCP
+    {{- end }}
+  {{- if $apiCIDRs }}
+  to:
+    {{- range $apiCIDRs }}
+    - ipBlock:
+        cidr: {{ . }}
+    {{- end }}
+  {{- end }}
+{{- end -}}
+
+{{/* the pod the role syncer's CronJob and the uninstall hook both run, the agent's image with its sync-roles command; .remove makes it the hook, which deletes the role */}}
+{{- define "setdrift-agent.rolesyncPod" -}}
+{{- $name := include "setdrift-agent.name" . }}
+{{- $rbac := .Values.rbac | default dict }}
+metadata:
+  labels:
+    {{- include "setdrift-agent.rolesyncSelector" . | nindent 4 }}
+spec:
+  serviceAccountName: {{ $name }}-roles
+  restartPolicy: Never
+  {{- with include "setdrift-agent.priorityClassName" . }}
+  priorityClassName: {{ . }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: sync-roles
+      image: {{ include "setdrift-agent.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      args:
+        - sync-roles
+        - {{ printf "--release=%s" $name | quote }}
+        - {{ printf "--custom-resource-groups=%v" (dig "customResourceGroups" true $rbac) | quote }}
+        {{- with (include "setdrift-agent.extraResources" . | fromJsonArray) }}
+        {{- $pairs := list }}
+        {{- range . }}{{ $pairs = append $pairs (printf "%s/%s" .group .resource) }}{{- end }}
+        - {{ printf "--extra-api-resources=%s" (join "," $pairs) | quote }}
+        {{- end }}
+        {{- if .remove }}
+        - --remove
+        {{- end }}
+      env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+      terminationMessagePolicy: FallbackToLogsOnError
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      # a run reads the CRDs, the APIServices and /openapi/v3 once and writes one role; the CPU limit keeps a run's burst bounded, as every SetDrift container's is
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+  {{- with .Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.affinity }}
+  affinity:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+
+{{/* the labels the role syncer's pods carry, which its NetworkPolicy selects, another name than the agent's so neither selector or policy matches the other's pod */}}
+{{- define "setdrift-agent.rolesyncSelector" -}}
+app.kubernetes.io/name: setdrift-role-syncer
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
 {{/* refuses a gatekeeper beside a collector older than its contract needs, the pair an agent pinned by image.tag leaves when the chart's default gatekeeper moves on
 a newer contract can refuse what an older collector leaves in, gatekeeper v0.2.1 refuses a Secret's copy in an annotation, like Rancher's and k3s's objectset.rio.cattle.io/applied, which only collectors from v0.7.0 on drop
 $needs maps each gatekeeper version that needs a newer collector to the first agent version it fits, and holds for every gatekeeper from it on until the next
@@ -311,4 +658,14 @@ a collector pinned by image.digest alone has no version to compare and passes */
 {{- fail (printf "gatekeeper %s needs agent v%s or newer: its contract refuses a Secret's copy in an annotation, like Rancher's objectset.rio.cattle.io/applied, which agent %s leaves in, and it would lock down. Set image.tag to v%s or newer, or set gatekeeper.image.digest to the gatekeeper release that fits agent %s" $name $first $agent $first $agent) }}
 {{- end }}
 {{- end }}
+{{- end -}}
+
+{{/* "true" when the chart makes its tokens and exec admission policies: accessPolicies.enabled, on unless set false, on Kubernetes 1.30 or later, where ValidatingAdmissionPolicy is v1;
+read with defaults, so an upgrade with --reuse-values from a chart without accessPolicies still makes them */}}
+{{- define "setdrift-agent.accessPolicies" -}}
+{{- $on := dig "enabled" true (.Values.accessPolicies | default dict) }}
+{{- if not (kindIs "bool" $on) }}
+{{- fail "accessPolicies.enabled must be true or false" }}
+{{- end }}
+{{- if and $on (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}true{{ end -}}
 {{- end -}}

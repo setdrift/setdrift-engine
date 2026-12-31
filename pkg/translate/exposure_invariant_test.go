@@ -152,6 +152,8 @@ const (
 	builtPublic   = "public"
 	builtInternal = "internal"
 	builtNone     = "none"
+	// builtUnreachable is a load balancer with a public address no Internet client can reach, never public and never internal
+	builtUnreachable = "unreachable"
 )
 
 // lbcBuilds is what the AWS Load Balancer Controller builds for a Service it serves
@@ -252,13 +254,21 @@ func eksCould(s lbService) []string {
 }
 
 // aksBuilds is what AKS builds for s, nothing for a class, which cloud-provider-azure leaves alone, else internal only for azure-load-balancer-internal exactly true
-// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/89ca3b94e9b2/pkg/provider/azure_loadbalancer.go#L4330-L4336
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L4327-L4333
+// a true in another case, like True, gets a public frontend, but the security group reads it as internal without regard to case and writes no Internet allow rule, so no Internet client reaches it
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/configuration.go#L31-L35
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L180-L202
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L268-L276
 func aksBuilds(s lbService) string {
 	if s.class != "" {
 		return builtNone
 	}
-	if s.ann[azInternal] == "true" {
+	v, ok := s.ann[azInternal]
+	switch {
+	case ok && v == "true":
 		return builtInternal
+	case ok && strings.ToLower(v) == "true":
+		return builtUnreachable
 	}
 	return builtPublic
 }

@@ -183,8 +183,10 @@ func (e *NamespaceError) Error() string {
 			s += " (the kubeconfig context's namespace)"
 		}
 		// invoking Subject for the rolebinding flag that names the credentials, its defined below
-		s += fmt.Sprintf(": %s, or they have no access to %s. To read %s, they need get and list there; "+
-			"the built-in view role is enough: kubectl create rolebinding setdrift-read -n %s --clusterrole=view %s",
+		s += fmt.Sprintf(": %s, or they have no access to %s. To read %s, they need get and list on every type there. "+
+			"The setdrift-export Role covers them all, Secret values included (kubectl create rolebinding setdrift-read -n %s --role=setdrift-export %s, "+
+			"once deploy/permissions/kubernetes/setdrift-export-namespace.yaml is applied there). "+
+			"The built-in view role leaves out Secrets and RBAC objects, see "+permissionsDocs,
 			text.Word(len(e.Unreadable), "it does not exist", "they do not exist"), it, it, ShownNames(e.Unreadable)[0], Subject(e.Identity))
 		parts = append(parts, s)
 	}
@@ -193,6 +195,18 @@ func (e *NamespaceError) Error() string {
 		parts[i] = strings.ToUpper(p[:1]) + p[1:]
 	}
 	return strings.Join(parts, ". ")
+}
+
+// permissionsDocs is the docs section that compares the roles export can run with
+// its a path, not a URL, since errclass cuts a URL in error text to its scheme and host
+const permissionsDocs = "Choosing a role in docs/cli/permissions/kubernetes.md"
+
+// ClusterRead says how to grant get and list on every type cluster-wide, with the setdrift-export ClusterRole, and what the built-in view role leaves out
+func ClusterRead(identity string) string {
+	return "The setdrift-export ClusterRole covers every type, Secret values included " +
+		"(kubectl create clusterrolebinding setdrift-read --clusterrole=setdrift-export " + Subject(identity) +
+		", once deploy/permissions/kubernetes/setdrift-export.yaml is applied). " +
+		"The built-in view ClusterRole leaves out cluster-scoped types, Nodes, Secrets and RBAC objects, see " + permissionsDocs
 }
 
 // Subject gives back the kubectl create rolebinding flag that names identity, --serviceaccount with its namespace and name for a service account, else --user
@@ -223,9 +237,9 @@ func (e *ReadNothingError) Error() string {
 		who += " (" + e.Identity + ")"
 	}
 	// invoking Subject for the rolebinding flag that names the credentials, its defined above
-	return fmt.Sprintf("%s can list the cluster's %d namespaces but can't read any object in them. To read the cluster, they need get and list: "+
-		"the built-in view ClusterRole bound cluster-wide is enough (kubectl create clusterrolebinding setdrift-read --clusterrole=view %s), "+
-		"or bound in the namespaces to read with -n", who, e.Namespaces, Subject(e.Identity))
+	// invoking ClusterRead for the binding that fixes it, its defined above
+	return fmt.Sprintf("%s can list the cluster's %d namespaces but can't read any object in them. To read the cluster, they need get and list on every type, "+
+		"cluster-wide or in the namespaces to read with -n. %s", who, e.Namespaces, ClusterRead(e.Identity))
 }
 
 // NoAccessError is when every list was refused with Forbidden, so no object could be read
@@ -246,15 +260,17 @@ func (e *NoAccessError) Error() string {
 		who += " (" + e.Identity + ")"
 	}
 	// invoking Subject for the rolebinding flag that names the credentials, its defined above
-	where, bind := "the cluster", "kubectl create clusterrolebinding setdrift-read --clusterrole=view "+Subject(e.Identity)
+	// invoking ClusterRead for the binding that fixes it cluster-wide, its defined above
+	where, bind := "the cluster", ClusterRead(e.Identity)
 	// checking if only some namespaces were read, if so the message names them and the fix is a rolebinding in the first one
 	if len(e.Namespaces) > 0 {
 		// invoking namespaceList to name them, its defined below
 		where = namespaceList(e.Namespaces)
-		bind = "kubectl create rolebinding setdrift-read -n " + e.Namespaces[0] + " --clusterrole=view " + Subject(e.Identity)
+		bind = "The setdrift-export Role covers every type there, Secret values included (kubectl create rolebinding setdrift-read -n " + e.Namespaces[0] +
+			" --role=setdrift-export " + Subject(e.Identity) + ", once deploy/permissions/kubernetes/setdrift-export-namespace.yaml is applied there). " +
+			"The built-in view role leaves out Secrets and RBAC objects, see " + permissionsDocs
 	}
-	return fmt.Sprintf("%s may not list anything in %s (the API server refused every list: %v). They need get and list; "+
-		"the built-in view role is enough: %s", who, where, e.Err, bind)
+	return fmt.Sprintf("%s may not list anything in %s (the API server refused every list: %v). They need get and list on every type. %s", who, where, e.Err, bind)
 }
 
 // Unwrap gives back the refusal, so errors.Is and IsPermission still see the Forbidden underneath

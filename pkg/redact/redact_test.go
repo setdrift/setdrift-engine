@@ -99,6 +99,18 @@ func TestLastAppliedShape(t *testing.T) {
 	if cm.AppliedShape != nil || cm.LastApplied != nil {
 		t.Errorf("a ConfigMap kept its last-applied annotation")
 	}
+	// an add-on manager's Reconcile ConfigMap keeps the shape, for the fields the add-on manager puts back, never a value
+	rc := resource.New(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "shop", "labels": map[string]any{"addonmanager.kubernetes.io/mode": "Reconcile"},
+			"annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": `{"apiVersion":"v1","kind":"ConfigMap","data":{"token":"` + secret + `"}}`}},
+	}})
+	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{rc}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(rc.AppliedShape); string(b) != `{"apiVersion":true,"data":{"token":true},"kind":true}` || rc.LastApplied != nil {
+		t.Errorf("Reconcile ConfigMap kept %s and copy %v, want only the shape", b, rc.LastApplied)
+	}
 }
 
 // check that a Pod keeps only its probes' port names from the last-applied annotation, no env value and no copy of the annotation

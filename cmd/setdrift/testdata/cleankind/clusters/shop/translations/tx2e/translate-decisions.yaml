@@ -1,0 +1,17 @@
+# Written by setdrift translate: what has no 1:1 equivalent on the target.
+# For each, set choose to one of the options it lists,
+# then run setdrift translate again. An empty choose takes the default where there
+# is one; with no default, translate stops until you choose. basis records what
+# each was decided on: when the source changes under your choice, translate asks
+# again, with your earlier choice in previous.
+- feature: network/ranges
+  what: The source's ranges are pods 10.244.0.0/16 and Services 10.96.0.0/16. keep creates
+    EKS with the same ranges where it can have them, so addresses written out in config
+    stay right; assign lets EKS choose its own. Set target.network in the target profile
+    to answer for every translation
+  options:
+  - keep
+  - assign
+  default: keep
+  choose: ""
+  basis: 9f7bb4e608d5

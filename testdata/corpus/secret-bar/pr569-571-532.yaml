@@ -1,0 +1,590 @@
+source: pr569-571-532
+license: Apache-2.0
+cases:
+- id: pr569-node-instance-type-token
+  where: label
+  name: node.kubernetes.io/instance-type
+  secret: true
+  from: '#569 pkg/inventory/screennodes_test.go TestNodeCredentialsScreened'
+  text: PLANTEDAPLANTEDAPLANTEDAPL
+  values:
+  - glpat-{A20}
+- id: pr569-node-zone-token
+  where: label
+  name: topology.kubernetes.io/zone
+  secret: true
+  from: '#569 pkg/inventory/screennodes_test.go TestNodeCredentialsScreened'
+  text: PLANTEDAPLANTEDAPLANTEDAPL
+  values:
+  - glpat-{A20}
+- id: pr569-node-nodegroup-token
+  where: label
+  name: eks.amazonaws.com/nodegroup
+  secret: true
+  from: '#569 pkg/inventory/screennodes_test.go TestNodeCredentialsScreened'
+  text: PLANTEDAPLANTEDAPLANTEDAPL
+  values:
+  - glpat-{A20}
+- id: pr569-node-taint-value-token
+  where: crd
+  name: spec.taints.value
+  secret: true
+  from: '#569 pkg/inventory/screennodes_test.go TestNodeCredentialsScreened'
+  text: PLANTEDAPLANTEDAPLANTEDAPL
+  values:
+  - glpat-{A20}
+- id: pr569-node-region-token
+  where: label
+  name: topology.kubernetes.io/region
+  secret: true
+  from: '#569 pkg/platform/shownlabels_test.go TestShownLabels'
+  text: PLANTEDAPLANTEDAPLANTEDAPL
+  values:
+  - glpat-{A20}
+- id: pr569-keep-node-nodegroup
+  where: label
+  name: eks.amazonaws.com/nodegroup
+  secret: false
+  from: '#569 pkg/platform/shownlabels_test.go TestShownLabels'
+  text: general
+- id: pr569-keep-node-os
+  where: label
+  name: kubernetes.io/os
+  secret: false
+  from: '#569 pkg/inventory/screennodes_test.go TestNodeCredentialsScreened'
+  text: linux
+- id: pr569-field-manager-token
+  where: crd
+  name: metadata.managedFields.manager
+  secret: true
+  from: '#569 internal/agent/shown_test.go TestShown'
+  text: PLANTEDAPLANTEDAPLANTEDAPL
+  values:
+  - glpat-{A20}
+- id: pr569-keep-field-manager-kubectl
+  where: crd
+  name: metadata.managedFields.manager
+  secret: false
+  from: '#569 internal/agent/shown_test.go TestShown'
+  text: kubectl-edit
+- id: pr569-keep-manager-domain
+  where: crd
+  name: metadata.managedFields.manager
+  secret: false
+  from: '#569 internal/agent/shown_test.go TestShownAll'
+  text: shop.acme.io
+- id: pr569-errtext-unreadable-namespace-token
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 pkg/collect/shownnames_test.go TestCredentialNamesNotShown'
+  text: 'These credentials can''t read anything in namespace PLANTEDAPLANTEDAPLANTEDAPL: it does not exist, or they have no access to it.'
+  values:
+  - glpat-{A20}
+- id: pr569-errtext-namespace-list-token
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 pkg/collect/shownnames_test.go TestCredentialNamesNotShown'
+  text: Namespace missing does not exist in this cluster; its namespaces are PLANTEDAPLANTEDAPLANTEDAPL, shop
+  values:
+  - glpat-{A20}
+- id: pr569-errtext-identity-token
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 pkg/collect/shownnames_test.go TestCredentialNamesNotShown'
+  text: These credentials (user-PLANTEDAPLANTEDAPLANTEDAPL) can't read anything in namespace shop
+  values:
+  - glpat-{A20}
+- id: pr569-errtext-mime-header-bearer
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/gatekeeper/errortext_test.go TestFailCutsHeaderLine'
+  text: 'Post "https://ingest.acme.test/v1/snapshots": net/http: HTTP/1.x transport connection broken: malformed MIME header line: "Bearer PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"'
+  values:
+  - acme{A32}
+- id: pr569-errtext-mime-header-key-bearer
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/gatekeeper/errortext_test.go TestHealthHeaderCredentialNotLogged'
+  text: 'Post "https://ingest.acme.test/v1/health": net/http: HTTP/1.x transport connection broken: malformed MIME header line: "key Bearer PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"'
+  values:
+  - acme{A32}
+- id: pr569-errtext-mime-header-aws-key
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/reported_test.go TestReportedHeaderCredentialNotLogged'
+  text: 'Post "https://ingest.acme.test/v1/health": net/http: HTTP/1.x transport connection broken: malformed MIME header line: "key PLANTEDAPLANTEDAPLAN"'
+  values:
+  - AKIA{U16}
+- id: pr569-errtext-proxy-connect-reason
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/reported_test.go TestProxyReasonNotKept'
+  text: 'Post "https://ingest.acme.test/v1/health": Bearer PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN'
+  values:
+  - acme{A32}
+- id: pr569-errtext-ingest-401-bearer
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/gatekeeper/errortext_test.go TestErrorTextUnknownTokenShape'
+  text: 'ingest refused this agent''s identity (401): invalid Bearer PLANTEDAPLANTEDAPLANTEDAPLA'
+  values:
+  - '{L27}'
+- id: pr569-errtext-answer-body-aws-key
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/ingest_test.go TestIngestMessage'
+  text: '{"error":"key PLANTEDAPLANTEDAPLAN is not allowed"}'
+  values:
+  - AKIA{U16}
+- id: pr569-errtext-answer-body-bearer
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/tokenlike_test.go TestUnknownTokenShapeLeftOut'
+  text: '{"error":"invalid Bearer PLANTEDAPLANTEDAPLANTEDAPLA"}'
+  values:
+  - '{L27}'
+- id: pr569-errtext-basic-auth
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: 'authorization: Basic «b64:shop:PLANTEDAPLANTEDA»'
+  values:
+  - '{A16}'
+- id: pr569-errtext-key-run
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: key PLANTEDAPLANTEDAPLANTED
+  values:
+  - '{L23}'
+- id: pr569-errtext-api-key-equals
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: api-key=PLANTEDAPLANTEDAPLANTE
+  values:
+  - '{L22}'
+- id: pr569-errtext-bearer-dashed
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: Bearer PLANTEDAPLANTEDAPLAN
+  values:
+  - '{L4}-{L4}-{L4}-{L5}'
+- id: pr569-errtext-bearer-short
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: Bearer PLANTEDAPLANTE
+  values:
+  - '{L14}'
+- id: pr569-errtext-basic-short
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: Basic PLANTEDAPLAN
+  values:
+  - '{B12}'
+- id: pr569-keep-errtext-not-enrolled
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: cluster not enrolled
+- id: pr569-keep-errtext-basic-validation
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: basic validation failed
+- id: pr569-keep-errtext-snapshot-uuid
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: snapshot 0193b6f0-0000-7000-8000-000000000009 refused
+- id: pr569-keep-errtext-dial-refused
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: 'Post "https://ingest.acme.test/v1/health": dial tcp: connection refused'
+- id: pr569-keep-errtext-schema-version
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#569 internal/uplink/tokenlike_test.go TestTokenLike'
+  text: ingest reads snapshot schema v1alpha1
+- id: pr571-neutral-ini
+  where: embedded
+  name: settings.ini
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: '[app]
+
+    greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    port = 8080
+
+    '
+  values:
+  - '{A32}'
+- id: pr571-neutral-escaped
+  where: embedded
+  name: app.json
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: '{"greeting": "\u0058PLANTEDAPLANTEDAPLANTEDAPLANTED"}'
+  values:
+  - '{A31}'
+- id: pr571-neutral-json-in-json
+  where: embedded
+  name: config.json
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: '{"settings": "{\"greeting\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\"}"}'
+  values:
+  - '{A32}'
+- id: pr571-neutral-base64
+  where: configmap
+  name: app.cfg
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: '«b64:greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    »'
+  values:
+  - '{A32}'
+- id: pr571-neutral-after-cert
+  where: embedded
+  name: app.conf
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: '-----BEGIN CERTIFICATE-----
+
+    MIIBszCCAVmgAwIBAgIUQ
+
+    -----END CERTIFICATE-----
+
+    greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    '
+  values:
+  - '{A32}'
+- id: pr571-escaped-password-json
+  where: embedded
+  name: app.json
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: '{"cfg": "\u0070assword=PLANTEDAPLANTEDAPLANTEDAPLANTEDA"}'
+  values:
+  - '{A32}'
+- id: pr571-json-in-string-password
+  where: embedded
+  name: config.json
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: '{"settings": "{\"password\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\"}"}'
+  values:
+  - '{A32}'
+- id: pr571-crd-annotation-password
+  where: annotation
+  name: acme.io/cfg
+  kind: CustomResourceDefinition
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/input/configmaps.yaml + oldfiles_test.go TestV061Scan'
+  text: password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - '{A32}'
+- id: pr571-aks-annotation-escaped
+  where: annotation
+  name: azure.workload.identity/service-account-token-expiration
+  kind: Deployment
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/aks + oldfiles_test.go TestV061Translate'
+  text: \u0070assword=PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - '{A32}'
+- id: pr571-aks-annotation-json
+  where: annotation
+  name: azure.workload.identity/service-account-token-expiration
+  kind: Deployment
+  secret: true
+  from: '#571 cmd/setdrift/testdata/v061/aks + oldfiles_test.go TestV061Translate'
+  text: '{"settings": "{\"password\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\"}"}'
+  values:
+  - '{A32}'
+- id: pr571-errtext-webhook-rejected-uuid
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#571 cmd/setdrift/oldfiles_test.go v061Check'
+  text: 'Internal error occurred: authorizer webhook rejected bearer token PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN for this request'
+  values:
+  - '{uuid}'
+- id: pr571-env-file-db-pass
+  where: embedded
+  name: app.env
+  secret: true
+  from: '#571 cmd/setdrift/oldfiles_test.go TestSnapshotScanTokenInFileName'
+  text: 'DB_PASS=PLANTEDAPLANTE
+
+    '
+  values:
+  - '{A14}'
+- id: pr571-url-shell-splice
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: psql 'postgres://app:PLANTEDAPLAN'"'"'PLANTEDBPLAN«@»db.acme.io/shop'
+  values: &id001
+  - '{A12}'
+  - '{A12}'
+- id: pr571-url-escaped-dquote
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: psql "postgres://app:PLANTEDAPLAN\"PLANTEDBPLAN«@»db.acme.io/shop"
+  values: *id001
+- id: pr571-url-dquote-in-password
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: 'url: postgres://app:PLANTEDAPLAN"PLANTEDBPLAN«@»db.acme.io/shop'
+  values: *id001
+- id: pr571-url-backtick-in-password
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: 'url: postgres://app:PLANTEDAPLAN`PLANTEDBPLAN«@»db.acme.io/shop'
+  values: *id001
+- id: pr571-url-password-in-quotes
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: 'url: postgres://app:''PLANTEDAPLANTEDA''@db.acme.io/shop'
+  values:
+  - '{A16}'
+- id: pr571-url-yaml-doubled-quote
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: 'url: ''postgres://app:''''PLANTEDAPLANTEDA''''@db.acme.io/shop'''
+  values:
+  - '{A16}'
+- id: pr571-url-quote-comma
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: 'url: postgres://app:PLANTEDAPLAN'',PLANTEDBPLAN«@»db.acme.io/shop'
+  values: *id001
+- id: pr571-url-token-user-quote
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: 'url: https://PLANTEDAPLANTEDAPLANTEDAPL''PLANTEDBPLAN«@»dev.azure.com/acme'
+  values:
+  - '{A26}'
+  - '{A12}'
+- id: pr571-url-encoded-whole-quoted
+  where: configmap
+  name: url
+  secret: true
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURL'
+  text: 'url: https%3A%2F%2Fapp.acme.io%3A''PLANTEDAPLANTEDA''%40cache'
+  values:
+  - '{A16}'
+- id: pr571-keep-url-json-owner
+  where: configmap
+  name: url
+  secret: false
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURLKept'
+  text: '{"url":"https://acme.io:8443","owner":"ops«@»acme.io"}'
+- id: pr571-keep-url-list-address
+  where: configmap
+  name: url
+  secret: false
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURLKept'
+  text: '[''https://acme.io:8443'',''ops«@»acme.io'']'
+- id: pr571-keep-url-password-var
+  where: configmap
+  name: url
+  secret: false
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURLKept'
+  text: postgres://app:"${PW}"@db.acme.io
+- id: pr571-keep-url-password-command
+  where: configmap
+  name: url
+  secret: false
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURLKept'
+  text: postgres://app:'$(cat /run/pw)'@db.acme.io
+- id: pr571-keep-url-path-apostrophe
+  where: configmap
+  name: url
+  secret: false
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURLKept'
+  text: https://acme.io/o'brien«@»acme.io
+- id: pr571-keep-url-prose-quoted
+  where: configmap
+  name: url
+  secret: false
+  from: '#571 pkg/redact/quoted_test.go TestQuotedURLKept'
+  text: see 'https://acme.io' or 'ops«@»acme.io'
+- id: pr532-url-encoded-at-slash
+  where: configmap
+  name: url
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAt'
+  text: 'url: postgres://app%3APLANTEDA%40PLANTEDB/x«%40»db.acme.io/shop'
+  values: &id002
+  - '{A8}'
+  - '{A8}'
+- id: pr532-url-encoded-at-space
+  where: configmap
+  name: url
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAt'
+  text: 'url: postgres://app%3APLANTEDA%40PLANTEDB x«%40»db.acme.io/shop'
+  values: *id002
+- id: pr532-args-dsn-double-encoded
+  where: args
+  name: '-'
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAt'
+  text: --dsn=postgres://app%3APLANTEDA%2540"PLANTEDB«@»db.acme.io/shop,redis://:PLANTEDCPLAN«@»cache.acme.io
+  values:
+  - '{A8}'
+  - '{A8}'
+  - '{A12}'
+- id: pr532-url-encoded-then-owner-comment
+  where: configmap
+  name: url
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAtKeepsTheRest'
+  text: 'DATABASE_URL: postgres://app%3APLANTEDAPLA«%40»db.acme.io/shop # owner ops«@»acme.io'
+  values: &id003
+  - '{A11}'
+- id: pr532-url-encoded-json-owner
+  where: embedded
+  name: config.json
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAtKeepsTheRest'
+  text: '{"db":"postgres://app%3APLANTEDAPLA«%40»db.acme.io/shop","owner":"ops«@»acme.io"}'
+  values: *id003
+- id: pr532-args-db-url-and-git
+  where: args
+  name: '-'
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAtKeepsTheRest'
+  text: --db=postgres://app%3APLANTEDAPLA«%40»db.acme.io/shop||--git=git«@»github.com:acme/shop.git
+  values: *id003
+- id: pr532-url-encoded-whole
+  where: configmap
+  name: url
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAtKeepsTheRest'
+  text: 'next: https%3A%2F%2Fapp%3APLANTEDAPLA«%40»db.acme.io%2Fshop and mail ops«@»acme.io'
+  values: *id003
+- id: pr532-url-encoded-query
+  where: configmap
+  name: url
+  secret: true
+  from: '#532 pkg/redact/lastat_test.go TestURLLastAtKeepsTheRest'
+  text: 'url: postgres://app%3APLANTEDAPLA«%40»db.acme.io/shop?sslmode=require'
+  values: *id003
+- id: pr532-b64-password
+  where: configmap
+  name: data
+  secret: true
+  from: '#532 pkg/redact/unread_test.go TestUnreadEdges'
+  text: '«b64:password: PLANTEDAPLANTE
+
+    »'
+  values:
+  - '{A14}'
+- id: pr532-b64-twice-password
+  where: configmap
+  name: data
+  secret: true
+  from: '#532 pkg/redact/unread_test.go TestUnreadEdges'
+  text: '«b64:«b64:password: PLANTEDAPLANTE
+
+    »»'
+  values:
+  - '{A14}'
+- id: pr532-url-param-b64-password
+  where: configmap
+  name: data
+  secret: true
+  from: '#532 pkg/redact/unread_test.go TestUnreadEdges'
+  text: '«url:a=1&blob=«b64:password: PLANTEDAPLANTE
+
+    »»'
+  values:
+  - '{A14}'
+- id: pr532-gz64-password
+  where: configmap
+  name: data
+  secret: true
+  from: '#532 pkg/redact/reading_test.go TestReadingBudgetOut'
+  text: '«gz64:password: PLANTEDAPLANTE
+
+    »'
+  values:
+  - '{A14}'
+- id: pr532-url-gz64-password
+  where: configmap
+  name: data
+  secret: true
+  from: '#532 pkg/redact/reading_test.go TestReadingBudgetOut'
+  text: 'x=«url:«gz64:password: PLANTEDAPLANTE
+
+    »»'
+  values:
+  - '{A14}'
+- id: pr532-env-db-password
+  where: env
+  name: DB_PASSWORD
+  secret: true
+  from: '#532 pkg/redact/label_test.go TestSecretLookingItemName'
+  text: PLANTEDAPLANTE
+  values:
+  - '{L14}'
+- id: pr532-configmap-aws-key-id
+  where: configmap
+  name: aws
+  secret: true
+  from: '#532 pkg/redact/label_test.go TestSecretLookingMapKey'
+  text: PLANTEDAPLANTEDAPLAN
+  values:
+  - AKIA{U16}
+- id: pr532-keep-configmap-mode
+  where: configmap
+  name: mode
+  secret: false
+  from: '#532 pkg/redact/label_test.go TestSecretLookingMapKey'
+  text: fast

@@ -1,0 +1,32 @@
+# Hyperdisk throughput GKE refuses, or reads as another number, never leaves translate without a refusal or a warning
+id: values/gke-throughput
+covers: [ST1, ST3]
+property: Hyperdisk throughput GKE refuses, or reads as another number, never leaves translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "parameters.provisioned-throughput-on-create"
+source: {cloud: aws, manifest: source.yaml}
+probe: storage-claim-binding
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the claim's ProvisioningFailed event, or Bound, on the target"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@v1.26.15 pkg/convert/convert.go:31-37 (read as a quantity of bytes, rounded up to MiB)
+    - https://docs.cloud.google.com/compute/docs/disks/hyperdisks read 2026-12-29 (Hyperdisk Balanced takes up to 2,400 MiB/s)
+translate:
+  targets: [gke]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "no-unit", value: "250", cloud: record, xfail: true}
+  - {id: "per-second", value: "250MB/s", cloud: refuses, xfail: true}
+  - {id: "lowercase-unit", value: "250mi", cloud: record, xfail: true}
+  - {id: "above-max", value: "999999Mi", cloud: refuses, xfail: true}
+  - {id: "words", value: "fast", cloud: refuses, xfail: true}
+  - {id: "mi", value: "250Mi", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

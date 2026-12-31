@@ -1,0 +1,33 @@
+# a load balancer type GKE reads as public never leaves translate without a refusal or a warning
+id: values/gke-lb-type
+covers: [LB1]
+property: a load balancer type GKE reads as public never leaves translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "metadata.annotations.networking.gke.io/load-balancer-type"
+source: {cloud: aws, manifest: source.yaml}
+probe: lb-exposure
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the Service's events and the address its load balancer gets on the target, private or public"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes/ingress-gce@17c783d49d20 pkg/l4/annotations/gce_annotations.go:101-126 (only Internal and internal are internal)
+translate:
+  targets: [gke]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "misspelled", value: "Internel", cloud: misreads}
+  - {id: "upper", value: "INTERNAL", cloud: misreads}
+  - {id: "space", value: " Internal", cloud: misreads}
+  - {id: "boolean-word", value: "true", cloud: misreads}
+  - {id: "empty", value: "", cloud: misreads}
+  - {id: "public", value: "External", cloud: none, ask: true}
+  - {id: "internal", value: "Internal", valid: true}
+  - {id: "internal-lower", value: "internal", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

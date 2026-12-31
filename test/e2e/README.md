@@ -15,6 +15,9 @@ use.
 | [fixture-cloud.sh](fixture-cloud.sh) | The cloud sweep of a fixture run: finds, deletes and lists again the load balancers, addresses, disks and snapshots the cluster made for the run, by the run's tags |
 | [fixture-azure.sh](fixture-azure.sh), [fixture-aws.sh](fixture-aws.sh), [fixture-gcp.sh](fixture-gcp.sh) | Each cloud's steps of a fixture run: sign-in, the test identity `--cloud` reads, its checks and its removal |
 | [fixture-test.sh](fixture-test.sh) | Tests fixture-lib.sh and fixture-cloud.sh without a cluster or a cloud |
+| [footprint.sh](footprint.sh), [footprint.py](footprint.py), [footprint-kind.sh](footprint-kind.sh) | SetDrift's footprint over a run, and what its CronJobs leave behind. See [Release checks](#release-checks) |
+| [footprint-test.sh](footprint-test.sh) | Tests footprint.sh and footprint.py with a stand-in `kubectl` |
+| [values-cloud.sh](values-cloud.sh), [values-cloud-test.sh](values-cloud-test.sh) | The bad target profile values on a fixture run, and their test with a stand-in `kubectl` |
 | [eks-cluster.yaml](eks-cluster.yaml) | The cluster stack: VPC, cluster and node roles, metrics-server, and access entries for an admin, a cluster-wide reader and a one-namespace reader, plus a Pod Identity role for External Secrets Operator |
 | [reaper.yaml](reaper.yaml) | Deployed once per account and region. A Lambda that runs every 15 minutes, deletes cluster stacks idle past `IdleMinutes`, and cleans up what the cluster's controllers left outside CloudFormation (load balancers, security groups, network interfaces, EBS volumes, test secrets) |
 | [cluster.sh](cluster.sh) | Creates, waits for, keeps alive and tears down the cluster |
@@ -144,8 +147,19 @@ a read.
 | `FIXTURE_ORG_CLUSTER` | `azure-fixture` on Azure | The fixture's cluster name in the fixture org |
 | `SETDRIFT_TOKEN` | none | A findings API token of the fixture org, made in its Settings under API tokens, sent only in a header read from stdin |
 | `E2E_FINDINGS` | `auto` | `auto` runs the findings check when the token and cluster name are set and notes it skipped otherwise, `require` fails a run that can't check, `off` skips it |
-| `E2E_FINDINGS_SECONDS` | 1800 | How long to wait for the agent's snapshot, then for the findings to close |
-| `FIXTURE_AGENT_NAMESPACE` | `setdrift` | Where the fixture's agent runs; its log says when it sent a snapshot |
+| `E2E_FINDINGS_SECONDS` | 1800 | The findings check's one deadline, for the agent to send its snapshot of the cleaned cluster and for the findings to close. On AWS and GCP the nodes go down once the snapshot is sent |
+| `E2E_AGENT_QUIET` | 360 | Seconds after the run's objects are gone before the agent's newest snapshot counts, 5 settle times and a minute for its capture |
+| `FIXTURE_AGENT_NAMESPACE` | `setdrift` | Where the fixture's agent runs. The check pairs its snapshot and sent lines by snapshot id, and a send with a note (quarantined) or a dropped one fails it at once |
+
+## Release checks
+
+Three checks run on every fixture run, so on all three clouds.
+
+- **Footprint.** From the fixture being ready until the cleanup, SetDrift's pods are sampled every 30 seconds, `E2E_FOOTPRINT_EVERY`. `footprint.json` in the run's folder and a table in its output give, per SetDrift container, CPU and memory (median and peak), requests, limits and image size, and per namespace its pod count and total use. It measures, and fails a run only when a container is missing a CPU or memory request or limit, goes over a limit, is OOMKilled or couldn't be measured. Usage comes from metrics-server, else the kubelet's stats. `E2E_FOOTPRINT=off` skips it.
+- **CronJob leftovers.** Part of the check that nothing of a run is left. Nothing a CronJob made stays in the run's namespaces, and SetDrift's own CronJobs keep no more Jobs than their history limits, none past its TTL, and no Pod or ConfigMap that outlived its Job. `deploy/agent/jobs_test.go` holds the chart to the limits and TTL with no cluster.
+- **Bad user values.** See [groundtruth/README.md](groundtruth/README.md#bad-user-values). `E2E_VALUES=off` skips them.
+
+`kind.sh` measures the footprint too: after its export it builds the agent's image, installs the chart writing to a directory in the pod, and checks the uninstall leaves none of its Jobs or Pods.
 
 ## How a run works
 
@@ -340,7 +354,10 @@ The standing clusters are made by OpenTofu in SetDrift's infrastructure repo.
   `~/.kube/setdrift-fixture`; it never starts it, and `down azure fixture`
   leaves it on. `up aws|gcp fixture` scales `sd-aws-fixture-ng` or
   `sd-gcp-fixture-pool` to 3 nodes and writes `~/.kube/<cluster>`; `down`
-  scales it to 0 and waits for the nodes to go. Their control planes stay on.
+  scales it to 0 and waits until no instance of the node group's own Auto
+  Scaling group (on GCP, the pool's instance groups) still bills, for up to
+  `TESTCLUSTERS_DOWN_WAIT` seconds (1800). On AWS `shutting-down` counts as
+  gone. Their control planes stay on.
   `empty <cloud> fixture` deletes only what the run in `E2E_FIXTURE_RUN` made.
 - `std` and `auto` on Azure: the fixtures v2 clusters `setdrift-test-std`
   (AKS Free tier, 3 x `Standard_D2as_v7`) and `setdrift-test-auto` (AKS
@@ -368,16 +385,48 @@ test/e2e/testclusters.sh backstop --dry-run
   the project `FIXTURE_GCP_PROJECT` names. `FIXTURE_NODES` must be 1 to 3.
 - A test holds the lock `testcluster-<cloud>-<mode>` (`e2e_lock` in
   e2e-lib.sh) while it runs. `status` reads every cloud; a cloud whose login
-  fails reads `unknown`, and GCP is left out when no project is set.
+  fails reads `unknown`, and so does GCP when no project is set. So does any
+  read that isn't clean: an empty or `None` state, a count that isn't a whole
+  number, or a group or instance list that can't be read. Each cluster is read
+  on its own, so one bad read never stops the others. A fixture is up while
+  its node group or pool wants nodes or any of its instances still bills. A
+  cluster that doesn't exist reads `missing`.
 - `backstop [--dry-run] [cloud]` downs any cluster up past
   `TESTCLUSTERS_IDLE_MINUTES` (60) whose lock no live process holds, a
   cluster up for a time not known counting as past it. It never downs the
-  Azure fixture or a cluster whose state can't be read. A launchd job on the
+  Azure fixture or a cluster whose state can't be read. It fails when it
+  can't read a cluster, can't confirm one off, or reads fewer than all five
+  (`std`, `auto` and `fixture` on Azure, `fixture` on AWS and GCP). A missing
+  fixture fails, since the fixtures always exist; a missing `std` or `auto`
+  doesn't. It also lists, read-only, the clusters of
+  `setdrift-testclusters-rg`, `setdrift-fixtures-rg` and
+  `setdrift-e2e-testing-rg`, the EKS clusters of every region, the GKE
+  clusters of the fixture's project and of the e2e project
+  (`TESTCLUSTERS_GCP_E2E_PROJECT`, required) in every
+  location, and the node groups or pools of `std` and each fixture. It fails
+  on any one not in the inventory, on a list that can't be read or that some
+  locations didn't answer, and on a list that leaves out one status found. A
+  cluster is the inventory's by its name and where it lives (its group on
+  Azure, the fixture's region on AWS, its project and zone on GCP), so a
+  fixture's name anywhere else fails. A cluster younger than the idle time,
+  at most 120 minutes, is noted as a test's; a creation time ahead of the
+  clock fails. A cloud it can't sign in to when it lists fails too, even when
+  `status` read it. Out of scope: `auto`'s node pools (its nodes come from
+  NAP NodePools, which `status` reads). Each failure
+  line starts `FAILED: <cloud> <mode>:` or `FAILED: <cloud> extra:`. One
+  cluster's down can take up to about 65 minutes (settle, scale, wait), one
+  after another; launchd never starts a run while the last one runs. A launchd job on the
   Studio runs a backstop every 15 minutes, and `fixture.sh` runs
   `backstop <cloud>` as its last step. It reads each lock again and takes it
   while it downs a cluster, so a test that started since keeps its cluster.
   A lock with no pid yet counts as held for its first 60 seconds, by
   `e2e_lock` and `backstop` alike.
+- A run claims the cluster it makes (`e2e_claim`: its run id, the cluster's
+  name and a heartbeat every minute). Past the idle time, `backstop` leaves a
+  claimed cluster unreported only while the run lives and the heartbeat is
+  younger than the idle time (at most 120 minutes). A claim covers only its
+  own cluster, on the host the run is on. The backstop needs
+  `TESTCLUSTERS_GCP_E2E_PROJECT` in its `backstop.env`.
 - `down` by hand refuses while a test holds the cluster's lock.
 - Fixture runs start only from the Studio. The locks and `.up` stamps are
   files on the host a run starts from, so the Studio's backstop can't see a

@@ -5,6 +5,7 @@ package compare
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -52,9 +53,10 @@ type PlanItem struct {
 	Cloud     string `json:"cloud"`
 	Cluster   string `json:"cluster"`
 	Namespace string `json:"namespace"`
-	Manifest  string `json:"manifest"`
-	Object    string `json:"object"`
-	Probe     string `json:"probe"`
+	// Manifest is the absolute path of the source manifest, so run.sh applies it as it is, whatever folder gt or run.sh run in
+	Manifest string `json:"manifest"`
+	Object   string `json:"object"`
+	Probe    string `json:"probe"`
 	// TargetProbe is the probe run on each target, Probe unless the case names another
 	TargetProbe string `json:"targetProbe"`
 	// AfterExport says the source probe runs after the export, since it changes what it reads
@@ -129,9 +131,13 @@ func Plan(cases []*Case, run string, caps Capabilities, release bool) ([]PlanIte
 	var out []PlanItem
 	var skips []string
 	for _, c := range cases {
+		manifest, err := filepath.Abs(filepath.Join(c.Dir, c.Source.Manifest))
+		if err != nil {
+			return nil, Within(err, "%s: the path of its manifest", c.ID)
+		}
 		it := PlanItem{
 			Case: c.ID, Cloud: c.Source.Cloud, Cluster: c.Source.Cluster, Namespace: Namespace(run, c.ID),
-			Manifest: c.Dir + "/" + c.Source.Manifest, Object: c.Source.Object, Probe: c.Probe,
+			Manifest: manifest, Object: c.Source.Object, Probe: c.Probe,
 			Deadline:    int(Deadlines[Probes[c.Probe].Class].Seconds()),
 			TargetProbe: c.TargetProbeName(), AfterExport: Probes[c.Probe].AfterExport,
 			TargetDeadline: int(Deadlines[Probes[c.TargetProbeName()].Class].Seconds()),
@@ -155,6 +161,27 @@ func Plan(cases []*Case, run string, caps Capabilities, release bool) ([]PlanIte
 				}
 				it.SkippedRuns[r.Key()] = "needs " + strings.Join(m, ", ")
 				skips = append(skips, r.Key()+": needs "+strings.Join(m, ", "))
+				continue
+			}
+			it.Runs = append(it.Runs, r)
+		}
+		// the Automatic runs go ahead only when the run has that cluster, a 6-way run, and a skip of one is listed with its reason, never fatal at a release
+		for _, r := range Siblings(c, run) {
+			tc, cl := TargetCloud(r.Target), TargetCluster(r.Target)
+			if _, ok := caps[tc][cl]; !ok {
+				continue
+			}
+			why := AutomaticSkip(c, r)
+			if why == "" {
+				if m := caps.missing(tc, cl, r.Needs); len(m) > 0 {
+					why = "needs " + strings.Join(m, ", ")
+				}
+			}
+			if why != "" {
+				if it.SkippedRuns == nil {
+					it.SkippedRuns = map[string]string{}
+				}
+				it.SkippedRuns[r.Key()] = "automatic, " + why
 				continue
 			}
 			it.Runs = append(it.Runs, r)

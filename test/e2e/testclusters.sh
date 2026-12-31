@@ -15,6 +15,8 @@
 # and no az aks call here can stop, start, change or delete it (guard_aks_op in azure-guard.sh)
 # fixture on aws is sd-aws-fixture-eks in us-east-2, its node group sd-aws-fixture-ng scaled between 0 and 3 x m6a.large
 # fixture on gcp is sd-gcp-fixture-gke in us-central1-a, its node pool sd-gcp-fixture-pool resized between 0 and 3 x e2-standard-2
+# on both, a fixture is off only when its node group or pool wants 0 nodes and its own Auto Scaling or instance groups hold no instance
+# that still bills, every read clean: a count that isnt a whole number, an empty state or a group not found is unknown, never 0
 # the FIXTURE_ variables of fixture-lib.sh name them otherwise, the project of gcp comes only from FIXTURE_GCP_PROJECT or TESTCLUSTERS_GCP_PROJECT
 # empty on a fixture deletes only what the run in E2E_FIXTURE_RUN made, in the cluster and in the cloud, see fixture-lib.sh and fixture-cloud.sh
 # the kubeconfig of a fixture is ~/.kube/<cluster>, its context named for the cluster
@@ -32,7 +34,14 @@
 #
 # a test that uses a cluster holds the lock testcluster-<cloud>-<mode> while it runs, with e2e_lock from e2e-lib.sh
 # backstop downs any cluster up past the idle time whose lock no live process holds, the Studio's backstop job runs it every 15 minutes
+# it reads every cluster of the inventory, std, auto and the fixture on azure and the fixture on aws and gcp, and fails when it can't read one,
+# can't confirm one off, or read fewer than all of them, like gcp with no project set, so no cluster is ever skipped quietly
 # and fixture.sh runs it as its last step, it never downs the Azure fixture, which always runs
+#
+# the backstop also needs the e2e runs' GCP project, TESTCLUSTERS_GCP_E2E_PROJECT, which its job sets in backstop.env, and fails without it
+#
+# a run claims the cluster it makes with e2e_claim, and the backstop leaves a claimed one past the idle time unreported
+# while the run lives and the claim's heartbeat is younger than the idle time, at most 120 minutes
 #
 # AZURE_CONFIG_DIR defaults to ~/.azure-mfs, the login of the SetDrift subscription setdrift-mfs-sub
 # every az call names the subscription and the group, setdrift-testclusters-rg or the fixture's, and the script refuses any other group
@@ -75,6 +84,10 @@ np=""
 # the most nodes the infrastructure repo lets the node group or pool have
 std_max=3
 std_nodes=${FIXTURE_NODES:-${TESTCLUSTERS_STD_NODES:-3}}
+# how long down waits for the nodes of aws or gcp to go, 1800s by default, twice the 15 minutes EKS gives a node group's pods to drain on a scale in
+down_wait=${TESTCLUSTERS_DOWN_WAIT:-1800}
+# the clusters status and the backstop must read, each as cloud:mode
+inventory="azure:std azure:auto azure:fixture aws:fixture gcp:fixture"
 # the cloud of the command
 cloud=azure
 project=""
@@ -116,15 +129,19 @@ group_of() { if [[ $1 == fixture ]]; then echo "$fixture_rg"; else echo "$rg"; f
 # az_aks takes an az aks verb and its flags, and runs it on the subscription and group, refusing any other group or cluster
 # every az call on a cluster goes through it, so nothing here reaches past the two test clusters
 # the group is the fixture's for the fixture and setdrift-testclusters-rg for the others, and on the fixture only reads pass guard_aks_op
+# nodepool takes its own verb next, az aks nodepool list, checked as nodepool-list, so on the fixture only that read passes
 az_aks() {
-  local verb=$1 arg prev="" group cluster=""
+  local verb=$1 arg prev="" group cluster="" op=$1 sub_verb=()
   shift
+  if [[ $verb == nodepool ]]; then op=nodepool-${1:-} sub_verb=("${1:-}"); shift; fi
   group=$(group_of "$mode")
   for arg in "$@"; do
     # checking a group or cluster given in the flags is one of ours, if not the call is refused
     case $prev in
       -g | --resource-group) [[ $arg == "$group" ]] || { say "REFUSED: resource group $arg is not $group"; return 1; } ;;
-      -n | --name)
+      -n | --name | --cluster-name)
+        # on a nodepool verb -n and --name name the pool, only --cluster-name the cluster
+        if [[ $op == nodepool-* && $prev != --cluster-name ]]; then prev=$arg; continue; fi
         cluster=$arg
         if [[ $mode == fixture ]]; then
           [[ $arg == "$fixture_name" ]] || { say "REFUSED: $arg is not the fixture cluster"; return 1; }
@@ -134,8 +151,13 @@ az_aks() {
     esac
     prev=$arg
   done
-  guard_aks_op "$verb" "${cluster:-$fixture_name}" "$group" || return 1
-  az aks "$verb" --subscription "$sub" --resource-group "$group" "$@"
+  guard_aks_op "$op" "${cluster:-$fixture_name}" "$group" || return 1
+  az aks "$verb" ${sub_verb[@]+"${sub_verb[@]}"} --subscription "$sub" --resource-group "$group" "$@"
+}
+
+# e2e_aks_list lists the clusters of the group an e2e run makes its AKS cluster in, a read, with when the run said it made each
+e2e_aks_list() {
+  az aks list --subscription "$sub" --resource-group "$e2e_group" --query '[].[name, tags."created-at"]' -o tsv
 }
 
 # aws_eks takes an aws eks verb and its flags, and runs it with the profile setdrift in the test region, refusing any cluster or node group but std's
@@ -162,6 +184,14 @@ gke() {
   shift 2
   [[ $name == "$fx_cluster" ]] || { say "REFUSED: $name is not the fixture cluster"; return 1; }
   gcloud container clusters "$verb" "$name" --project "$project" --zone "$gcp_zone" "$@"
+}
+
+# gke_pools takes a gcloud container node-pools verb and its flags, and runs it on the fixture in the project and zone, a read only
+gke_pools() {
+  local verb=$1
+  shift
+  case $verb in describe | list) ;; *) say "REFUSED: node-pools $verb, only describe and list"; return 1 ;; esac
+  gcloud container node-pools "$verb" "$@" --cluster "$fx_cluster" --project "$project" --zone "$gcp_zone"
 }
 
 # check_login checks the login of the cloud reaches its account, if not it fails, and the commands stop before touching anything
@@ -206,9 +236,17 @@ show() {
       tr '\t\n' '  ' <<<"$out" | xargs
       return 0
     fi
-    read -r a b <<<"$(tr '\t\n' '  ' <<<"$out")"
-    # gcloud leaves a count of 0 out
-    echo "$a ${b:-0}"
+    # the two fields by tab, so an empty state never takes the count's place, and one line only, with no third field
+    a=$(awk -F'\t' 'NR == 1 { print $1 }' <<<"$out") b=$(awk -F'\t' 'NR == 1 { print $2 }' <<<"$out")
+    if [[ $(grep -c . <<<"$out") != 1 ]] || awk -F'\t' 'NF > 2 { x = 1 } END { exit !x }' <<<"$out"; then a=""; fi
+    # gcloud leaves a count of 0 out, aws never does
+    [[ $cloud != gcp ]] || b=${b:-0}
+    # a state that's empty or None, or a count that isn't a whole number, is a read that isn't clean, never a count of 0
+    if [[ -z $a || $a == None || ! $b =~ ^[0-9]{1,4}$ ]]; then
+      say "FAILED: $1 read as state '$a' and node count '$b', not a state and a whole number" >&2
+      return 1
+    fi
+    echo "$a $b"
     return 0
   fi
   # checking if the cluster isnt there, if so its missing, any other failure stops the script
@@ -377,15 +415,71 @@ spec:
 YAML
 }
 
-# nodes_gone succeeds when the cluster has no node left
-nodes_gone() {
-  local all
-  all=$(kc get nodes --no-headers 2>/dev/null) || return 1
-  [[ -z $all ]]
+# live_instances takes a cluster and prints how many instances of its node group or pool still bill, failing when that can't be read cleanly
+# the instances come from the group the node group or pool names as its own, so an empty list means none, never a filter that matched nothing
+live_instances() {
+  case $cloud in
+    aws) aws_live "$1" ;;
+    gcp) gcp_live "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+# aws_live takes a cluster and counts the instances of its node group's Auto Scaling groups that EC2 says aren't shutting-down or terminated
+# EC2 stops billing an instance once it's shutting down, so those are gone; every group must be read and every instance found
+aws_live() {
+  local asgs g out iids="" id n=0 st
+  asgs=$(aws_eks describe-nodegroup --cluster-name "$1" --nodegroup-name "$np" --query 'nodegroup.resources.autoScalingGroups[].name' --output text) || return 1
+  [[ -n ${asgs//[[:space:]]/} && $asgs != None ]] || { say "FAILED: $np names no Auto Scaling group" >&2; return 1; }
+  for g in $asgs; do [[ $g =~ ^[A-Za-z0-9._-]{1,255}$ ]] || { say "FAILED: $g is not an Auto Scaling group name" >&2; return 1; }; done
+  # shellcheck disable=SC2086
+  out=$(fx_aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names $asgs \
+    --query 'AutoScalingGroups[].[AutoScalingGroupName, join(`,`, Instances[].InstanceId)]' --output text) || return 1
+  for g in $asgs; do
+    awk -F'\t' -v g="$g" '$1 == g { f = 1 } END { exit !f }' <<<"$out" || { say "FAILED: the Auto Scaling group $g of $np wasn't found" >&2; return 1; }
+  done
+  iids=$(awk -F'\t' '{ n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] != "" && a[i] != "None") print a[i] }' <<<"$out")
+  [[ -n $iids ]] || { echo 0; return 0; }
+  for id in $iids; do [[ $id =~ ^i-[0-9a-f]{8,17}$ ]] || { say "FAILED: $id is not an instance id" >&2; return 1; }; done
+  # shellcheck disable=SC2086
+  out=$(fx_aws ec2 describe-instances --instance-ids $iids --query 'Reservations[].Instances[].[InstanceId, State.Name]' --output text) || return 1
+  for id in $iids; do
+    st=$(awk -F'\t' -v i="$id" '$1 == i { print $2 }' <<<"$out")
+    case $st in
+      shutting-down | terminated) ;;
+      "") say "FAILED: EC2 has no state for $id of $np" >&2; return 1 ;;
+      *) n=$((n + 1)) ;;
+    esac
+  done
+  echo "$n"
+}
+
+# gcp_live takes a cluster and counts the instances of its pool's managed instance groups that aren't TERMINATED or STOPPED
+# each group must be one of the project's, read by its own name, so an empty list is a group with no instances
+gcp_live() {
+  local urls u z g out n=0 re
+  urls=$(gke_pools describe "$np" --format='value(instanceGroupUrls)') || return 1
+  urls=${urls//;/ }
+  [[ -n ${urls//[[:space:]]/} ]] || { say "FAILED: $np names no instance group" >&2; return 1; }
+  re="^https://www\.googleapis\.com/compute/v1/projects/$project/zones/([a-z0-9-]+)/instanceGroupManagers/([a-z0-9-]+)\$"
+  for u in $urls; do
+    [[ $u =~ $re ]] || { say "FAILED: $u is not an instance group of $project" >&2; return 1; }
+    z=${BASH_REMATCH[1]} g=${BASH_REMATCH[2]}
+    out=$(gcloud compute instance-groups managed list-instances "$g" --zone "$z" --project "$project" --format='value(instance.basename(), instanceStatus)') || return 1
+    n=$((n + $(awk 'NF && $2 != "TERMINATED" && $2 != "STOPPED" { c++ } END { print c + 0 }' <<<"$out")))
+  done
+  echo "$n"
+}
+
+# instances_gone takes a cluster and succeeds when its node group or pool has no instance billing, a failed read is never gone
+instances_gone() {
+  local n
+  n=$(live_instances "$1") || return 1
+  ((n == 0))
 }
 
 # scale takes a cluster and a node count, and sets its node group or pool on aws or gcp to that many nodes
-# gcloud waits for the resize, EKS takes the size at once and nodes_ready or nodes_gone wait for the nodes
+# gcloud waits for the resize, EKS takes the size at once and nodes_ready or instances_gone wait for the nodes
 scale() {
   case $cloud in
     aws) retry aws 300 -- aws_eks update-nodegroup-config --cluster-name "$1" --nodegroup-name "$np" --scaling-config "desiredSize=$2" --output text >/dev/null ;;
@@ -434,8 +528,8 @@ down_scaled() {
     say "scaling $np of $name to 0 nodes"
     scale "$name" 0 || { still_billing "$name"; return 1; }
   fi
-  kubeconfig "$mode" >/dev/null || { still_billing "$name"; return 1; }
-  e2e_wait_until 900 "every node of $name gone" nodes_gone || { still_billing "$name"; return 1; }
+  check_down_wait || { still_billing "$name"; return 1; }
+  e2e_wait_until "$down_wait" "every instance of $np shutting down or gone" instances_gone "$name" || { still_billing "$name"; return 1; }
   unstamp "$mode"
   say "$name has 0 nodes, its control plane stays on"
 }
@@ -719,10 +813,10 @@ down() {
 }
 
 # status_line takes a mode of the cloud in $cloud and prints its line, for status, or with --tsv its tsv line, none for a missing cluster
-# a tsv line is cloud, mode, up, down, standing or unknown, seconds up (empty when not known) and whether a test holds its lock
-# standing is the Azure fixture, which always runs and which the backstop never downs
+# a tsv line is cloud, mode, up, down, standing, missing or unknown, seconds up (empty when not known) and whether a test holds its lock
+# standing is the Azure fixture, which always runs and which the backstop never downs, missing a cluster that doesnt exist, so it bills nothing
 status_line() {
-  local m=$1 tsv=${2:-} name s since="" age="" held=no power=down line cap
+  local m=$1 tsv=${2:-} name s since="" age="" held=no power=down line cap live
   mode=$m
   name=$(cluster_of "$m")
   if ! s=$(show "$name" 2>/dev/null); then
@@ -730,14 +824,20 @@ status_line() {
     line="$name  its state can't be read"
   elif [[ $s == "missing missing" ]]; then
     line="$name  doesn't exist"
+    [[ $m != fixture ]] || line="$line, a standing fixture always does, it may be renamed and billing"
   elif [[ $cloud == azure && $m == fixture ]]; then
     power=standing
     line="$name  ${s%% *} (${s#* }), always on"
   elif [[ $cloud != azure ]]; then
-    # on aws and gcp the fixture is on while its node group or pool has nodes
-    ((${s#* } > 0)) && power=up
-    [[ $power == down ]] || since=$(cat "$state/$cloud-$m.up" 2>/dev/null || true)
-    line="$name  ${s%% *}, $np at ${s#* } nodes"
+    # on aws and gcp the fixture is on while its node group or pool wants nodes or any of its instances still bills, both read cleanly
+    if ! live=$(live_instances "$name" 2>/dev/null); then
+      power=unknown
+      line="$name  ${s%% *}, $np at ${s#* } nodes, its instances can't be read"
+    else
+      if ((${s#* } > 0 || live > 0)); then power=up; fi
+      [[ $power == down ]] || since=$(cat "$state/$cloud-$m.up" 2>/dev/null || true)
+      line="$name  ${s%% *}, $np at ${s#* } nodes, $live instances billing"
+    fi
   elif [[ $m == std ]]; then
     [[ ${s%% *} == Stopped ]] || power=up
     [[ $power == down ]] || since=$(up_since "$m")
@@ -753,7 +853,8 @@ status_line() {
   lock_held "$m" && held=yes
   [[ -n $since ]] && age=$(($(date +%s) - since))
   if [[ $tsv == --tsv ]]; then
-    [[ $s == "missing missing" ]] || printf '%s\t%s\t%s\t%s\t%s\n' "$cloud" "$m" "$power" "$age" "$held"
+    [[ $s != "missing missing" ]] || power=missing
+    printf '%s\t%s\t%s\t%s\t%s\n' "$cloud" "$m" "$power" "$age" "$held"
     return 0
   fi
   if [[ $power == up ]]; then
@@ -764,16 +865,23 @@ status_line() {
 }
 
 # status prints each cluster's power state and how long its been up, and with --tsv one line per cluster for the backstop
-# a cloud whose login fails gets an unknown line and the others are still read, gcp is left out with a note when no project is set
+# a cloud whose login fails, or whose fixture cant be named, like gcp with no project set, gets an unknown line and the others are still read
 status() {
-  local tsv=${1:-} c m modes
+  local tsv=${1:-} c m modes why out tsv_line
+  tsv_line="^(azure|aws|gcp)"$'\t'"(std|auto|fixture)"$'\t'"(up|down|standing|missing|unknown)"$'\t'"[0-9]{0,10}"$'\t'"(yes|no)\$"
   for c in azure aws gcp; do
-    if ! use_cloud "$c" 2>/dev/null; then
-      [[ $tsv == --tsv ]] || say "$c: left out, $(use_cloud "$c" 2>&1 | sed 's/^==> [0-9:]*  //' | head -1)"
-      continue
-    fi
     modes=fixture
     [[ $c == azure ]] && modes="std auto fixture"
+    if ! use_cloud "$c" 2>/dev/null; then
+      why=$(use_cloud "$c" 2>&1 | sed 's/^==> [0-9:]*  //' | head -1 || true)
+      for m in $modes; do
+        mode=$m
+        if [[ $tsv == --tsv ]]; then printf '%s\t%s\tunknown\t\t%s\n' "$c" "$m" "$(lock_held "$m" && echo yes || echo no)"
+        else echo "$c $m  can't be read, $why"; fi
+      done
+      [[ $tsv != --tsv ]] || say "$c: can't be read, $why" >&2
+      continue
+    fi
     if ! check_login 2>/dev/null; then
       for m in $modes; do
         mode=$m
@@ -782,9 +890,232 @@ status() {
       done
       continue
     fi
+    # each cluster is read on its own, so one read that fails or prints a bad line is that cluster's unknown, and the others are still read
     for m in $modes; do
-      status_line "$m" "$tsv"
+      mode=$m
+      if out=$(status_line "$m" "$tsv") && { [[ $tsv != --tsv ]] || [[ $out =~ $tsv_line ]]; }; then
+        echo "$out"
+      elif [[ $tsv == --tsv ]]; then
+        printf '%s\t%s\tunknown\t\t%s\n' "$c" "$m" "$(lock_held "$m" && echo yes || echo no)"
+      else
+        echo "$(cluster_of "$m")  its read failed"
+      fi
     done
+  done
+}
+
+# check_down_wait fails when TESTCLUSTERS_DOWN_WAIT isnt a whole number of seconds, before any call
+check_down_wait() {
+  [[ $down_wait =~ ^[0-9]{1,5}$ ]] || { say "REFUSED: TESTCLUSTERS_DOWN_WAIT is $down_wait, it must be a whole number of seconds"; return 1; }
+}
+
+# iso_epoch takes a time like 2026-12-30T18:00:00.123-05:00 or ...Z and prints its epoch seconds, failing on any other text
+iso_epoch() {
+  python3 -I -c 'import datetime, re, sys
+t = re.sub(r"\.[0-9]+", "", sys.argv[1].strip()).replace("Z", "+00:00")
+d = datetime.datetime.fromisoformat(t)
+if d.tzinfo is None:
+    sys.exit(1)
+print(int(d.timestamp()))' "$1" 2>/dev/null
+}
+
+# the node pools each Azure cluster may have, as the infrastructure repo makes them: the system pool, and on the fixture its two runner pools
+# auto has none listed here, its nodes come from NAP's NodePools, which status reads and down caps at 0
+azure_pools_std="system"
+azure_pools_fixture="system platformci infra"
+
+# extras takes a cloud or none, and reads (never changes) the places the inventory and the e2e runs live: setdrift-testclusters-rg, the Azure
+# fixture's group and the e2e group, the EKS clusters of every region of the account, the GKE clusters of the fixture's project and of the e2e
+# project in every location, and the node groups or pools of std and each fixture,
+# adding to xfails one per cluster, node group or pool not in the inventory
+# a cluster is the inventory's only by its name and where it lives: on azure its group, on aws the fixture's region, on gcp its project and zone,
+# so a cluster with a fixture's name anywhere else is an extra, and never a test's own
+# a cluster a test made that a crash left bills unseen, so one older than the idle time, at most 120 minutes, fails, a younger one is noted as a test's
+# a list that leaves out a cluster or pool of the inventory status found isnt clean, so it fails too, the clusters status found missing (the second argument) excepted
+# a cloud whose fixture can't be named or signed in to here fails too, even when status read it, since a login can end mid-run
+extras() {
+  local only=${1:-} gone=${2:- } c n k names old cn ct
+  old=$((${TESTCLUSTERS_IDLE_MINUTES:-60} * 60))
+  ((old <= 7200)) || old=7200
+  for c in azure aws gcp; do
+    [[ -z $only || $c == "$only" ]] || continue
+    if ! use_cloud "$c" 2>/dev/null; then
+      say "FAILED: $c extra: its fixture can't be named, so its clusters and pools weren't listed, one may be billing"; xfails=$((xfails + 1)); continue
+    fi
+    if ! check_login 2>/dev/null; then
+      say "FAILED: $c extra: couldn't sign in to list its clusters and pools, one may be billing"; xfails=$((xfails + 1)); continue
+    fi
+    case $c in
+      azure)
+        mode=std
+        if names=$(az_aks list --query '[].name' -o tsv 2>/dev/null); then
+          for n in $names; do
+            [[ $n == setdrift-test-std || $n == setdrift-test-auto ]] && continue
+            say "FAILED: azure extra: $n in $rg isn't in the inventory, it may be billing"; xfails=$((xfails + 1))
+          done
+          for k in std auto; do
+            [[ $gone == *" azure:$k "* || " $names " == *[[:space:]]setdrift-test-$k[[:space:]]* ]] && continue
+            say "FAILED: azure extra: the list of $rg left out setdrift-test-$k, which status found, so it isn't clean"; xfails=$((xfails + 1))
+          done
+        else
+          say "FAILED: azure extra: couldn't list the clusters of $rg, one may be billing"; xfails=$((xfails + 1))
+        fi
+        [[ $gone == *" azure:std "* ]] ||
+          extra_pools azure setdrift-test-std "$azure_pools_std" az_aks nodepool list --cluster-name setdrift-test-std --query '[].name' -o tsv
+        mode=fixture
+        if names=$(az_aks list --query '[].name' -o tsv 2>/dev/null); then
+          for n in $names; do
+            [[ $n == "$fixture_name" ]] && continue
+            say "FAILED: azure extra: $n in $fixture_rg isn't in the inventory, it may be billing"; xfails=$((xfails + 1))
+          done
+          [[ $gone == *" azure:fixture "* || " $names " == *[[:space:]]"$fixture_name"[[:space:]]* ]] ||
+            { say "FAILED: azure extra: the list of $fixture_rg left out $fixture_name, which status found, so it isn't clean"; xfails=$((xfails + 1)); }
+        else
+          say "FAILED: azure extra: couldn't list the clusters of $fixture_rg, one may be billing"; xfails=$((xfails + 1))
+        fi
+        [[ $gone == *" azure:fixture "* ]] ||
+          extra_pools azure "$fixture_name" "$azure_pools_fixture" az_aks nodepool list --cluster-name "$fixture_name" --query '[].name' -o tsv
+        if names=$(e2e_aks_list 2>/dev/null); then
+          while IFS=$'\t' read -r cn ct; do
+            [[ -n $cn ]] || continue
+            # a test never names its cluster as one of the inventory
+            if [[ $cn == setdrift-test-std || $cn == setdrift-test-auto || $cn == "$fixture_name" ]]; then
+              say "FAILED: azure extra: $cn in $e2e_group isn't in the inventory, it may be billing"; xfails=$((xfails + 1))
+              continue
+            fi
+            extra_cluster azure "$cn in $e2e_group" "$ct" "$old"
+          done <<<"$names"
+        else
+          say "FAILED: azure extra: couldn't list the clusters of $e2e_group, one may be billing"; xfails=$((xfails + 1))
+        fi ;;
+      aws) extra_eks "$gone" "$old" ;;
+      gcp)
+        extra_gke "$project" "$gone" "$old"
+        # the e2e runs make their clusters in a project of their own, never named in the repository
+        n=${TESTCLUSTERS_GCP_E2E_PROJECT:-}
+        if [[ ! $n =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+          say "FAILED: gcp extra: no e2e project set (TESTCLUSTERS_GCP_E2E_PROJECT, in the backstop job's backstop.env), so its clusters weren't listed, one may be billing"
+          xfails=$((xfails + 1))
+        elif [[ $n != "$project" ]]; then
+          extra_gke "$n" "$gone" "$old"
+        fi ;;
+    esac
+  done
+}
+
+# extra_eks takes the clusters status found missing and the age that fails, and lists the EKS clusters of every region the account has on
+extra_eks() {
+  local gone=$1 old=$2 regions r n names created
+  if ! regions=$(fx_aws ec2 describe-regions --query 'Regions[].RegionName' --output text 2>/dev/null) ||
+    [[ " $(tr -s '[:space:]' ' ' <<<"$regions") " != *" $aws_region "* ]]; then
+    say "FAILED: aws extra: couldn't list the regions of the account, one may be billing"; xfails=$((xfails + 1))
+    regions=$aws_region
+  fi
+  for r in $regions; do
+    if ! names=$(fx_region=$r; fx_aws eks list-clusters --query clusters --output text 2>/dev/null); then
+      say "FAILED: aws extra: couldn't list the EKS clusters of $r, one may be billing"; xfails=$((xfails + 1)); continue
+    fi
+    # the text output of an empty list is None, a cluster named None is still read
+    [[ $names != None ]] || names=""
+    if [[ $r == "$aws_region" && $gone != *" aws:fixture "* && " $names " != *[[:space:]]"$fx_cluster"[[:space:]]* ]]; then
+      say "FAILED: aws extra: the list of $aws_region left out $fx_cluster, which status found, so it isn't clean"; xfails=$((xfails + 1))
+    fi
+    for n in $names; do
+      if [[ $n == "$fx_cluster" ]]; then
+        if [[ $r == "$aws_region" ]]; then
+          extra_pools aws "$n" "$np" aws_eks list-nodegroups --cluster-name "$n" --query nodegroups --output text
+        else
+          say "FAILED: aws extra: $n in $r isn't the fixture, which is in $aws_region, it may be billing"; xfails=$((xfails + 1))
+        fi
+        continue
+      fi
+      created=$(fx_region=$r; fx_aws eks describe-cluster --name "$n" --query cluster.createdAt --output text 2>/dev/null) || created=""
+      if [[ $r != "$aws_region" ]]; then n="$n in $r"; fi
+      extra_cluster aws "$n" "$created" "$old"
+    done
+  done
+}
+
+# extra_gke takes a project, the clusters status found missing and the age that fails, and lists its GKE clusters in every location
+# gcloud still exits 0 when some locations dont answer and only warns of it, so a list with that warning isnt clean
+extra_gke() {
+  local p=$1 gone=$2 old=$3 names n cn cl ct found="" err rc=0 of=""
+  [[ $p == "$project" ]] || of=" of $p"
+  err=$(mktemp) || { say "FAILED: gcp extra: couldn't list the GKE clusters of $p, one may be billing"; xfails=$((xfails + 1)); return 0; }
+  names=$(gcloud container clusters list --project "$p" --format='value(name, location, createTime)' 2>"$err" | tr '\t' '|') || rc=$?
+  if ((rc != 0)); then
+    say "FAILED: gcp extra: couldn't list the GKE clusters of $p, one may be billing"; xfails=$((xfails + 1))
+    rm -f "$err"
+    return 0
+  fi
+  if grep -qiE 'did not respond|may be incomplete' "$err"; then
+    say "FAILED: gcp extra: some locations of $p didn't answer, so its list isn't clean, one may be billing"; xfails=$((xfails + 1))
+  fi
+  rm -f "$err"
+  for n in $names; do
+    IFS='|' read -r cn cl ct <<<"$n"
+    if [[ $p == "$project" && $cn == "$fx_cluster" && $cl == "$gcp_zone" && -z $found ]]; then
+      found=1
+      extra_pools gcp "$fx_cluster" "$np" gke_pools list --format='value(name)'
+      continue
+    fi
+    # a test never names its cluster as the fixture, so the fixture's name anywhere else is never a test's own
+    if [[ $cn == "$fx_cluster" ]]; then
+      say "FAILED: gcp extra: $cn in ${cl:-a location not known}$of isn't the fixture, which is in $gcp_zone, it may be billing"
+      xfails=$((xfails + 1))
+      continue
+    fi
+    extra_cluster gcp "$cn in ${cl:-a location not known}$of" "$ct" "$old"
+  done
+  [[ $p != "$project" || $gone == *" gcp:fixture "* || -n $found ]] ||
+    { say "FAILED: gcp extra: the list of $project left out $fx_cluster in $gcp_zone, which status found, so it isn't clean"; xfails=$((xfails + 1)); }
+}
+
+# extra_cluster takes a cloud, a cluster not in the inventory, when it was made and the age that fails, and says which
+# a time more than 5 minutes ahead of the clock is no age at all, so it fails
+# past the age, or of an age not known, it still passes while a run claims it with a heartbeat younger than that age, see e2e_claim
+extra_cluster() {
+  local made age
+  made=$(iso_epoch "$3") || made=""
+  age=""
+  [[ -z $made ]] || age=$(($(date +%s) - made))
+  # a cluster a live run claims is that run's own however old, the name is the first word of the label
+  if [[ -z $age ]] || ((age >= $4)); then
+    if e2e_claimed_by_run "$1" "${2%% *}" "$4"; then
+      say "$1 extra: $2 isn't in the inventory, claimed by a run still going, left on"
+      return 0
+    fi
+  fi
+  if [[ -n $age ]]; then
+    if ((age < -300)); then
+      say "FAILED: $1 extra: $2 isn't in the inventory, made $((-age / 60)) minutes from now, a time that can't be, it may be billing"
+    elif ((age < $4)); then
+      say "$1 extra: $2 isn't in the inventory, made $((age > 0 ? age / 60 : 0)) minutes ago, taken as a test's own"
+      return 0
+    else
+      say "FAILED: $1 extra: $2 isn't in the inventory, up $((age / 60)) minutes, it may be billing"
+    fi
+  else
+    say "FAILED: $1 extra: $2 isn't in the inventory, made at a time not known, it may be billing"
+  fi
+  xfails=$((xfails + 1))
+}
+
+# extra_pools takes a cloud, a cluster, the node groups or pools it has in the inventory and the command that lists them,
+# and fails on a list that can't be read, is empty, leaves one of them out, or has any other
+extra_pools() {
+  local c=$1 cl=$2 want=$3 got p
+  shift 3
+  if ! got=$("$@" 2>/dev/null) || [[ -z ${got//[[:space:]]/} || $got == None ]]; then
+    say "FAILED: $c extra: couldn't list the node groups or pools of $cl, one may be billing"; xfails=$((xfails + 1)); return 0
+  fi
+  for p in $got; do
+    [[ " $want " == *" $p "* ]] && continue
+    say "FAILED: $c extra: $p of $cl isn't $want, the inventory's own, it may be billing"; xfails=$((xfails + 1))
+  done
+  for p in $want; do
+    [[ " $(tr -s '[:space:]' ' ' <<<"$got") " == *" $p "* ]] && continue
+    say "FAILED: $c extra: the list of $cl's node groups or pools left out $p, so it isn't clean"; xfails=$((xfails + 1))
   done
 }
 
@@ -792,8 +1123,10 @@ status() {
 # a cluster up for a time not known counts as past it, one whose state cant be read is left alone, and the Azure fixture is never downed
 # its run by the Studio's backstop job every 15 minutes, and by fixture.sh right after a run, so a run that crashed leaves no nodes billing
 # a cloud given reads and downs only that cloud's clusters, as fixture.sh does for its own
+# it fails when a cluster of the inventory has no line, so every cluster is read or the run fails, and it ends saying how many it read
+# each failure about a cluster starts FAILED: <cloud> <mode>:, which the Studio's backstop job reads to alert on that cluster
 backstop() {
-  local dry="" only="" arg limit lines c m power age held why fails=0
+  local dry="" only="" arg limit lines c m power age held why fails=0 want="" seen=" " k read_n=0 gone=" "
   for arg in "$@"; do
     case $arg in
       --dry-run) dry=1 ;;
@@ -803,16 +1136,30 @@ backstop() {
   done
   limit=${TESTCLUSTERS_IDLE_MINUTES:-60}
   [[ $limit =~ ^[0-9]{1,4}$ ]] || { say "REFUSED: TESTCLUSTERS_IDLE_MINUTES is $limit, it must be a whole number of minutes"; exit 2; }
+  check_down_wait || exit 2
   # an empty field, like the age of a cluster up for a time not known, becomes -, since read joins runs of tabs and would shift the fields
-  lines=$(status --tsv | awk -F'\t' -v OFS='|' '{ $1 = $1; for (i = 1; i <= 5; i++) if ($i == "") $i = "-"; print }')
+  # a status that stops part way leaves the clusters it didnt reach without a line, and the inventory check below fails each of them
+  lines=$(status --tsv | awk -F'\t' -v OFS='|' '{ $1 = $1; for (i = 1; i <= 5; i++) if ($i == "") $i = "-"; print }') || true
   while IFS='|' read -r c m power age held; do
     [[ -n $c ]] || continue
     [[ $age != - ]] || age=""
     [[ -z $only || $c == "$only" ]] || continue
+    if [[ " $inventory " != *" $c:$m "* ]] || [[ ! $age =~ ^[0-9]{0,10}$ ]] || [[ $held != yes && $held != no ]]; then
+      say "FAILED: ${c//[^a-z]/?} ${m//[^a-z]/?}: status gave a line that isn't clean, it may be on and billing"
+      fails=$((fails + 1))
+      continue
+    fi
+    seen="$seen$c:$m "
     case $power in
       up) ;;
       unknown) say "FAILED: $c $m: its state can't be read, left alone, it may be on and billing"; fails=$((fails + 1)); continue ;;
-      *) continue ;;
+      # a standing fixture always exists, one not found is renamed or misnamed, and may bill under its other name
+      missing)
+        gone="$gone$c:$m "
+        if [[ $m == fixture ]]; then say "FAILED: $c fixture: not found, a standing fixture always exists, it may be renamed and billing"; fails=$((fails + 1)); fi
+        continue ;;
+      down | standing) continue ;;
+      *) say "FAILED: $c $m: status read its power as ${power//[^a-z]/?}, it may be on and billing"; fails=$((fails + 1)); continue ;;
     esac
     if [[ -z $age ]]; then
       why="up for a time not known"
@@ -840,8 +1187,21 @@ backstop() {
       down || rc=$?
       e2e_unlock
       exit "$rc"
-    ) || { say "FAILED: down $c $m, it may still be billing"; fails=$((fails + 1)); }
+    ) </dev/null || { say "FAILED: $c $m: down isn't confirmed, it may still be billing"; fails=$((fails + 1)); }
   done <<<"$lines"
+  # every cluster of the inventory must have had a line, one that didnt was never read
+  for k in $inventory; do
+    [[ -z $only || ${k%%:*} == "$only" ]] || continue
+    want="$want$k "
+    if [[ $seen == *" $k "* ]]; then read_n=$((read_n + 1)); continue; fi
+    say "FAILED: ${k%%:*} ${k#*:}: not read by status, it may be on and billing"
+    fails=$((fails + 1))
+  done
+  # any cluster, node group or pool of the places the inventory lives in that isnt in it
+  xfails=0
+  extras "$only" "$gone"
+  fails=$((fails + xfails))
+  say "checked $read_n of $(wc -w <<<"$want" | tr -d ' ') test clusters, $fails failed"
   ((fails == 0))
 }
 
@@ -857,6 +1217,7 @@ case $cmd in
     esac
     mode=${3:-}
     cluster_of "$mode" >/dev/null || usage
+    if [[ $cmd == down ]]; then check_down_wait || exit 2; fi
     # a run's lock and a cluster's .up stamp are files on the machine it runs on, so up starts only on the Studio, whose backstop reads them
     if [[ $cmd == up ]]; then e2e_studio_only "up $cloud $mode" || exit 1; fi
     # down by hand refuses while a test holds the lock, the test that called it, its parent, excepted

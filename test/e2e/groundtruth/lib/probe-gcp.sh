@@ -60,9 +60,11 @@ probe_ingress_exposure() {
 }
 
 # probe_cluster_platform reads the cluster from the GKE API, whose autopilot field says Autopilot
+# the fixture is zonal, a per-run Autopilot cluster is regional, in the fixture's region, unless GT_GCP_PROBE_LOCATION says otherwise
 probe_cluster_platform() {
-  local c
-  c=$(gt_read "the GKE cluster" gt_gcloud container clusters describe "${GT_GCP_PROBE_CLUSTER:-$gt_gcp_cluster}" --location "${GT_GCP_PROBE_LOCATION:-$gt_gcp_zone}") || return 1
+  local c loc=$gt_gcp_zone
+  [[ -z ${GT_GCP_PROBE_CLUSTER:-} ]] || loc=${gt_gcp_zone%-*}
+  c=$(gt_read "the GKE cluster" gt_gcloud container clusters describe "${GT_GCP_PROBE_CLUSTER:-$gt_gcp_cluster}" --location "${GT_GCP_PROBE_LOCATION:-$loc}") || return 1
   jq -c '{cluster: .}' <<<"$c"
 }
 

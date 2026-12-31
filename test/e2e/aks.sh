@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# runs the AKS e2e, creating a two-node Standard tier AKS cluster in the resource group setdrift-e2e-testing-rg and running the shared checks in cloud-run.sh
+# runs the AKS e2e, creating a two-node Standard tier AKS cluster, or an AKS Automatic one, in the resource group setdrift-e2e-testing-rg and running the shared checks in cloud-run.sh
 # the group stays between runs, only what a run makes in it comes and goes, since the SetDrift platform runs in the same subscription
 # each run has an id, and everything it makes carries it in the tag setdrift-e2e-run and in its name, with the node resource group setdrift-e2e-node-<id>
 # it deletes what it made when the run ends, however it ends, passed, failed, or stopped with ctrl-c
@@ -16,6 +16,10 @@
 # LOCATION defaults to eastus
 # AKS_VM_SIZE defaults to Standard_D2as_v7, 2 vCPUs and 8 GiB, the one size the subscription's policy allows, and the shape every cloud uses
 # AKS_NODE_COUNT defaults to 2, the same count every cloud uses, AKS_VERSION to the minor 1.36
+# AKS_SKU=automatic creates an AKS Automatic cluster instead, sd-azure-auto-<run>-aks, always the Standard tier, with Entra sign-in, Azure RBAC and no local accounts
+# node auto provisioning makes its nodes, so the run opens a NodePool of AKS_VM_SIZE only, capped at AKS_AUTO_CPU vCPUs (6, so at most 3 nodes),
+# and caps AKS's own default NodePool at 0, since the subscription's policy denies the sizes it would pick
+# AKS_NODE_COUNT and AKS_NETWORK_POLICY dont apply there, Automatic runs Cilium, and its lock is aks-automatic, so it can run beside a Standard run
 # E2E_SKIP_PREFLIGHT=1 skips preflight.sh, for a run nested in matrix.sh that already ran it
 set -euo pipefail
 
@@ -27,8 +31,20 @@ location=${LOCATION:-eastus}
 size=${AKS_VM_SIZE:-Standard_D2as_v7}
 nodes=${AKS_NODE_COUNT:-2}
 version=${AKS_VERSION:-1.36}
+sku=${AKS_SKU:-base}
+[[ $sku == base || $sku == automatic ]] || { echo "AKS_SKU is base or automatic, not $sku" >&2; exit 2; }
+auto_cpu=${AKS_AUTO_CPU:-6}
+[[ $auto_cpu =~ ^[1-9][0-9]?$ ]] && ((auto_cpu <= 6)) || { echo "AKS_AUTO_CPU is a vCPU cap from 1 to 6, not $auto_cpu" >&2; exit 2; }
 run=$(date -u +%Y%m%d%H%M%S)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
 name=setdrift-e2e-aks-$run
+kind=aks
+# the naming schema of the owner, sd-<platform>-<purpose>-<resource_type>, with the run's id in the purpose so runs never meet
+# the guard reads the run's tag and its node resource group setdrift-e2e-node-<run>, never the cluster's name, so both kinds keep those
+if [[ $sku == automatic ]]; then
+  name=sd-azure-auto-$run-aks
+  kind="aks-automatic"
+  nodes=0
+fi
 context=$name
 identity=sd-e2e-orders-$run
 node_rg=setdrift-e2e-node-$run
@@ -42,16 +58,21 @@ source "$here/azure-guard.sh"
 rg=$e2e_group
 e2e_ctx=$context
 # the tags of everything the run makes, the run id for the guard and the reaper, and the age the reaper reads
-tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours=3)
+tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours="$(e2e_ttl_hours 3)")
 
 # invoking preflight.sh, which checks tools, the build, the login, providers, the VM size policy, quota and leftovers for free, its defined in test/e2e/preflight.sh
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" aks
 # what the run and its cleanup call, checked even when the preflight is skipped, then a deadline on every cloud call, an hour at most, which a create fits in
 e2e_tools_ready az jq kubectl helm || exit 1
+# Automatic has no local accounts, so kubectl signs in through kubelogin with the az login
+[[ $sku == base ]] || e2e_tools_ready kubelogin || exit 1
 e2e_bound_clis 3600
-e2e_lock aks
+e2e_hold_ready
+e2e_lock "$kind"
+# claiming the cluster for the backstop with a heartbeat, so a held one isnt reported while the run lives, and a crashed run's is
+e2e_claim "$run" azure "$name"
 e2e_stay_awake
-e2e_keep_dir aks
+e2e_keep_dir "$kind"
 say "run $run, its folder is $e2e_keep"
 
 # reading the subscription and checking its name is setdrift-mfs-sub, if not the run stops before creating anything
@@ -112,6 +133,59 @@ diag_cloud() {
   az monitor activity-log list --subscription "$account" --resource-group "$rg" --offset 3h --query "[?contains(resourceId, '$run')].{time:eventTimestamp,op:operationName.value,status:status.value,sub:subStatus.value}" -o table
 }
 
+# rbac_in_effect succeeds when the login may create, patch and delete every kind the run writes, cluster-wide
+rbac_in_effect() {
+  local verb kind
+  for verb in create patch delete; do
+    for kind in namespaces customresourcedefinitions.apiextensions.k8s.io clusterroles.rbac.authorization.k8s.io clusterrolebindings.rbac.authorization.k8s.io \
+      nodepools.karpenter.sh aksnodeclasses.karpenter.azure.com deployments.apps statefulsets.apps daemonsets.apps jobs.batch pods services \
+      configmaps secrets serviceaccounts persistentvolumeclaims networkpolicies.networking.k8s.io ingresses.networking.k8s.io; do
+      [[ $(kubectl --context "$context" auth can-i "$verb" "$kind" --all-namespaces 2>/dev/null) == yes ]] || return 1
+    done
+  done
+}
+
+# open_pool makes the run's NodePool of Automatic, only $size, capped at auto_cpu vCPUs on a node class of Ubuntu with 30 GB disks,
+# and caps AKS's own default NodePool at 0, so every node node auto provisioning adds is one of the run's
+# the subscription's policy allows only Standard_D2as_v7 and Standard_D4als_v7, so node auto provisioning is never left to pick
+# a cap is a limit, not a count, nodes come only for pods that need them, and the system nodes AKS runs for the cluster are outside it
+open_pool() {
+  kc apply -f - >/dev/null <<YAML
+apiVersion: karpenter.azure.com/v1beta1
+kind: AKSNodeClass
+metadata:
+  name: setdrift-e2e
+spec:
+  imageFamily: Ubuntu
+  osDiskSizeGB: 30
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: setdrift-e2e
+spec:
+  limits:
+    cpu: "$auto_cpu"
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.azure.com
+        kind: AKSNodeClass
+        name: setdrift-e2e
+      requirements:
+        - key: karpenter.azure.com/sku-name
+          operator: In
+          values: [$size]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: [on-demand]
+YAML
+  # checking if AKS made its default NodePool, if so its capped at 0 so it never adds a node
+  if kc get nodepool default >/dev/null 2>&1; then
+    kc patch nodepool default --type merge -p '{"spec":{"limits":{"cpu":"0"}}}' >/dev/null
+  fi
+}
+
 started=$(date +%s)
 created=""
 # cleanup takes the exit status of the run, deletes what the run made through guard_delete, then exits with that status
@@ -122,6 +196,7 @@ cleanup() {
   local rc=$? principal ids found unread="" a left="" id
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
+  e2e_unhold
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   # checking if the cluster was asked for, if so it gets its minimum uptime and teardown snapshot
@@ -174,6 +249,7 @@ cleanup() {
     say "deleted; nothing of run $run is left, and $rg stays"
   fi
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  e2e_unclaim
   e2e_unlock
   rm -rf "$work"
   exit "$rc"
@@ -183,29 +259,47 @@ e2e_traps cleanup
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
 
-policy=()
-# checking if a network policy engine was asked for, if so its turned on, cilium needs the cilium dataplane of Azure
-case ${AKS_NETWORK_POLICY:-} in
-  "") ;;
-  cilium) policy=(--network-dataplane cilium --network-policy cilium) ;;
-  calico | azure) policy=(--network-policy "$AKS_NETWORK_POLICY") ;;
-  *) say "AKS_NETWORK_POLICY must be cilium, calico or azure"; exit 1 ;;
-esac
-say "creating AKS cluster $name: Standard tier, Kubernetes $version, $nodes $size nodes, Azure CNI overlay${AKS_NETWORK_POLICY:+, network policy $AKS_NETWORK_POLICY}"
-# creating the cluster on the Standard tier, whose control plane scales with load, with the same node shape as every other cloud
-# it has Azure CNI overlay, the OIDC issuer and workload identity before_export uses, and no upgrades of either kind during its short life
-# its tagged with the run, and its node resource group gets a name of the run instead of the MC_... AKS would pick
-# a failed create isnt retried, quota, policy and stockout dont pass on a second try, and cleanup deletes the half-made cluster through the guard
-created=1
-phase create az aks create --subscription "$account" --resource-group "$rg" --name "$name" --location "$location" --tier standard \
-  --kubernetes-version "$version" --auto-upgrade-channel none --node-os-upgrade-channel None \
-  --tags "${tags[@]}" --node-resource-group "$node_rg" \
-  --node-count "$nodes" --node-vm-size "$size" --node-osdisk-size 30 \
-  --network-plugin azure --network-plugin-mode overlay ${policy[@]+"${policy[@]}"} \
-  --enable-oidc-issuer --enable-workload-identity --no-ssh-key --output none
+if [[ $sku == automatic ]]; then
+  [[ -z ${AKS_NETWORK_POLICY:-} ]] || { say "AKS_NETWORK_POLICY doesnt apply to Automatic, which runs Cilium"; exit 1; }
+  say "creating AKS Automatic cluster $name: Standard tier, Kubernetes $version, nodes by node auto provisioning, $size only up to $auto_cpu vCPUs"
+  # Automatic sets the rest itself, Entra sign-in with Azure RBAC, workload identity and the OIDC issuer, CNI overlay with Cilium, and the stable upgrade channel
+  # its tagged with the run, and its node resource group gets a name of the run, as on Standard, so the guard and cleanup find it
+  # a failed create isnt retried, and cleanup deletes the half-made cluster through the guard
+  created=1
+  phase create az aks create --subscription "$account" --resource-group "$rg" --name "$name" --location "$location" --sku automatic \
+    --kubernetes-version "$version" --tags "${tags[@]}" --node-resource-group "$node_rg" --no-ssh-key --output none
+else
+  policy=()
+  # checking if a network policy engine was asked for, if so its turned on, cilium needs the cilium dataplane of Azure
+  case ${AKS_NETWORK_POLICY:-} in
+    "") ;;
+    cilium) policy=(--network-dataplane cilium --network-policy cilium) ;;
+    calico | azure) policy=(--network-policy "$AKS_NETWORK_POLICY") ;;
+    *) say "AKS_NETWORK_POLICY must be cilium, calico or azure"; exit 1 ;;
+  esac
+  say "creating AKS cluster $name: Standard tier, Kubernetes $version, $nodes $size nodes, Azure CNI overlay${AKS_NETWORK_POLICY:+, network policy $AKS_NETWORK_POLICY}"
+  # creating the cluster on the Standard tier, whose control plane scales with load, with the same node shape as every other cloud
+  # it has Azure CNI overlay, the OIDC issuer and workload identity before_export uses, and no upgrades of either kind during its short life
+  # its tagged with the run, and its node resource group gets a name of the run instead of the MC_... AKS would pick
+  # a failed create isnt retried, quota, policy and stockout dont pass on a second try, and cleanup deletes the half-made cluster through the guard
+  created=1
+  phase create az aks create --subscription "$account" --resource-group "$rg" --name "$name" --location "$location" --tier standard \
+    --kubernetes-version "$version" --auto-upgrade-channel none --node-os-upgrade-channel None \
+    --tags "${tags[@]}" --node-resource-group "$node_rg" \
+    --node-count "$nodes" --node-vm-size "$size" --node-osdisk-size 30 \
+    --network-plugin azure --network-plugin-mode overlay ${policy[@]+"${policy[@]}"} \
+    --enable-oidc-issuer --enable-workload-identity --no-ssh-key --output none
+fi
 
 # writing the credentials into the kubeconfig of the run under the context name
 retry az 300 -- az aks get-credentials --subscription "$account" --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
+if [[ $sku == automatic ]]; then
+  # local accounts are off, so the kubeconfig gets its Entra token from the az login through kubelogin each time
+  kubelogin convert-kubeconfig -l azurecli --kubeconfig "$KUBECONFIG"
+  # the cluster admin role az gives the creator reaches the API unevenly, one kind can be allowed minutes before another (article 2, 2026-12-28)
+  phase rbac e2e_wait_until 600 "the cluster admin role in effect for every kind the run writes" rbac_in_effect
+  phase pool open_pool
+fi
 phase ready gate_cluster_ready "$context" "$nodes"
 
 # running export with --cloud, which reads with the az login
@@ -259,6 +353,8 @@ YAML
 cloud_checks() {
   local az='d["inventory"]["azure"]' mi='d["inventory"]["azure"]["managedIdentities"][0]' aks
   check "--cloud read the AKS cluster" test "$(field "$az[\"clusterName\"]")" = "$name"
+  # checking if the run is on Automatic, if so the cluster must be on the Standard tier, which Automatic always is
+  [[ $sku == base ]] || check "--cloud read the Standard tier" test "$(field "$az.get(\"skuTier\", \"\")")" = Standard
   check "--cloud read workload identity on" test "$(field "$az.get(\"workloadIdentity\", False)")" = True
   # the shared fixtures give sd-apps/reports a placeholder client id, which --cloud rightly says no identity has
   check "--cloud said the placeholder identity isn't in the subscription" test "$(field "len([e for e in $az.get(\"errors\", []) if \"named by sd-apps/reports): not found\" in e])")" = 1
@@ -276,7 +372,10 @@ if [[ -n ${E2E_STEPS:-} ]]; then
   source "$E2E_STEPS"
   steps_run
 else
+  # cloud_run runs as a plain command, so set -e stays on inside it and a failed phase ends the run, and a failed run is never held
   cloud_run
+  # only the Automatic cluster is held, its kubeconfig holds no credential, a Standard one's holds a client key
+  [[ $sku == base ]] || e2e_hold AZURE_AKS_AUTOMATIC
 fi
 e2e_done=1
 

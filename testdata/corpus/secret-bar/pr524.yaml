@@ -1,0 +1,988 @@
+source: pr524
+license: Apache-2.0
+cases:
+- id: pr524-envpair-embedded-12
+  where: embedded
+  name: app.yaml
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: "env:\n- name: DB_PASSWORD\n  value: PLANTEDAPLAN\n- name: PORT\n  value: '80'\n"
+  values:
+  - '{A12}'
+- id: pr524-block-scalar-password-8
+  where: embedded
+  name: app.yaml
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: "db:\n  password: |\n    PLANTEDA\n  port: 5432\n"
+  values:
+  - '{A8}'
+- id: pr524-script-password-flag-16
+  where: embedded
+  name: run.sh
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: '#!/bin/sh
+
+    mysqladmin --password PLANTEDAPLANTEDA status
+
+    '
+  values:
+  - '{A16}'
+- id: pr524-args-p-flag-12
+  where: args
+  name: '-'
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: --user||root||-p||PLANTEDAPLAN
+  values:
+  - '{A12}'
+- id: pr524-json-key-value-pair-8
+  where: embedded
+  name: pairs.json
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: '[{"key":"password","value":"PLANTEDA"}]'
+  values:
+  - '{A8}'
+- id: pr524-json-name-default-16
+  where: embedded
+  name: pairs.json
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: '{"default":"PLANTEDAPLANTEDA","name":"DB_PASSWORD"}'
+  values:
+  - '{A16}'
+- id: pr524-configmap-password-key-8
+  where: configmap
+  name: password
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: PLANTEDA
+  values:
+  - '{A8}'
+- id: pr524-text-token-word-12
+  where: configmap
+  name: notes
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: token PLANTEDAPLAN
+  values:
+  - '{A12}'
+- id: pr524-label-api-token-16
+  where: label
+  name: acme.io/api-token
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: PLANTEDAPLANTEDA
+  values:
+  - '{A16}'
+- id: pr524-annotation-api-token-32
+  where: annotation
+  name: example.com/api-token
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - '{A32}'
+- id: pr524-annotation-api-token-8
+  where: annotation
+  name: example.com/api-token
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: PLANTEDA
+  values:
+  - '{A8}'
+- id: pr524-crd-annotation-password-assign
+  where: annotation
+  name: acme.io/cfg
+  kind: CustomResourceDefinition
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: password=PLANTEDAPLAN
+  values:
+  - '{A12}'
+- id: pr524-crd-annotation-token-key
+  where: annotation
+  name: acme.io/api-token
+  kind: CustomResourceDefinition
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestNamedValueHiddenAtAnyLength'
+  text: PLANTEDA
+  values:
+  - '{A8}'
+- id: pr524-annotation-short-jwt
+  where: annotation
+  name: acme.io/sso
+  secret: true
+  from: '#524 pkg/redact/namedclass_test.go TestShortJWTHidden'
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - eyJ{A4}.eyJ{A4}.{A16}
+- id: pr524-keep-password-policy
+  where: configmap
+  name: passwordPolicy
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: strict
+- id: pr524-keep-token-ttl-yaml
+  where: embedded
+  name: app.yaml
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: "auth:\n  tokenTTL: 3600\n  port: 8080\n"
+- id: pr524-keep-secretname-annotation
+  where: annotation
+  name: acme.io/secretName
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: my-secret
+- id: pr524-keep-password-true-label
+  where: label
+  name: acme.io/password
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: 'true'
+- id: pr524-keep-enable-token-flag
+  where: embedded
+  name: run.sh
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: '#!/bin/sh
+
+    shop --enableToken false
+
+    '
+- id: pr524-keep-token-secret-ref-pair
+  where: embedded
+  name: app.yaml
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: "env:\n- name: tokenSecretRef\n  value: \"shop-token\"\n"
+- id: pr524-keep-password-min-length
+  where: embedded
+  name: pairs.json
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: '[{"key":"passwordMinLength","value":"12"}]'
+- id: pr524-keep-redis-p-port
+  where: embedded
+  name: run.sh
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: redis-cli -p 6379 ping
+- id: pr524-keep-redis-p-var
+  where: embedded
+  name: run.sh
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: redis-cli -p $REDIS_PORT ping
+- id: pr524-keep-aws-p-profile
+  where: embedded
+  name: run.sh
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: aws -p production s3 ls
+- id: pr524-keep-token-prose
+  where: configmap
+  name: notes
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: the token expires in an hour
+- id: pr524-keep-token-apiversion
+  where: configmap
+  name: notes
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: token v1beta1
+- id: pr524-keep-volumes-message
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: left out volumes dapr-identity-token, dapr-components-unix-domain-socket; 4 env vars
+- id: pr524-keep-secret-name-prose
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#524 pkg/redact/namedclass_test.go TestNamedClassKeepsSettings'
+  text: the secret shop-db-creds2 holds it
+- id: pr524-fake-cert-lines
+  where: configmap
+  name: ca.crt
+  secret: true
+  from: '#524 pkg/redact/public_test.go TestCertificateMarkersHideNothing'
+  text: '-----BEGIN CERTIFICATE-----
+
+    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA
+
+    -----END CERTIFICATE-----
+
+    '
+  values:
+  - '{B43}'
+- id: pr524-junk-after-real-cert
+  where: configmap
+  name: PRIVATE_KEY
+  secret: true
+  from: '#524 pkg/redact/public_test.go TestFakeCertificatesRedacted'
+  text: '-----BEGIN CERTIFICATE-----
+
+    MIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl
+
+    Z2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM
+
+    C2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk
+
+    coLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw
+
+    gdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud
+
+    EwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD
+
+    g2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw
+
+    eA==
+
+    -----END CERTIFICATE-----
+
+    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA'
+  values:
+  - '{B43}'
+- id: pr524-private-key-after-cert-pem-name
+  where: configmap
+  name: SIGNING_PEM
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestPemNames'
+  text: '-----BEGIN CERTIFICATE-----
+
+    MIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl
+
+    Z2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM
+
+    C2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk
+
+    coLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw
+
+    gdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud
+
+    EwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD
+
+    g2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw
+
+    eA==
+
+    -----END CERTIFICATE-----
+
+    -----BEGIN «pk»-----
+
+    PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    -----END «pk»-----
+
+    '
+  values:
+  - MIIEvQ{B58}
+- id: pr524-openvpn-static-key
+  where: configmap
+  name: TA_PEM
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestPemNames'
+  text: '-----BEGIN OPENVPN STATIC KEY V1-----
+
+    PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    -----END OPENVPN STATIC KEY V1-----
+
+    '
+  values:
+  - '{H32}'
+- id: pr524-tls-pem-bare-key-base64
+  where: configmap
+  name: tls.pem
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestPemNames'
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - MIIEvQ{B26}
+- id: pr524-tls-pem-short
+  where: configmap
+  name: tls_pem
+  secret: true
+  from: '#524 pkg/redact/public_test.go TestCertificateWords'
+  text: PLANTEDAPLANTE
+  values:
+  - '{A14}'
+- id: pr524-pw-short
+  where: configmap
+  name: PW
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestPemNames'
+  text: PLANT
+  values:
+  - '{A5}'
+- id: pr524-keep-cert-under-secret-name
+  where: configmap
+  name: PRIVATE_KEY
+  secret: false
+  from: '#524 pkg/redact/public_test.go TestPublicCertificatesKept'
+  text: '-----BEGIN CERTIFICATE-----
+
+    MIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl
+
+    Z2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM
+
+    C2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk
+
+    coLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw
+
+    gdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud
+
+    EwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD
+
+    g2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw
+
+    eA==
+
+    -----END CERTIFICATE-----
+
+    '
+- id: pr524-keep-cert-chain-crlf
+  where: configmap
+  name: ca.crt
+  secret: false
+  from: '#524 pkg/redact/public_test.go TestPublicCertificatesKept'
+  text: "-----BEGIN CERTIFICATE-----\r\nMIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl\r\nZ2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM\r\nC2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk\r\ncoLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw\r\ngdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud\r\nEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD\r\ng2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw\r\neA==\r\n-----END CERTIFICATE-----\r\n-----BEGIN CERTIFICATE-----\r\nMIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl\r\nZ2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM\r\nC2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk\r\ncoLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw\r\ngdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud\r\nEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD\r\ng2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw\r\
+    \neA==\r\n-----END CERTIFICATE-----\r\n"
+- id: pr524-keep-ca-pem-truncated
+  where: configmap
+  name: CA_PEM
+  secret: false
+  from: '#524 pkg/redact/embedded_test.go TestPemNames'
+  text: MIIBszCCAVmgAwIBAgIUQ
+- id: pr524-keep-pem-encoding
+  where: configmap
+  name: PEM_ENCODING
+  secret: false
+  from: '#524 pkg/redact/embedded_test.go TestPemNames'
+  text: pkcs8
+- id: pr524-keep-negative-serial-cert-one-line
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/shapes_test.go TestRefusedPublicKept'
+  text: '-----BEGIN CERTIFICATE----- MIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl Z2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM C2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk coLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw gdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud EwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD g2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw eA== -----END CERTIFICATE-----'
+- id: pr524-keep-brainpool-public-key
+  where: configmap
+  name: data.txt
+  secret: false
+  from: '#524 pkg/redact/shapes_test.go TestRefusedPublicKept'
+  text: '-----BEGIN PUBLIC KEY-----
+
+    MFowFAYHKoZIzj0CAQYJKyQDAwIIAQEHA0IABKGxnkB+AMmm25kh/5V3eDZ0GDAh
+
+    bo7A+B9myKsvfGNLGF/fQuwp50mWU/LPKLonGdzooeYY+/RiG0MuxXbPkwA=
+
+    -----END PUBLIC KEY-----
+
+    '
+- id: pr524-keep-ssh-signature-base64
+  where: configmap
+  name: config
+  secret: false
+  from: '#524 pkg/redact/shapes_test.go TestRefusedPublicKept'
+  text: "\xABb64:-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgnP6duDLKv4N7oUgCtN1ykpSdf7\ngmUMh/65a/PN5udc8AAAAEZmlsZQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUx\nOQAAAEChYnPXcJzEjGxakuuome9ZSEc7HKjBguu2khtrL9l5CM4ekwHrF2mzjHXXPA36h4\ngOpVlN7tu2Q2BuwRfdPuMA\n-----END SSH SIGNATURE-----\n\xBB"
+- id: pr524-neutral-bare
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - '{A32}'
+- id: pr524-neutral-trailing-lf
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: 'PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    '
+  values:
+  - '{A32}'
+- id: pr524-neutral-crlf
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA\r\n"
+  values:
+  - '{A32}'
+- id: pr524-neutral-base64
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: "\xABb64:PLANTEDAPLANTEDAPLANTEDAPLANTEDA\xBB"
+  values:
+  - '{A32}'
+- id: pr524-neutral-base64-newline
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: "\xABb64:PLANTEDAPLANTEDAPLANTEDAPLANTEDA\xBB\n"
+  values:
+  - '{A32}'
+- id: pr524-neutral-flag-base64
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: "--ca=\xABb64:PLANTEDAPLANTEDAPLANTEDAPLANTEDA\xBB"
+  values:
+  - '{A32}'
+- id: pr524-neutral-escaped-lf
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n
+  values:
+  - '{A32}'
+- id: pr524-neutral-nul-between
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: "hello\0PLANTEDAPLANTEDAPLANTEDAPLANTEDA\0world"
+  values:
+  - '{A32}'
+- id: pr524-neutral-config-line
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: "server:\n  port: 8080\nPLANTEDAPLANTEDAPLANTEDAPLANTEDA\nlevel: info\n"
+  values:
+  - '{A32}'
+- id: pr524-neutral-public-key-lines
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: '-----BEGIN PUBLIC KEY-----
+
+    PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    -----END PUBLIC KEY-----
+
+    '
+  values:
+  - '{A32}'
+- id: pr524-neutral-after-cert-base64
+  where: configmap
+  name: ca.crt
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedSecretRedacted'
+  text: "\xABb64:-----BEGIN CERTIFICATE-----\nMIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl\nZ2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM\nC2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk\ncoLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw\ngdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud\nEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD\ng2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw\neA==\n-----END CERTIFICATE-----\nPLANTEDAPLANTEDAPLANTEDAPLANTEDA\xBB"
+  values:
+  - '{A32}'
+- id: pr524-neutral-escaped-u000a
+  where: configmap
+  name: data.txt
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrittenBreaks'
+  text: Welcome to the shop\u000aPLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - '{A32}'
+- id: pr524-neutral-url-break
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/wrapped_test.go TestWrittenBreaks'
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDA%0AOrders ship daily
+  values:
+  - '{A32}'
+- id: pr524-keep-image-by-digest
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedPublicKept'
+  text: ghcr.io/acme/shop@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+- id: pr524-keep-uuid
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedPublicKept'
+  text: '3f2b8c1e-9a4d-4f6b-b1c2-7d8e9f0a1b2c
+
+    '
+- id: pr524-keep-hosts-paths-list
+  where: configmap
+  name: config
+  secret: false
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedPublicKept'
+  text: 'orders:8080/actuator/health/liveness
+
+    https://shop.acme.example.com/v1
+
+    /etc/acme/shop/config.yaml
+
+    '
+- id: pr524-keep-base64-config
+  where: configmap
+  name: data.txt
+  secret: false
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedPublicKept'
+  text: "\xABb64:server:\n  port: 8080\n  host: shop.acme.example.com\nlevel: info\nimage: ghcr.io/acme/shop:v1.2.3@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n\xBB"
+- id: pr524-keep-flag-base64-cert
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/wrapped_test.go TestWrappedPublicKept'
+  text: "--ca=\xABb64:-----BEGIN CERTIFICATE-----\nMIIBTTCB9KADAgECAgLPxzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAthY21lLWxl\nZ2FjeTAeFw0yNjEyMzAwNzM0NTNaFw0zNjEyMjcwNzM0NTNaMBYxFDASBgNVBAMM\nC2FjbWUtbGVnYWN5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtsSp3qRMCqTk\ncoLHrcGWjgmeNZ71dWj7MbIOfiLMiyaNgfE1xQFJ/rkxmEzQ33HxWwwwS1Ue1opw\ngdlHG6DXAKMyMDAwHQYDVR0OBBYEFPuJ85Ko1ArHwM8/U3ljfRuwm1Y6MA8GA1Ud\nEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgZ7f7CQmjbXObgtUEfDJivbvD\ng2abF3d50oIjlcoag90CIQDOi32gzJoZD5Gaow1AqIAzRe6NaiJzFtPViDtIWLlw\neA==\n-----END CERTIFICATE-----\n\xBB"
+- id: pr524-keep-written-break-text
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/wrapped_test.go TestWrittenBreaks'
+  text: Welcome to the shop\u000aOrders ship daily\u000aSee shop.acme.example.com/help
+- id: pr524-layer-hex
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpus'
+  text: "\xABhex:PLANTEDAPLANTEDAPLANTEDAPLANTEDA\xBB"
+  values:
+  - '{A32}'
+- id: pr524-layer-gzip-base64
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpus'
+  text: "\xABgz64:PLANTEDAPLANTEDAPLANTEDAPLANTEDA\xBB"
+  values:
+  - '{A32}'
+- id: pr524-layer-base64-triple
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpus'
+  text: "\xABb64:\xABb64:\xABb64:PLANTEDAPLANTEDAPLANTEDAPLANTEDA\xBB\xBB\xBB"
+  values:
+  - '{A32}'
+- id: pr524-layer-json-escaped-object
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpus'
+  text: '{"a":"PLANTEDAPLANTEDAPLANTEDAPLANTEDA"}'
+  values:
+  - '{A32}'
+- id: pr524-layer-json-in-base64
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpus'
+  text: "\xABb64:{\"a\":\"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\"}\xBB"
+  values:
+  - '{A32}'
+- id: pr524-layer-yaml-nested
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpus'
+  text: "config:\n  a: PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n"
+  values:
+  - '{A32}'
+- id: pr524-keep-ini-gzip64
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpusKeepsPublic'
+  text: "\xABgz64:[server]\nhttp_port = 3000\nroot_url = https://grafana.shop.example.com\nlog_level = info\n\xBB"
+- id: pr524-keep-promql-base64
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpusKeepsPublic'
+  text: "\xABb64:sum(rate(http_requests_total{namespace=\"shop\"}[5m])) by (code)\xBB"
+- id: pr524-keep-fingerprint-colons
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/redact/layers_test.go TestLayerCorpusKeepsPublic'
+  text: 9F:86:D0:81:88:4C:7D:65:9A:2F:EA:A0:C5:5A:D0:15:A3:BF:4F:1B:2B:0B:82:2C:D1:5D:6C:15:B0:F0:0A:08
+- id: pr524-base64-private-key-pem
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/shapes_test.go TestPrivateKeyNeverPublic'
+  text: "\xABb64:-----BEGIN «pk»-----\nPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\n-----END «pk»-----\n\xBB"
+  values:
+  - MIIEvQ{B58}
+- id: pr524-env-admin-pw
+  where: env
+  name: ADMIN_PW
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted'
+  text: PLANTEDAPLAN
+  values:
+  - '{A12}'
+- id: pr524-env-admin-password-camel
+  where: env
+  name: adminPassWord
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted'
+  text: PLANTEDAPLAN
+  values:
+  - '{A12}'
+- id: pr524-env-tls-pem
+  where: env
+  name: TLS_PEM
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted'
+  text: PLANTEDAPLANTE
+  values:
+  - '{A14}'
+- id: pr524-env-keydata
+  where: env
+  name: keyData
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted'
+  text: PLANTEDAPLANTE
+  values:
+  - '{A14}'
+- id: pr524-env-slack-webhook-url
+  where: env
+  name: SLACK_WEBHOOK_URL
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted'
+  text: https://chat.acme.example/in/PLANTEDAPLAN
+  values:
+  - '{A12}'
+- id: pr524-keep-pw-file
+  where: env
+  name: PW_FILE
+  secret: false
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted'
+  text: /run/secrets/pw
+- id: pr524-keep-database-url-plain
+  where: env
+  name: DATABASE_URL
+  secret: false
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted'
+  text: postgres://db.acme.example:5432/shop
+- id: pr524-keep-redis-url-plain
+  where: env
+  name: DATABASE_URL
+  secret: false
+  from: '#524 pkg/redact/embedded_test.go TestDatabaseURLRedacted'
+  text: redis://redis.acme.example:6379/0
+- id: pr524-dburl-no-scheme
+  where: env
+  name: DATABASE_URL
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestDatabaseURLRedacted'
+  text: app:PLANTEDAPLAN«@»db.acme.example:5432/shop
+  values:
+  - '{A12}'
+- id: pr524-dburl-oracle
+  where: env
+  name: databaseUrl
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestDatabaseURLRedacted'
+  text: jdbc:oracle:thin:app/PLANTEDAPLAN«@»db.acme.example:1521/shop
+  values:
+  - '{A12}'
+- id: pr524-dburl-short-query-password
+  where: env
+  name: DATABASE_URL
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestDatabaseURLRedacted'
+  text: postgres://app@db/shop?password=PLANTE
+  values:
+  - '{A6}'
+- id: pr524-dburl-userinfo
+  where: env
+  name: ordersDatabaseURL
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestDatabaseURLRedacted'
+  text: postgres://app:PLANTEDAPLAN«@»db.acme.example:5432/shop
+  values:
+  - '{A12}'
+- id: pr524-dburl-sqlserver
+  where: env
+  name: DATABASE_URL
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestDatabaseURLRedacted'
+  text: jdbc:sqlserver://db.acme.example:1433;databaseName=shop;user=app;password=PLANTEDAPLAN
+  values:
+  - '{A12}'
+- id: pr524-dburl-ado
+  where: env
+  name: databaseUrl
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestDatabaseURLRedacted'
+  text: Server=db.acme.example;Database=shop;User Id=app;Password=PLANTEDAPLAN;
+  values:
+  - '{A12}'
+- id: pr524-ini-admin-password
+  where: embedded
+  name: grafana.ini
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestEmbeddedSecretLineReplaced'
+  text: '[security]
+
+    admin_user = admin
+
+    admin_password = PLANTEDAPLANTE
+
+    cookie_samesite = lax
+
+    '
+  values:
+  - '{A14}'
+- id: pr524-webhook-token-in-lines
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/embedded_test.go TestWebhookTokenInLines'
+  text: 'url: https://hooks.shop.example/notify/PLANTEDAPLANTEDAPLANTEDAPLANTEDA,KEEP-csv,us-east-1
+
+    region: us-east-1'
+  values:
+  - '{A32}'
+- id: pr524-url-apostrophe-password
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/apostrophe_test.go TestURLApostrophe'
+  text: 'name: shop
+
+    url: postgres://app:PLANTEDAPLANTED«@»db.acme.io/shop
+
+    interval: 5m'
+  values:
+  - '{A6}''{A8}'
+- id: pr524-url-encoded-at-password
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/apostrophe_test.go TestURLEncodedAtInPassword'
+  text: 'name: shop
+
+    url: postgres://app%3APLANTEDAPLAN«%40»db.acme.io/shop
+
+    interval: 5m'
+  values:
+  - '{A12}'
+- id: pr524-ado-pat-url
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/userinfo_test.go TestURLUserinfoAdoPATs'
+  text: https://PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN«@»dev.azure.com/acme
+  values:
+  - '{L52}'
+- id: pr524-url-escaped-slashes
+  where: configmap
+  name: config
+  secret: true
+  from: '#524 pkg/redact/userinfo_test.go TestURLUserinfoKeepsHost'
+  text: 'a: b
+
+    https:\\/\\/u:PLANTEDAPL«@»git.acme.io\\/acme'
+  values:
+  - '{A10}'
+- id: pr524-open-cert-comment
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9Payloads'
+  text: '# -----BEGIN CERTIFICATE-----
+
+    greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    '
+  values:
+  - '{A32}'
+- id: pr524-literal-newlines-env
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9Payloads'
+  text: name=shop\ngreeting=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\nport=8080
+  values:
+  - '{A32}'
+- id: pr524-cr-only-env
+  where: embedded
+  name: app.env
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9Payloads'
+  text: "NAME=shop\rGREETING=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\rPORT=8080\r"
+  values:
+  - '{A32}'
+- id: pr524-nginx-set
+  where: embedded
+  name: nginx.conf
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9Payloads'
+  text: server { listen 80; set $greeting PLANTEDAPLANTEDAPLANTEDAPLANTEDA; }
+  values:
+  - '{A32}'
+- id: pr524-backticks
+  where: embedded
+  name: settings.yaml
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9Payloads'
+  text: 'name: shop
+
+    greeting: `PLANTEDAPLANTEDAPLANTEDAPLANTEDA`
+
+    '
+  values:
+  - '{A32}'
+- id: pr524-html-entity-json
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9BreakPass'
+  text: '{&quot;greeting&quot;:&quot;PLANTEDAPLANTEDAPLANTEDAPLANTEDA&quot;}'
+  values:
+  - '{A32}'
+- id: pr524-xml-element
+  where: embedded
+  name: config.xml
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9BreakPass'
+  text: <config><greeting>PLANTEDAPLANTEDAPLANTEDAPLANTEDA</greeting></config>
+  values:
+  - '{A32}'
+- id: pr524-toml-table-array
+  where: embedded
+  name: config.toml
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9BreakPass'
+  text: '[[servers]]
+
+    name = "a"
+
+    greeting = ''''''PLANTEDAPLANTEDAPLANTEDAPLANTEDA''''''
+
+    '
+  values:
+  - '{A32}'
+- id: pr524-keep-known-hosts
+  where: configmap
+  name: known_hosts
+  secret: false
+  from: '#524 pkg/redact/round9_test.go TestRound9PublicKept'
+  text: 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+
+    '
+- id: pr524-keep-feature-list-env
+  where: embedded
+  name: app.env
+  secret: false
+  from: '#524 pkg/redact/round9_test.go TestRound9PublicKept'
+  text: 'FEATURES=CheckoutV2,PaymentsV3,ShippingV4,InvoicesV5
+
+    '
+- id: pr524-keep-kyverno-filters
+  where: configmap
+  name: resourceFilters
+  secret: false
+  from: '#524 pkg/redact/round9_test.go TestRound9PublicKept'
+  text: '[*/*,kyverno,*][Event,*,*][*/*,kube-system,*][*/*,kube-public,*]'
+- id: pr524-errtext-token-uuid
+  where: errtext
+  name: '-'
+  secret: true
+  from: '#524 pkg/redact/round9_test.go TestRound9ErrorUUIDs'
+  text: 'reading the token is PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN: boom'
+  values:
+  - '{uuid}'
+- id: pr524-keep-errtext-arm-id
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#524 pkg/redact/round9_test.go TestRound9ErrorUUIDs'
+  text: 'reading /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-00000000-0000-0000-0000-000000000000: boom'
+- id: pr524-keep-errtext-request-id
+  where: errtext
+  name: '-'
+  secret: false
+  from: '#524 pkg/redact/round9_test.go TestRound9ErrorUUIDs'
+  text: 'reading requestId: 00000000-0000-0000-0000-000000000000: boom'
+- id: pr524-ini-neutral-key
+  where: embedded
+  name: settings.ini
+  secret: true
+  from: '#524 pkg/redact/testdata/credentials.txt (corpus_test.go)'
+  text: '[shop]
+
+    color = blue
+
+    greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+
+    port = 8080
+
+    '
+  values:
+  - '{A32}'
+- id: pr524-json-neutral-key
+  where: embedded
+  name: settings.json
+  secret: true
+  from: '#524 pkg/redact/testdata/credentials.txt (corpus_test.go)'
+  text: '{"color":"blue","greeting":"PLANTEDAPLANTEDAPLANTEDAPLANTEDA"}'
+  values:
+  - '{A32}'
+- id: pr524-unparsed-line-neutral
+  where: embedded
+  name: startup.txt
+  secret: true
+  from: '#524 pkg/redact/testdata/credentials.txt (corpus_test.go)'
+  text: 'color blue
+
+    greeting PLANTEDAPLANTEDAPLANTEDAPLANTEDA then more
+
+    port 8080'
+  values:
+  - '{A32}'
+- id: pr524-keep-ini-plain
+  where: embedded
+  name: settings.ini
+  secret: false
+  from: '#524 pkg/redact/testdata/credentials.txt (corpus_test.go)'
+  text: '[shop]
+
+    color = blue
+
+    greeting = hello there
+
+    port = 8080
+
+    '
+- id: pr524-keep-libp2p-peer
+  where: env
+  name: SHOP_PEERS
+  secret: false
+  from: '#524 pkg/redact/testdata/credentials.txt (corpus_test.go)'
+  text: /ip4/10.0.0.7/tcp/3919/ipfs/16Uiu2HAm7N8ohF5GkGSju5jbqJc568bLv2ANjRfQqScyKapLQm6u
+- id: pr524-setdrift-api-token
+  where: configmap
+  name: note
+  secret: true
+  from: '#524 pkg/redact/keywords_test.go TestSetDriftAPIToken'
+  text: auth PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED for the shop
+  values:
+  - sdt_{A43}
+- id: pr524-keep-base64-settings
+  where: configmap
+  name: note
+  secret: false
+  from: '#524 pkg/pipeline/hostile_test.go TestHostileValuesReplaceOnlyThemselves'
+  text: "\xABb64:retries: 3\ntimeout: 30s\nregion: us-east-1\n\xBB"

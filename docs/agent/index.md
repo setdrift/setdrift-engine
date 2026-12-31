@@ -9,7 +9,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first.
 - **Checks its own permissions** when it starts and before every snapshot, and stops if it can read Secrets or reach them another way ([Permissions](permissions.md)).
 
-It's a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` for linux/amd64 and linux/arm64. Run one agent per cluster, in a namespace of its own.
+It's a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` for linux/amd64 and linux/arm64. Run one agent per cluster, in a dedicated namespace of its own, like `setdrift`. The chart fails in `kube-system`, `default`, `kube-public` and `kube-node-lease`, since its admission policy refuses any binding to every ServiceAccount in the agent's namespace, which other workloads there may need.
 
 ## Choose an install
 
@@ -39,7 +39,7 @@ The agent installs exist for clusters a guarded install can't run on. The guarde
 |---|---|---|
 | Kubernetes | 1.30 or later | 1.30 or later |
 | Helm | 3.14 or later, or Helm 4. Every upgrade uses `--reset-then-reuse-values`, which came in Helm 3.14 | The same for the agent install. The guarded install installs the chart by digest, which needs Helm 3.17 or later, or Helm 4 |
-| Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding. A cluster admin can | The same, and for the guarded install with your own bucket, ValidatingAdmissionPolicies |
+| Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding, and ValidatingAdmissionPolicies. A cluster admin can | The same |
 | Images | The nodes pull from `ghcr.io`, or a [mirror](topologies.md#private-registry-and-air-gapped) | The same |
 | Network out | HTTPS to `ingest.setdrift.io` on port 443, from the gatekeeper or the agent | HTTPS to S3 in the bucket's region, and to AWS STS for the pod's identity |
 | Network plugin | One that enforces NetworkPolicy for the guarded install from the SetDrift app, like Cilium, Calico, GKE Dataplane V2, or EKS with its network policy controller turned on | Optional. The chart's NetworkPolicy only applies where it's enforced |
@@ -47,8 +47,6 @@ The agent installs exist for clusters a guarded install can't run on. The guarde
 | Storage | A 314Mi PersistentVolumeClaim on the default StorageClass, for the key and the buffer | None, an `emptyDir` |
 
 > **To revisit:** TODO add the measured footprint (pods, CPU and memory at peak, images, RBAC objects) from docs/agent/footprint.md once #525 merges.
-
-> **To revisit:** sync with #524, which makes the chart refuse Kubernetes older than 1.30 (`kubeVersion`). On main the chart doesn't check, and only the admission policy of the guarded install with your own bucket needs 1.30.
 
 ## What a snapshot holds
 
@@ -61,6 +59,7 @@ The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every r
 | Previous snapshot | The SHA-256 of the snapshot before it, so a missing or changed one shows |
 | Object hashes | A SHA-256 of each object's manifest |
 | Cluster and org | The IDs SetDrift enrolled the agent as, with SetDrift only |
+| Opted in | The resources in `rbac.extraApiResources` the agent was started with, each a group and resource, an empty list when there are none. Unset in a snapshot from an earlier agent, so unknown |
 
 Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the SHA-256 of the uncompressed protobuf with Ed25519. In a bucket, the `.sig` beside it holds the hash, the public key and the signature, and SetDrift gets the signature with the snapshot. The key is made by the agent and never leaves the cluster. It's kept in a file on the agent's volume, with the certificate and the sequence, readable only by the agent. With SetDrift the volume is a PersistentVolumeClaim and outlasts the pod. With S3 it's an `emptyDir`, which outlasts a restart of the container but not a new pod.
 

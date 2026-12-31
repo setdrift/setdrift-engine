@@ -100,13 +100,32 @@ split_container() {
 YAML
 }
 
+# split_bare_refused tells if the tokens policy refuses a bare pod that runs as the collector's ServiceAccount, with the chart's own image, a server dry run makes nothing
+split_bare_refused() {
+  local out
+  if out=$(sk -n $split_ns run bare --image="$split_agent" --restart=Never --dry-run=server --overrides="{\"spec\":{\"serviceAccountName\":\"$split_release\"}}" 2>&1); then return 1; fi
+  grep -q "ValidatingAdmissionPolicy '$split_release-tokens'.*runs as a SetDrift ServiceAccount" <<<"$out"
+}
+# split_crafted_apply makes the pod in the file given, the tokens policy refuses one as the collector's ServiceAccount,
+# so its binding is lifted only until the pod is admitted and then put back, the exec policy stays on
+split_crafted_apply() {
+  local rc=0
+  sk get validatingadmissionpolicybinding $split_release-tokens -o json |
+    jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields)' >"$split_work/binding.json"
+  sk delete validatingadmissionpolicybinding $split_release-tokens >/dev/null
+  # the API server drops a deleted binding a moment later
+  split_until 60 sk -n $split_ns apply -f "$1" || rc=1
+  sk create -f "$split_work/binding.json" >/dev/null
+  return "$rc"
+}
+
 # split_crafted runs splittest as a pod with the collector's labels and prints its output, CRAFTED_AS as in split.sh
 split_crafted() {
   local pod=crafted-$RANDOM as=${CRAFTED_AS:-collector} sa=default token=true args
   [ "$as" = collector ] && sa=$split_release
   [ "$as" = stranger ] && token=false
   args=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
-  sk -n $split_ns apply -f - >/dev/null <<YAML
+  cat >"$split_work/crafted.yaml" <<YAML
 apiVersion: v1
 kind: Pod
 metadata:
@@ -132,6 +151,7 @@ $(split_container "$args")
         sources:
 $(if $token; then echo "          - serviceAccountToken: {audience: setdrift-gatekeeper, expirationSeconds: 600, path: token}"; else echo "          - downwardAPI: {items: [{path: none, fieldRef: {fieldPath: metadata.name}}]}"; fi)
 YAML
+  if [ "$as" = collector ]; then split_crafted_apply "$split_work/crafted.yaml"; else sk -n $split_ns apply -f "$split_work/crafted.yaml" >/dev/null; fi
   split_load "$pod" $split_ns
   split_until 120 sh -c "kubectl --context '$context' --request-timeout=60s -n $split_ns get pod $pod -o jsonpath='{.status.phase}' | grep -Eq 'Succeeded|Failed'" || true
   sk -n $split_ns logs "$pod" -c splittest
@@ -289,6 +309,8 @@ YAML
   check "split: no snapshot holds a Secret" test "$(split_state '[.snapshots[].secrets] | add')" = 0
   check "split: the snapshots are the collector's, hundreds of objects" test "$(split_state '.snapshots[0].objects > 50')" = true
 
+  check "split: the chart's default policies refuse a bare pod that runs as the collector's ServiceAccount" split_until 60 split_bare_refused
+
   say "split: 2. what $distribution's CNI lets the collector reach"
   # a public address that answers on 443, looked up here since the collector has no DNS
   public=$(python3 -I -c 'import socket; print(socket.gethostbyname("github.com"))')
@@ -327,6 +349,10 @@ YAML
   check "split: after the acknowledgment the gatekeeper is ready" split_until 240 split_gk_ready
   check "split: the held snapshot arrives" split_until 300 split_more "$before"
   check "split: the gatekeeper didn't enroll again" test "$(split_state .enrolls)" = 1
+
+  check "split: after the crafted pods the tokens policy refuses a bare pod again" split_until 60 split_bare_refused
+  check "split: and the install is healthy, the collector running" split_until 240 split_running
+  check "split: and the gatekeeper ready" split_until 240 split_gk_ready
 
   if [ -n "${SPLIT_UPGRADE_TO:-}" ]; then
     say "split: 5. the control plane to $SPLIT_UPGRADE_TO"

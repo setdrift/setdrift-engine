@@ -184,8 +184,13 @@ func embeddedSecrets(o *resource.Object, b *budget, lb *labelBudget) ([]embedded
 		judgeOnly(o.Object, b, redact)
 	}
 	// checking if its in a group meant to hold references or ciphertext, if so only what is unmistakably a credential is replaced, invoking unmistakable, its defined below
+	// its annotations are judged as any kind's are, after, since what a group holds describes its own fields, not what is written on the object
 	if skipGroups[group] {
 		o.Object, _ = unmistakable(o.Object, "", redact).(map[string]any)
+		// invoking redactAnnotations, its defined below
+		if meta, ok := o.Object["metadata"]; ok {
+			redactAnnotations(meta, b, redact, dropLink(o))
+		}
 		return found, expandForms{}
 	}
 	refs := referenceKeys[group]
@@ -352,6 +357,12 @@ func redactAnnotations(meta any, b *budget, redact func(path, why string), drop 
 			redact("metadata.annotations."+k, why)
 			continue
 		}
+		// checking if the key names a secret and the value mixes letters and digits, or the value assigns one, like a check's config
+		if name := k[strings.LastIndexByte(k, '/')+1:]; !knownAnnotation(k) && !readsShell(ann[k]) && !enumValues[ann[k]] && (namedSecret(name, ann[k]) && mixedValue(ann[k]) || assignedSecret(ann[k])) {
+			raw[k] = Placeholder
+			redact("metadata.annotations."+k, "secret-like annotation")
+			continue
+		}
 		// invoking decodedSecret and checking if it holds a secret once decoded, as JSON, base64, gzip or more than one of those, its defined in copies.go
 		if out, why, ok := decodedSecret(ann[k], maxLayers, b); ok {
 			raw[k] = out
@@ -367,6 +378,14 @@ func redactAnnotations(meta any, b *budget, redact func(path, why string), drop 
 			}
 		}
 	}
+}
+
+// enumValues are settings an annotation with a secret-like name takes, like cert-manager's private-key-encoding
+var enumValues = map[string]bool{"PKCS1": true, "PKCS8": true}
+
+// mixedValue tells if v is one word with both letters and digits or both cases
+func mixedValue(v string) bool {
+	return !strings.ContainsAny(v, " /,.:") && (mixedCase(v) || strings.ContainsAny(v, "0123456789") && strings.Trim(v, "0123456789") != "")
 }
 
 // urlPathWhy is why a token in a URL's path is redacted, the name of its pattern in patterns.go
@@ -650,7 +669,7 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 			// checking if the item before is a flag with a secret-like name, like --db-pass in container args, if so this item is its value
 			// invoking secretFlag and plausibleAssigned to check, theyre defined in assign.go and patterns.go
 			if s, ok := item.(string); ok && i > 0 {
-				if prev, ok := n[i-1].(string); ok && prev != Placeholder && secretFlag(prev) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
+				if prev, ok := n[i-1].(string); ok && prev != Placeholder && (secretFlag(prev) || passwordShort(n[:i-1], prev, s)) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
 					n[i] = Placeholder
 					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+b.label(prev))
 					continue
@@ -684,6 +703,11 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 		}
 	}
 	return v
+}
+
+// passwordShort tells if -p after a user flag gives a password, not a port
+func passwordShort(before []any, prev, v string) bool {
+	return prev == "-p" && !readsShell(v) && strings.Trim(v, "0123456789:.") != "" && slices.ContainsFunc(before, func(a any) bool { return a == "-u" || a == "--user" })
 }
 
 // listStrings gives the indexes of a list's items that are strings, or name and value pairs like env vars, and the strings, each item's string or value

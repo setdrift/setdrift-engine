@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -269,6 +270,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	} else {
 		res.KubernetesVersion = v.GitVersion
 	}
+	res.Live = true
 	// invoking discover to find every listable type, its defined below
 	discovered, kinds, unavailable, err := c.discover(ctx, res)
 	if err != nil {
@@ -323,7 +325,25 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	if err := sc.hydrate(ctx, res, partials); err != nil {
 		return nil, err
 	}
+	// invoking serverTime for the API server's time once every read is done, its defined below
+	res.ServerTime = c.serverTime(ctx)
 	return res, nil
+}
+
+// serverTime asks the API server its version once more, after the lists, and gives back the time in its response's Date header, or zero when it gave none
+// every managedFields time read was set before it by the server's own clock, so its an upper bound for them, a write time later than it is no time to trust
+func (c *ClusterCollector) serverTime(ctx context.Context) time.Time {
+	st, ok := c.Discovery.(interface{ ServerTime() (time.Time, bool) })
+	// checking if discovery doesnt read the Date header, like a fake in tests, if so the time isnt known
+	if !ok {
+		return time.Time{}
+	}
+	// checking if the server couldnt be asked, if so the time isnt known, a time from before the lists isnt an upper bound
+	if _, err := c.Discovery.ServerVersionWithContext(ctx); err != nil {
+		return time.Time{}
+	}
+	t, _ := st.ServerTime()
+	return t
 }
 
 // discover gives back every listable type the server serves, one version per API group, and the same keyed by group and kind
