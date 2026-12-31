@@ -10,7 +10,8 @@ make release-snapshot  # the release archives and Homebrew formula in dist/, unp
 make e2e-populate      # an EKS test cluster, created on demand (test/e2e/README.md)
 test/e2e/fixture.sh azure|aws|gcp   # the cloud e2e on the cloud's standing fixture cluster (test/e2e/README.md)
 make scan              # the secret scan, over the whole history
-make hooks             # turn on the secret scan before every commit and push
+make door              # the test door, the checks every new or changed test must pass (test-door.md)
+make hooks             # turn on the secret scan before every commit and push, and the test door before every push
 ```
 
 Golden tests: each `testdata/corpus/<case>/input` directory holds manifests as read from a cluster, and `expected/` holds the snapshot JSON and emitted repository. Add a case for every normalization rule or bug fix.

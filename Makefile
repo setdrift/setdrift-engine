@@ -16,7 +16,7 @@ GOVULNCHECK_VERSION   := v1.10.0
 MAX_SIZE_MIB          := 30
 
 # marks the targets as command names, not files
-.PHONY: build plugin helm-plugin test redact-gate secret-bar golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down groundtruth-gate e2e-groundtruth e2e-groundtruth-catalog
+.PHONY: build plugin helm-plugin test redact-gate secret-bar golden scan hooks door docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down groundtruth-gate e2e-groundtruth e2e-groundtruth-catalog
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -40,7 +40,10 @@ secret-bar: ## Measure the redactor on the secret corpus in testdata/corpus/secr
 scan: ## Scan the whole history for credentials, personal information and cloud identifiers (scripts/secret-scan.sh)
 	scripts/secret-scan.sh all
 
-hooks: ## Turn on the git hooks in .githooks, the secret scan before every commit and push
+door: ## Run the test door, the cheap checks every new or changed test must pass (docs/contributing/test-door.md); the pre-push hook runs it
+	go test ./internal/testguard -run '^TestDoor' -count=1
+
+hooks: ## Turn on the git hooks in .githooks, the secret scan before every commit and push, and the test door before every push
 	git config core.hooksPath .githooks
 
 golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's, and the chart's role syncer policy after a change to internal/rolesync; review the diff
@@ -51,6 +54,7 @@ golden: ## Regenerate golden files after an intended output change, and deploy/a
 
 docs: ## Write what the code can into docs/cli/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->
 	go test ./cmd/setdrift -run TestCommandPagesFlags -update
+	go test ./internal/testguard -run '^TestDoorDoc$$' -update
 
 generate: tools ## Regenerate Go code from proto/
 	PATH="$(BIN):$$PATH" $(BIN)/buf generate
@@ -63,6 +67,7 @@ lint: tools ## Lint Go and proto, and check license footers
 	go vet ./...
 	$(BIN)/buf lint
 	bash scripts/check-license-footers.sh
+	BOUNCER_BASE_REQUIRED=1 go test ./internal/testguard -run '^TestBouncerOnlyShrinks$$' -count=1
 
 vulncheck: $(BIN)/govulncheck ## Scan the built CLI for known vulnerabilities in Go and its dependencies
 	go build -o $(BIN)/setdrift-vulncheck ./cmd/setdrift

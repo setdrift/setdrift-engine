@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# refuses a push whose commits hold a credential, personal information, a cloud identifier or a personal commit address
+# refuses a push whose commits hold a credential, personal information, a cloud identifier or a personal commit address, or a test that fails the test door
 # the scan is in scripts/secret-scan.sh, make hooks turns it on
 set -euo pipefail
 zero=0000000000000000000000000000000000000000
@@ -19,6 +19,9 @@ while read -r _ local ref remote; do
   # the name being pushed is public too, so the scan reads it
   SCAN_REFS=$ref "$scan" range "$range"
 done
+
+# the test door, the cheap checks every new or changed test must pass, about a second once the test is built (docs/contributing/test-door.md)
+make -C "$(git rev-parse --show-toplevel)" --no-print-directory door
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
