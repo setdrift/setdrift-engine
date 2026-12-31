@@ -88,8 +88,9 @@ func TestAccessPolicies(t *testing.T) {
 			want := map[string]map[string][]string{
 				// exec, attach and port-forward arrive as CONNECT, a debug container as UPDATE of the subresource
 				"setdrift-agent-exec": {"pods/exec": {"CONNECT"}, "pods/attach": {"CONNECT"}, "pods/portforward": {"CONNECT"}, "pods/ephemeralcontainers": {"UPDATE"}},
-				// a TokenRequest, a legacy token Secret, and every object that holds a pod spec
-				"setdrift-agent-tokens": {"serviceaccounts/token": {"CREATE"}, "secrets": {"CREATE", "UPDATE"}, "pods": {"CREATE", "UPDATE"},
+				// a TokenRequest, a legacy token Secret, every object that holds a pod spec, and a copy of the claim
+				"setdrift-agent-tokens": {"serviceaccounts/token": {"CREATE"}, "persistentvolumeclaims": {"CREATE"}, "volumesnapshots": {"CREATE"},
+					"secrets": {"CREATE", "UPDATE"}, "pods": {"CREATE", "UPDATE"},
 					"replicationcontrollers": {"CREATE", "UPDATE"}, "deployments": {"CREATE", "UPDATE"}, "replicasets": {"CREATE", "UPDATE"},
 					"statefulsets": {"CREATE", "UPDATE"}, "daemonsets": {"CREATE", "UPDATE"}, "jobs": {"CREATE", "UPDATE"}, "cronjobs": {"CREATE", "UPDATE"}},
 			}
@@ -115,11 +116,11 @@ func TestAccessPolicies(t *testing.T) {
 					t.Errorf("%s binding %+v, want Deny on %s", name, b.Spec, name)
 				}
 			}
-			// the exec policy knows SetDrift's pods by name, the agent's or collector's and, split, the gatekeeper's
+			// the exec policy knows SetDrift's pods by the names their Deployments give them, the agent's or collector's and the gatekeeper's
 			cond := policies["setdrift-agent-exec"].Spec.MatchConditions[0].Expression
-			for _, prefix := range []string{"'setdrift-agent-'", "'setdrift-agent-gatekeeper-'"} {
-				if !strings.Contains(cond, prefix) {
-					t.Errorf("exec policy's pods %q don't name %s", cond, prefix)
+			for _, pattern := range []string{`'^setdrift-agent-[a-z0-9]{1,10}-[a-z0-9]{5}$'`, `'^setdrift-agent-gatekeeper-[a-z0-9]{1,10}-[a-z0-9]{5}$'`} {
+				if !strings.Contains(cond, pattern) {
+					t.Errorf("exec policy's pods %q don't match %s", cond, pattern)
 				}
 			}
 			// the kubelet, and only the kubelet, gets the agent's token
@@ -236,11 +237,62 @@ func TestAccessPoliciesValues(t *testing.T) {
 	if !slices.Equal(groups, []string{"acme:oncall", "acme:sre"}) {
 		t.Errorf("break-glass groups %v", groups)
 	}
-	// the tokens policy takes the agent's image repository from the values
-	policies, _, _ = renderAccess(t, "--set", "image.repository=registry.acme.example/setdrift/agent")
-	if v := policies["setdrift-agent-tokens"].Spec.Variables[1].Expression; v != `["registry.acme.example/setdrift/agent"]` {
-		t.Errorf("repos %s", v)
+	// the tokens policy takes the images, the credential arguments and the Secrets from the values
+	policies, _, failed = renderAccess(t, "--set", "image.repository=registry.acme.example/setdrift/agent", "--set", "s3.endpoint=https://minio.acme.example",
+		"--set", "s3.credentialsSecret=acme-s3", "--set", "gatekeeper.clusterIP=10.96.0.50", "--set", "enrollment.tokenKey=key")
+	if failed != "" {
+		t.Fatal(failed)
 	}
+	tokens := policies["setdrift-agent-tokens"]
+	for _, c := range []struct {
+		variable string
+		want     []string
+	}{
+		{"repos", []string{"registry.acme.example/setdrift/agent", "ghcr.io/setdrift/gatekeeper"}},
+		{"secrets", []string{"setdrift-agent-enrollment", "acme-s3"}},
+		{"claims", []string{"setdrift-agent-buffer"}},
+		{"pinned", []string{"--s3-bucket=acme-snapshots", "--s3-endpoint=https://minio.acme.example", "--gate-address=10.96.0.50:8080",
+			"--gate-canary-address=10.96.0.50:8081", "--enrollment-token-file=/var/run/setdrift-agent/enrollment/key"}},
+		{"audiences", []string{"setdrift-gatekeeper", "sts.amazonaws.com", "pods.eks.amazonaws.com", "api://AzureADTokenExchange"}},
+	} {
+		got := variable(t, tokens, c.variable)
+		for _, w := range c.want {
+			if !slices.Contains(got, w) {
+				t.Errorf("%s %v doesn't hold %s", c.variable, got, w)
+			}
+		}
+	}
+	// a value with a quote in it stays one value
+	policies, _, failed = renderAccess(t, "--set", "s3.bucket=acme's")
+	if failed != "" || !slices.Contains(variable(t, policies["setdrift-agent-tokens"], "pinned"), "--s3-bucket=acme's") {
+		t.Errorf("a quote in s3.bucket: %s", failed)
+	}
+	// past 46 letters Kubernetes cuts a pod's name, so the exec policy matches the prefix
+	long := strings.Repeat("a", 50)
+	out, err := exec.Command("helm", "template", long, "../../charts/setdrift-agent", "--namespace", "setdrift", "--set", "destination.type=dir",
+		"--set", "rbac.renderedGroupsOnly=true", "--show-only", "templates/accesspolicies.yaml").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "request.name.startsWith('"+long+"-')") {
+		t.Errorf("a 50-letter release: %v\n%s", err, out)
+	}
+}
+
+// variable gives back a policy's variable that holds a JSON list of strings
+func variable(t *testing.T, p admissionregistrationv1.ValidatingAdmissionPolicy, name string) []string {
+	t.Helper()
+	for _, v := range p.Spec.Variables {
+		if v.Name == name {
+			var got []string
+			if err := json.Unmarshal([]byte(v.Expression), &got); err != nil {
+				// a CEL list in single quotes, like the audiences
+				if err := json.Unmarshal([]byte(strings.ReplaceAll(v.Expression, "'", `"`)), &got); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+			return got
+		}
+	}
+	t.Fatalf("no variable %s", name)
+	return nil
 }
 
 // Copyright The SetDrift Authors

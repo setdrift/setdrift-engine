@@ -1,15 +1,50 @@
 {{- /* two admission policies keep SetDrift's credentials and pods to SetDrift, docs/agent/permissions.md explains them
-the tokens policy: no one but the kubelet gets a token for a SetDrift ServiceAccount, and nothing but the chart's own workloads, running the agent's image, runs with one
+the tokens policy: no one but the kubelet gets a token for a SetDrift ServiceAccount; a pod spec that runs as one, or mounts or reads the agent's claim or Secrets,
+is only the chart's own, with its images, its environment, its credential arguments and its kinds of volume, so nothing can send a credential elsewhere; and the claim can't be copied
 the exec policy: no one execs into, attaches to, port-forwards to or adds a debug container to a SetDrift pod, except a member of a break-glass group
 both need ValidatingAdmissionPolicy v1, Kubernetes 1.30 or later; older clusters install without them, and NOTES.txt says so */}}
 {{- if include "setdrift-agent.accessPolicies" . }}
 {{- $name := include "setdrift-agent.name" . }}
+{{- $gk := include "setdrift-agent.gatekeeper" . }}
 {{- $ap := .Values.accessPolicies | default dict }}
-{{- /* the agent's image repository, and on an upgrade the one the release runs now, so a policy applied after the Deployment still takes both */}}
-{{- $repos := list .Values.image.repository }}
-{{- $running := lookup "apps/v1" "Deployment" .Release.Namespace $name | default dict }}
+{{- $gkImage := dig "image" dict (.Values.gatekeeper | default dict) }}
+{{- /* the images, and the credential arguments below, as these values render them and, on an upgrade or a rollback, as the release runs them now,
+so a policy that changes after the Deployments still takes both */}}
+{{- $repos := list .Values.image.repository (dig "repository" "ghcr.io/setdrift/gatekeeper" $gkImage) }}
+{{- $runningArgs := list }}
+{{- range (list $name $gk) }}
+{{- $running := lookup "apps/v1" "Deployment" $.Release.Namespace . | default dict }}
 {{- range (dig "spec" "template" "spec" "containers" list $running) }}
 {{- $repos = append $repos (regexReplaceAll "(@sha256:[0-9a-f]+|:[^:/@]+)$" .image "") }}
+{{- $runningArgs = concat $runningArgs (.args | default list) }}
+{{- end }}
+{{- end }}
+{{- /* the arguments that say where a credential goes or where one is read from, each pinned to what the chart renders */}}
+{{- $pinnedFlags := list "--ingest-url" "--ingest-ca-file" "--s3-bucket" "--s3-endpoint" "--gate-address" "--gate-canary-address" "--gate-service" "--gate-token-file"
+  "--enrollment-token-file" "--state-file" "--service-account-keys-file" "--collector" "--collector-audience" }}
+{{- $pinned := list
+  (printf "--ingest-url=%v" .Values.ingest.url) "--ingest-ca-file=/etc/setdrift-agent/ingest-ca/ca.crt"
+  (printf "--s3-bucket=%v" .Values.s3.bucket) (printf "--s3-endpoint=%v" .Values.s3.endpoint)
+  (printf "--gate-service=%v" $gk) "--gate-token-file=/var/run/secrets/setdrift.io/gatekeeper/token"
+  (printf "--enrollment-token-file=/var/run/setdrift-agent/enrollment/%v" .Values.enrollment.tokenKey)
+  "--state-file=" "--state-file=/var/lib/setdrift-agent/state/state.json" "--service-account-keys-file=/etc/setdrift-gatekeeper/keys/jwks.json"
+  (printf "--collector=system:serviceaccount:%v:%v" .Release.Namespace $name) "--collector-audience=setdrift-gatekeeper" }}
+{{- with (dig "clusterIP" "" (.Values.gatekeeper | default dict)) }}
+{{- $pinned = concat $pinned (list (printf "--gate-address=%v:8080" .) (printf "--gate-canary-address=%v:8081" .)) }}
+{{- end }}
+{{- range $runningArgs }}
+{{- if has (regexReplaceAll "=.*$" . "") $pinnedFlags }}
+{{- $pinned = append $pinned . }}
+{{- end }}
+{{- end }}
+{{- /* every argument either binary takes from the chart */}}
+{{- $flags := concat $pinnedFlags (list "--destination" "--cluster-name" "--settle" "--interval" "--health-interval" "--buffer-dir" "--buffer-max-size" "--buffer-max-age"
+  "--key-rotation" "--s3-prefix" "--s3-region" "--s3-path-style" "--dir" "--metrics-address" "--configmaps" "--exclude-namespaces" "--exclude-kinds"
+  "--listen" "--canary-listen" "--acknowledge") }}
+{{- /* the Secrets that hold the agent's credentials, the enrollment token and the S3 keys */}}
+{{- $secrets := list .Values.enrollment.tokenSecret }}
+{{- with .Values.s3.credentialsSecret }}
+{{- $secrets = append $secrets . }}
 {{- end }}
 {{- $groups := dig "breakGlassGroups" (list "setdrift:break-glass") $ap }}
 {{- range $groups }}
@@ -20,8 +55,9 @@ both need ValidatingAdmissionPolicy v1, Kubernetes 1.30 or later; older clusters
 {{- fail (printf "accessPolicies.breakGlassGroups can't hold %q: a system: group like system:masters or system:authenticated holds identities that aren't break-glass" .) }}
 {{- end }}
 {{- end }}
-# no one but the kubelet gets a token for a SetDrift ServiceAccount: a TokenRequest, a legacy token Secret,
-# or a pod, or a workload that makes pods, that runs as one, unless it's the chart's own and runs only the agent's image
+# no one but the kubelet gets a token for a SetDrift ServiceAccount, and a pod spec that runs as one, or mounts or reads the claim with the agent's key or its Secrets,
+# runs only as the chart runs it: no command of its own, the chart's images and environment, the credential arguments the chart renders,
+# no volume beyond the kinds the chart and the clouds' identity webhooks add, and no token for another audience; the claim can't be cloned or snapshotted
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -38,7 +74,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["*"]
         operations: [CREATE]
-        resources: [serviceaccounts/token]
+        resources: [serviceaccounts/token, persistentvolumeclaims]
       - apiGroups: [""]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE]
@@ -51,13 +87,47 @@ spec:
         apiVersions: ["*"]
         operations: [CREATE, UPDATE]
         resources: [jobs, cronjobs]
+      - apiGroups: [snapshot.storage.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [volumesnapshots]
   variables:
-    # each SetDrift ServiceAccount, with the workloads, Kind/name, the chart runs as it; pods and ReplicaSets are named by their controllers
+    # SetDrift's ServiceAccounts, its claim and its Secrets
     - name: accounts
-      expression: >-
-        {'{{ $name }}': ['Deployment/{{ $name }}']}
+      expression: {{ list $name | toJson | replace "'" "''" | squote }}
+    - name: claims
+      expression: {{ list (printf "%s-buffer" $name) | toJson | replace "'" "''" | squote }}
+    - name: secrets
+      expression: {{ $secrets | uniq | toJson | replace "'" "''" | squote }}
+    # the workloads, Kind/name, that may run as them; pods and ReplicaSets are named by their controllers
+    - name: workloads
+      expression: {{ list (printf "Deployment/%s" $name) (printf "Deployment/%s" $gk) | toJson | replace "'" "''" | squote }}
     - name: repos
-      expression: {{ $repos | uniq | toJson | squote }}
+      expression: {{ $repos | uniq | toJson | replace "'" "''" | squote }}
+    - name: flags
+      expression: {{ $flags | uniq | toJson | replace "'" "''" | squote }}
+    - name: pinnedFlags
+      expression: {{ $pinnedFlags | toJson | replace "'" "''" | squote }}
+    - name: pinned
+      expression: {{ $pinned | uniq | toJson | replace "'" "''" | squote }}
+    # the environment the chart sets, and what the clouds' identity webhooks add: IRSA, EKS Pod Identity and Azure Workload Identity; GKE Workload Identity adds none
+    - name: env
+      expression: >-
+        ['POD_NAMESPACE', 'SERVICE_ACCOUNT', 'RBAC_GROUPS', 'MEMORY_LIMIT', 'AWS_ROLE_ARN', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID']
+    # the ones that say where a token is read from or sent, each pinned to the webhook's own value
+    - name: pinnedEnv
+      expression: >-
+        {'AWS_WEB_IDENTITY_TOKEN_FILE': ['/var/run/secrets/eks.amazonaws.com/serviceaccount/token'],
+         'AWS_STS_REGIONAL_ENDPOINTS': ['regional', 'legacy'],
+         'AWS_CONTAINER_CREDENTIALS_FULL_URI': ['http://169.254.170.23/v1/credentials', 'http://[fd00:ec2::23]/v1/credentials'],
+         'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE': ['/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token'],
+         'AZURE_FEDERATED_TOKEN_FILE': ['/var/run/secrets/azure/tokens/azure-identity-token'],
+         'AZURE_AUTHORITY_HOST': ['https://login.microsoftonline.com/', 'https://login.microsoftonline.com', 'https://login.microsoftonline.us/',
+           'https://login.microsoftonline.us', 'https://login.chinacloudapi.cn/', 'https://login.chinacloudapi.cn']}
+    # the audiences a projected token may be made for: the gatekeeper's, and the clouds' identity webhooks'; none is the API server's own
+    - name: audiences
+      expression: >-
+        ['setdrift-gatekeeper', 'sts.amazonaws.com', 'pods.eks.amazonaws.com', 'api://AzureADTokenExchange']
     - name: resource
       expression: request.resource.resource
     - name: spec
@@ -78,11 +148,61 @@ spec:
         variables.spec.containers +
         (has(variables.spec.initContainers) ? variables.spec.initContainers : []) +
         (has(variables.spec.ephemeralContainers) ? variables.spec.ephemeralContainers : [])
+    - name: volumes
+      expression: 'variables.spec != null && has(variables.spec.volumes) ? variables.spec.volumes : []'
+    # a pod spec that mounts or reads the claim or one of the Secrets, in a volume, a projected volume, an env reference or envFrom
+    - name: reads
+      expression: >-
+        variables.volumes.exists(v,
+          (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName in variables.claims) ||
+          (has(v.secret) && has(v.secret.secretName) && v.secret.secretName in variables.secrets) ||
+          (has(v.projected) && has(v.projected.sources) && v.projected.sources.exists(s, has(s.secret) && has(s.secret.name) && s.secret.name in variables.secrets))) ||
+        variables.containers.exists(c,
+          (has(c.env) && c.env.exists(e, has(e.valueFrom) && has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name in variables.secrets)) ||
+          (has(c.envFrom) && c.envFrom.exists(f, has(f.secretRef) && f.secretRef.name in variables.secrets)))
+    # SetDrift's: it runs as a SetDrift ServiceAccount or reads what only SetDrift may
+    - name: setdrift
+      expression: variables.account in variables.accounts || variables.reads
+    - name: badContainers
+      expression: >-
+        variables.containers.filter(c, has(c.command) || !variables.repos.exists(r, c.image.startsWith(r + ':') || c.image.startsWith(r + '@'))).map(c, c.name + ' ' + c.image)
+    - name: badEnv
+      expression: >-
+        variables.containers.map(c, (has(c.env) ? c.env : []).filter(e,
+          e.name in variables.pinnedEnv ? has(e.valueFrom) || !has(e.value) || !(e.value in variables.pinnedEnv[e.name]) :
+          !(e.name in variables.env) || (has(e.valueFrom) && !has(e.valueFrom.fieldRef) && !has(e.valueFrom.resourceFieldRef))
+        ).map(e, c.name + ' ' + e.name)).flatten() +
+        variables.containers.map(c, (has(c.envFrom) ? c.envFrom : []).filter(f,
+          !has(f.secretRef) || !(f.secretRef.name in variables.secrets) || has(f.prefix)
+        ).map(f, c.name + ' envFrom')).flatten()
+    - name: badArgs
+      expression: >-
+        variables.containers.map(c, (has(c.args) ? c.args : []).filter(a,
+          !a.matches('^--[a-z0-9-]+=') || !(a.substring(0, a.indexOf('=')) in variables.flags) ||
+          (a.substring(0, a.indexOf('=')) in variables.pinnedFlags && !(a in variables.pinned))
+        ).map(a, c.name + ' ' + a)).flatten()
+    - name: badVolumes
+      expression: >-
+        variables.volumes.filter(v, !(has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) ||
+          (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName in variables.claims) ||
+          (has(v.secret) && has(v.secret.secretName) && v.secret.secretName in variables.secrets) ||
+          (has(v.projected) && has(v.projected.sources) && v.projected.sources.all(s, has(s.configMap) || has(s.downwardAPI) || has(s.clusterTrustBundle) ||
+            (has(s.secret) && has(s.secret.name) && s.secret.name in variables.secrets) ||
+            (has(s.serviceAccountToken) && (!has(s.serviceAccountToken.audience) || s.serviceAccountToken.audience == '' || s.serviceAccountToken.audience in variables.audiences))))
+        )).map(v, v.name)
     - name: tokenAnnotation
       expression: >-
         variables.resource == 'secrets' && has(object.metadata.annotations) &&
         'kubernetes.io/service-account.name' in object.metadata.annotations ?
         object.metadata.annotations['kubernetes.io/service-account.name'] : ''
+    # the claim a new claim or a snapshot copies
+    - name: copies
+      expression: >-
+        variables.resource == 'persistentvolumeclaims' ?
+          (has(object.spec.dataSource) && object.spec.dataSource.kind == 'PersistentVolumeClaim' && object.spec.dataSource.name in variables.claims) ||
+          (has(object.spec.dataSourceRef) && object.spec.dataSourceRef.kind == 'PersistentVolumeClaim' && object.spec.dataSourceRef.name in variables.claims) :
+        variables.resource == 'volumesnapshots' ?
+          has(object.spec.source.persistentVolumeClaimName) && object.spec.source.persistentVolumeClaimName in variables.claims : false
   validations:
     # the kubelet asks for the token of each pod it runs, as system:node:<node>, and the node authorizer lets it ask only for its own pods
     - expression: >-
@@ -95,22 +215,36 @@ spec:
       reason: Forbidden
       messageExpression: >-
         'a token Secret for the SetDrift ServiceAccount ' + variables.tokenAnnotation + ' is refused, no one but the kubelet gets its token'
-    - expression: >-
-        !(variables.account in variables.accounts) ||
-        variables.resource in ['pods', 'replicasets'] || (object.kind + '/' + object.metadata.name) in variables.accounts[variables.account]
+    - expression: '!variables.copies'
       reason: Forbidden
       messageExpression: >-
-        object.kind + ' ' + object.metadata.name + ' runs as the SetDrift ServiceAccount ' + variables.account +
-        ', which only ' + variables.accounts[variables.account].join(', ') + ' may'
+        object.kind + ' ' + object.metadata.name + ' copies the claim ' + variables.claims.join(', ') + ', which holds the agent\'s signing key'
     - expression: >-
-        !(variables.account in variables.accounts) ||
-        variables.containers.all(c, !has(c.command) && variables.repos.exists(r, c.image.startsWith(r + ':') || c.image.startsWith(r + '@')))
+        !variables.setdrift || variables.resource in ['pods', 'replicasets'] || (object.kind + '/' + object.metadata.name) in variables.workloads
       reason: Forbidden
       messageExpression: >-
-        object.kind + ' ' + object.metadata.name + ' runs as the SetDrift ServiceAccount ' + variables.account +
-        ', so each container must run the agent image (' + variables.repos.join(', ') + ') with its own command; refused: ' +
-        variables.containers.filter(c, has(c.command) || !variables.repos.exists(r, c.image.startsWith(r + ':') || c.image.startsWith(r + '@'))).map(c, c.name + ' ' + c.image).join(', ') +
-        '. A sidecar injector (a service mesh, an agent) must skip this namespace. After a helm upgrade that changed image.repository, run the same upgrade again: the policy takes the new repository a moment after the Deployment is refused'
+        object.kind + ' ' + object.metadata.name + ' runs as a SetDrift ServiceAccount or reads its claim or Secrets, which only ' + variables.workloads.join(', ') + ' may'
+    - expression: '!variables.setdrift || size(variables.badContainers) == 0'
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so each container runs a SetDrift image (' + variables.repos.join(', ') + ') with its own command; refused: ' +
+        variables.badContainers.join(', ') + '. A sidecar injector (a service mesh, an agent) must skip this namespace.' +
+        ' After a helm upgrade that changed an image repository, run the same upgrade again: the policy takes the new one a moment after the Deployment is refused'
+    - expression: '!variables.setdrift || size(variables.badEnv) == 0'
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so its environment is the chart\'s and the identity webhooks\', which could otherwise send a token elsewhere; refused: ' +
+        variables.badEnv.join(', ')
+    - expression: '!variables.setdrift || size(variables.badArgs) == 0'
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so each argument is one the chart renders, as --flag=value, and where a credential goes is the chart\'s; refused: ' +
+        variables.badArgs.join(', ') + '. After a helm upgrade that changed ingest.url, s3.bucket, s3.endpoint, enrollment.tokenKey or gatekeeper.clusterIP, run the same upgrade again'
+    - expression: '!variables.setdrift || size(variables.badVolumes) == 0'
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so its volumes are emptyDir, ConfigMap, downward API, its own claim and Secrets, and tokens for its own audiences; refused: ' +
+        variables.badVolumes.join(', ')
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -124,7 +258,7 @@ spec:
 ---
 # no one execs into, attaches to, port-forwards to or adds a debug container to a SetDrift pod, the agent's, the collector's or the gatekeeper's,
 # except a member of a group in accessPolicies.breakGlassGroups; exec, attach and port-forward arrive as CONNECT, a debug container as UPDATE
-# a CONNECT carries the pod's name and not the pod, so the policy knows SetDrift's pods by their names, which their Deployments' names start
+# a CONNECT carries the pod's name and not the pod, so the policy knows SetDrift's pods by the names their Deployments give them, <Deployment>-<hash>-<5 letters>
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -149,10 +283,13 @@ spec:
   matchConditions:
     - name: setdrift-pod
       expression: >-
-        request.name.startsWith('{{ $name }}-') || request.name.startsWith('{{ include "setdrift-agent.gatekeeper" . }}-')
+        {{- range $i, $d := list $name $gk }}
+        {{- /* a Deployment's pod is <name>-<pod-template-hash>-<5 letters>; past 46 letters Kubernetes cuts the name, so the prefix stands in */}}
+        {{ if $i }}|| {{ end }}{{ if le (len $d) 46 }}request.name.matches('^{{ $d }}-[a-z0-9]{1,10}-[a-z0-9]{5}$'){{ else }}request.name.startsWith('{{ $d }}-'){{ end }}
+        {{- end }}
   variables:
     - name: breakGlass
-      expression: {{ $groups | toJson | squote }}
+      expression: {{ $groups | toJson | replace "'" "''" | squote }}
   validations:
     - expression: >-
         has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in variables.breakGlass)

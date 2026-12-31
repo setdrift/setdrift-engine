@@ -109,10 +109,17 @@ The chart makes two ValidatingAdmissionPolicies of its own, each with a binding 
 
 | Policy | Refuses |
 |---|---|
-| `setdrift-agent-tokens` | A token for the agent's ServiceAccount from anyone but the kubelet, like `kubectl create token setdrift-agent`. A legacy token Secret for it. A Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or ReplicationController that runs as it, unless it's the chart's Deployment, or a pod or ReplicaSet made from it, and every container runs the agent's image repository with the image's own command. A copy made with `kubectl debug --copy-to` too |
+| `setdrift-agent-tokens` | A token for the agent's ServiceAccount from anyone but the kubelet, like `kubectl create token setdrift-agent`, and a legacy token Secret for it. A clone or snapshot of the claim that holds the agent's signing key. A pod or workload that runs as the agent's ServiceAccount, or mounts or reads that claim, the enrollment Secret or `s3.credentialsSecret`, unless it runs as the chart runs it (see below). A copy made with `kubectl debug --copy-to` too |
 | `setdrift-agent-exec` | `kubectl exec`, `attach`, `port-forward` and `debug` in the agent's pod, and the collector's and the gatekeeper's in the guarded install, from anyone outside a break-glass group. The first three arrive as `CONNECT`, a debug container as an `UPDATE` of `pods/ephemeralcontainers` |
 
-The kubelet gets each pod's token for itself, as `system:node:<node>`, so SetDrift's pods still start. A sidecar injector, like a service mesh's, can't add a container to the agent's pod, so keep it out of the release's namespace. The exec policy knows SetDrift's pods by their names, which start with the release's name, so in a namespace you share it covers any pod whose name starts the same way.
+Running as the chart runs it means it's the chart's Deployment, the agent's or the gatekeeper's, or a ReplicaSet or pod made from one, and every container has these.
+
+- A SetDrift image repository, with the image's own command.
+- Only the chart's environment and what the clouds' identity webhooks add, for IRSA, EKS Pod Identity and Azure Workload Identity. A variable that says where a token is read from or sent, like `AWS_CONTAINER_CREDENTIALS_FULL_URI` or `AZURE_AUTHORITY_HOST`, has the webhook's own value. So `AWS_ENDPOINT_URL_STS`, `HTTPS_PROXY`, `SSL_CERT_FILE` or `GCE_METADATA_HOST` can't send a token or a snapshot elsewhere. `envFrom` names only `s3.credentialsSecret`.
+- Only arguments the chart renders, each as `--flag=value`. Where a credential goes or is read from, like `--ingest-url`, `--s3-endpoint`, `--gate-address` or `--enrollment-token-file`, is what the chart renders.
+- Only `emptyDir`, ConfigMap, downward API, its own claim and Secrets, and projected tokens for its own audiences (`setdrift-gatekeeper`, `sts.amazonaws.com`, `pods.eks.amazonaws.com` and `api://AzureADTokenExchange`).
+
+The kubelet gets each pod's token for itself, as `system:node:<node>`, so SetDrift's pods still start. A sidecar injector, like a service mesh's, can't add a container to the agent's pod, so keep it out of the release's namespace. The exec policy knows SetDrift's pods by the names their Deployments give them, like `setdrift-agent-5d66db6984-wh85j`, so another pod in a namespace you share isn't covered. A release name longer than 46 letters is matched by its start, since Kubernetes cuts those pods' names.
 
 ### Break-glass
 
@@ -130,6 +137,8 @@ kubectl -n setdrift exec deploy/setdrift-agent --as=$(kubectl auth whoami -o jso
 | Impersonating the agent, with `impersonate` on its ServiceAccount or on the user `system:serviceaccount:setdrift:setdrift-agent` | The API server acts as the agent before admission sees the request. Grant `impersonate` only to cluster admins |
 | `nodes/proxy`, the kubelet's API | It execs into any pod on the node without the API server. The agent's own check refuses it for the agent. Grant it to no one else who doesn't need it |
 | The cloud's access to a node, like SSH, AWS Systems Manager, `az vmss run-command` or GKE's node SSH | It runs on the node, outside Kubernetes |
+| A pod that mounts the node's disk, with `hostPath` | It reads any volume on the node. Refuse it with Pod Security admission's `baseline` level on the namespace |
+| Changing the Secrets or ConfigMaps the pods read, like the gatekeeper's signing keys or `s3.credentialsSecret` | It needs `update` on them, which you grant. Keep it to cluster admins |
 | Deleting or changing the policies | A cluster admin can. Keep `validatingadmissionpolicies` writes to cluster admins |
 | Kubernetes older than 1.30 | ValidatingAdmissionPolicy is v1 from 1.30. On an older cluster the chart installs without them and its notes say so |
 

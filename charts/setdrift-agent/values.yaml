@@ -184,7 +184,7 @@ networkPolicy:
   extraEgress: []
 
 accessPolicies:
-  # Make two admission policies, on Kubernetes 1.30 or later: one lets no one but the kubelet get a token for SetDrift's ServiceAccounts, and runs nothing as them but the chart's own workloads with the agent's image,
+  # Make two admission policies, on Kubernetes 1.30 or later: one lets no one but the kubelet get a token for SetDrift's ServiceAccounts, and runs nothing as them, or with the agent's claim or Secrets, but the chart's own workloads as the chart renders them,
   # the other refuses exec, attach, port-forward and debug containers in SetDrift's pods; false leaves both out, and older clusters install without them, which NOTES.txt says
   enabled: true
   # Groups whose members may still exec, attach, port-forward and debug SetDrift's pods, the break-glass path; never a system: group

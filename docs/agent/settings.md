@@ -455,7 +455,7 @@ Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.r
 
 *on/off · default on*
 
-Makes the two admission policies that let no one but the kubelet get a token for the agent's ServiceAccount, and refuse exec, attach, port-forward and debug containers in SetDrift's pods. Needs Kubernetes 1.30 or later. An older cluster installs without them. See [Tokens and exec](permissions.md#tokens-and-exec).
+Makes the two admission policies that let no one but the kubelet get a token for the agent's ServiceAccount, run nothing with it or with the agent's claim or Secrets but the chart's own pods, and refuse exec, attach, port-forward and debug containers in SetDrift's pods. Needs Kubernetes 1.30 or later. An older cluster installs without them. See [Tokens and exec](permissions.md#tokens-and-exec).
 
 ```sh
 --set accessPolicies.enabled=false
