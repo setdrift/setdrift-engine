@@ -155,6 +155,21 @@ nestedtag() {
   both "leaks above in a commit or tag message" "tag inside a tag" outer
 }
 
+# denylist entry $1 with its words joined by $2, in any case, as a branch, a tag or a path $3
+joined() {
+  local value=$street
+  [[ $1 == 1 ]] && value=$name
+  value=${value// /$2}
+  repo && surface "$(tr '[:upper:]' '[:lower:]' <<<"$value")" "$3"
+  both "denylist entry $1 is in $(found "$3")" "entry $1 joined by $2 in $3"
+}
+
+# names sharing only some words with an entry pass
+unrelated() {
+  repo && git checkout -qb shop/12-fixture-park && commit shop/12_Fixture/a.txt && git tag v1-fixture.lane
+  passes "unrelated branch, tag and path"
+}
+
 # a personal tagger address
 taggeraddress() {
   repo && commit a.txt && GIT_COMMITTER_EMAIL=acme@acme.example.com git tag -a v1 -m release
@@ -246,6 +261,13 @@ done
 for where in content message author committer tagger path; do
   run denied 4 "$street" "$where"
 done
+for where in branch tagname path; do
+  for separator in - _ . /; do
+    run joined 4 "$separator" "$where"
+  done
+  run joined 1 - "$where"
+done
+run unrelated
 for where in author committer; do
   run displayname "$where"
 done

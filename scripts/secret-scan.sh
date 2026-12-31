@@ -11,6 +11,7 @@
 #      the denylist comes from the PII_DENYLIST variable, one entry a line, which CI sets from the PII_DENYLIST secret
 #      without the variable it comes from the file setdrift/pii-denylist under XDG_CONFIG_HOME, else under ~/.config
 #      a match names the entry by its number, never by its text, as CI logs on a public repository are public
+#      in ref names and file paths an entry of two or more words matches with -, _, . or / between the words too
 #      one exception, a public display name may be the whole of a commit's author or committer name, as GitHub writes it on every squash merge
 #      that is an entry of two or more words with no digit or @, so a phone number, email or street address never passes
 #   3. every commit's author and committer address, and every annotated tag's tagger address, must be a GitHub no-reply address
@@ -144,6 +145,10 @@ if [[ -n $list ]]; then
   added >"$tmp/added"
   # found_in looks for the entry in a file, a second time byte by byte, since a binary's bytes can stop the first
   found_in() { grep -qaiF -- "$entry" "$1" || LC_ALL=C grep -qaiF -- "$entry" "$1"; }
+  # spaced writes its input with each run of separators as one space, so a name reads the same however its words are joined
+  spaced() { LC_ALL=C tr '_./-' '    ' | LC_ALL=C tr -s ' '; }
+  spaced <"$tmp/paths" >"$tmp/spacedpaths"
+  spaced <"$tmp/refnames" >"$tmp/spacedrefnames"
   n=0
   # going through the entries, numbering each, skipping blank lines and # comments
   while IFS= read -r entry; do
@@ -151,13 +156,20 @@ if [[ -n $list ]]; then
     entry=${entry%$'\r'}
     [[ -z $entry || $entry == \#* ]] && continue
     n=$((n + 1))
+    # the entry spaced the same way, without a space at either end
+    words=$(printf '%s' "$entry" | spaced)
+    words=${words# }
+    words=${words% }
     # checking if the entry is in the lines being added
     if found_in "$tmp/added"; then
       fail "denylist entry $n is in what would be committed or pushed"
     fi
     # the refusal says where the entry is, so it can be found without its text
     for found in "names:an author or committer address, or a tagger" "messages:a commit or tag message" "paths:a file path" "refnames:a branch or tag name"; do
-      if found_in "$tmp/${found%%:*}"; then
+      surface=${found%%:*}
+      # checking if the entry is there as written, or for a path or ref name of two or more words, however they are joined
+      if found_in "$tmp/$surface" ||
+        { [[ $words == *" "* && ($surface == paths || $surface == refnames) ]] && entry=$words found_in "$tmp/spaced$surface"; }; then
         fail "denylist entry $n is in ${found#*:}"
       fi
     done
