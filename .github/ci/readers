@@ -8,6 +8,7 @@ internal/rawerr
 internal/testguard
 internal/uplink
 pkg/capability
+pkg/cloudread
 pkg/finding
 test/e2e
 test/e2e/groundtruth
