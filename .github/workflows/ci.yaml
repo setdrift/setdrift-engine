@@ -8,6 +8,7 @@
 # runs on main save the cache, every other run, like pull requests, Dependabot and the release tag, restores the copy from main and never writes one
 # tests run through scripts/ci-test.sh, every package uncached and shuffled on main, the release tag and runs by hand
 # a pull request runs only the packages its change can affect, a pull request labeled ci-full runs everything, as main does, from its next push
+# every test runs under strace in CI, and one that reads another package's source fails the run unless .github/ci/readers lists it
 # a full run of a branch now is gh workflow run ci --ref <branch>
 # the release job in release.yaml builds what it publishes without any cache
 
@@ -39,8 +40,6 @@ env:
   # pr runs only the packages a pull request's change can affect, full runs every test, see scripts/ci-test.sh
   # a release calls this workflow from its tag push, so its event is push and it runs in full
   TEST_MODE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-full') && 'pr' || 'full' }}
-  # reuse takes a hermetic package's result from an earlier push's cache, off until the repo variable CI_TEST_REUSE is on, or for a pull request labeled ci-reuse
-  TEST_REUSE: ${{ vars.CI_TEST_REUSE == 'on' || contains(github.event.pull_request.labels.*.name, 'ci-reuse') }}
 
 jobs:
   # tells whether the change can affect the release archives
@@ -244,14 +243,6 @@ jobs:
             ~/go/pkg/mod
           key: go-test-${{ hashFiles('go.sum') }}
           restore-keys: go-test-
-      # with reuse on, the Go cache entries this shard's earlier pushes added, the newest first, see scripts/ci-test.sh
-      # a pull request's caches are scoped to its merge ref, so main and other pull requests never read them
-      - if: env.TEST_MODE == 'pr' && env.TEST_REUSE == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-delta
-          key: go-delta-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: go-delta-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
       - name: Test
         env:
           SHARD: race (${{ matrix.shard }})
@@ -277,12 +268,6 @@ jobs:
           if [ -n "$RUN" ]; then filter+=("-run=$RUN"); fi
           if [ -n "$SKIP" ]; then filter+=("-skip=$SKIP"); fi
           scripts/ci-test.sh -race "-timeout=$TIMEOUT" "${filter[@]}" "${packages[@]}"
-      # saved when the tests passed or failed, so the next push reruns only what changed and what failed, and only when this run added entries
-      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.TEST_REUSE == 'true' && env.GO_DELTA_NEW == '1' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-delta
-          key: go-delta-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # the tests testguard.Heavy skips under -race, which finds nothing in their one goroutine and runs them about ten times slower, so they run here without it
   # every test of these packages runs, the heavy ones with them, so a skipped test is never left untested
@@ -307,14 +292,6 @@ jobs:
             ~/go/pkg/mod
           key: go-test-${{ hashFiles('go.sum') }}
           restore-keys: go-test-
-      # with reuse on, the Go cache entries this job's earlier pushes added, the newest first, see scripts/ci-test.sh
-      # a pull request's caches are scoped to its merge ref, so main and other pull requests never read them
-      - if: env.TEST_MODE == 'pr' && env.TEST_REUSE == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-delta
-          key: go-delta-heavy-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: go-delta-heavy-${{ hashFiles('go.sum') }}-
       # every package whose tests import internal/testguard, the only way a test skips under race, so a package is in it the moment it marks its first
       # internal/testguard's ci_test.go pins this script, and fails if this list stops matching that, or if a test finds another way to skip under race
       - name: Heavy tests without race
@@ -322,12 +299,6 @@ jobs:
           packages=$(go list -f '{{range .TestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}{{range .XTestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}' ./... | sort -u)
           echo "$packages"
           scripts/ci-test.sh -timeout=20m $packages
-      # saved when the tests passed or failed, so the next push reruns only what changed and what failed, and only when this run added entries
-      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.TEST_REUSE == 'true' && env.GO_DELTA_NEW == '1' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-delta
-          key: go-delta-heavy-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
   # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it

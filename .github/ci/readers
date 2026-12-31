@@ -1,0 +1,14 @@
+# packages whose tests read another package's Go source or folder, they run on every pull request change
+# scripts/ci-readers.sh fails a CI run when a test reads like that and its package isnt here
+cmd/gatekeeper
+cmd/setdrift
+internal/cputime
+internal/gatekeeper/contract
+internal/rawerr
+internal/testguard
+internal/uplink
+pkg/capability
+pkg/finding
+test/e2e
+test/e2e/groundtruth
+test/e2e/groundtruth/compare
