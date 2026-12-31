@@ -44,7 +44,7 @@ The predefined role **Kubernetes Engine Cluster Viewer** (`roles/container.clust
 The predefined roles cover most of it:
 
 - **Kubernetes Engine Viewer** (`roles/container.viewer`) covers `export` and `diff` except Secrets, which it does not include: they are skipped and named. Add `container.secrets.list` with a custom role to read them.
-- **Kubernetes Engine Developer** (`roles/container.developer`) covers `verify`. It also allows real changes, so for a read-mostly account use Kubernetes RBAC as above.
+- **Kubernetes Engine Developer** (`roles/container.developer`) covers `verify` except RBAC objects (Roles, RoleBindings, ClusterRoles, ClusterRoleBindings) and admission webhook configurations. It also allows real changes, so for a read-mostly account use Kubernetes RBAC as above.
 
 ## Templates
 

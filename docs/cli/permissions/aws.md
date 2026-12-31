@@ -80,10 +80,10 @@ EKS turns an IAM identity into a Kubernetes user through an access entry (or, on
 
   | Access policy | Covers |
   |---|---|
-  | `AmazonEKSViewPolicy` | `export` and `diff`, except Secrets and RBAC objects, which are skipped and named (like Kubernetes' `view`) |
+  | `AmazonEKSViewPolicy` | `export` and `diff` for the namespaced built-in types, like pods, deployments, services and config maps. Secrets, RBAC objects (Roles, RoleBindings), PodTemplates, nodes, cluster-scoped types other than namespaces (like storage classes and persistent volumes) and custom resources are skipped and named |
   | `AmazonEKSAdminViewPolicy` | `export` and `diff`, everything including Secrets (their values are dropped as soon as they are read) |
   | `AmazonEKSSecretReaderPolicy` | Secrets only, so with `AmazonEKSViewPolicy` `export` reads Secrets too |
-  | `AmazonEKSEditPolicy` | `verify` (it allows `patch`), except RBAC objects |
+  | `AmazonEKSEditPolicy` | `verify` (it allows `patch`) for the namespaced built-in types, except RBAC objects, ResourceQuotas, LimitRanges, Endpoints, EndpointSlices and PodTemplates. It doesn't cover cluster-scoped types or custom resources |
 
 - **Kubernetes groups** on the access entry, bound with a RoleBinding or ClusterRoleBinding to a role of your own, such as `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md). This is the way to grant exactly what SetDrift uses, and only that.
 
