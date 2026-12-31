@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -397,6 +398,30 @@ func TestRESTMapperNoGroups(t *testing.T) {
 	_, err = RESTMapper(context.Background(), c)
 	if err == nil || err.Error() != "discovering API resources: the API server lists no API groups" {
 		t.Errorf("error %v", err)
+	}
+}
+
+// check that the API server's time is read from its responses' Date header, not this machine's clock
+func TestServerTime(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/version", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Date", "Fri, 25 Dec 2026 14:00:00 GMT")
+		_ = json.NewEncoder(w).Encode(map[string]string{"gitVersion": "v1.36.0"})
+	})
+	s := httptest.NewServer(mux)
+	defer s.Close()
+	c, err := New(&rest.Config{Host: s.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.ServerTime(); ok {
+		t.Error("server time known before any response")
+	}
+	if _, err := c.ServerVersionWithContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := c.ServerTime(); !ok || !got.Equal(time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)) {
+		t.Errorf("server time %v %v, want the Date header's 2026-12-25 14:00 UTC", got, ok)
 	}
 }
 

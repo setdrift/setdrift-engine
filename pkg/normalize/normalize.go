@@ -163,7 +163,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		// invoking fieldManagers to keep who wrote the object and when, before any rule removes a finalizer an entry may own, its defined below
 		o.FieldManagers = fieldManagers(o)
 		// invoking pruneControllerFields to remove the fields only controllers own, its defined in managedfields.go
-		pruneControllerFields(o, controllers)
+		// invoking editControllers to add the platform's managers on a platform's object someone changed, so only the change stays, its defined in platformedit.go
+		pruneControllerFields(o, editControllers(controllers, o))
 		// checking if its a claim and source defaults are kept, if so pvcDefaultsKeeping keeps its storage class, its defined in defaults.go
 		// otherwise the kind's rules from the table above run
 		if gk := o.GroupVersionKind().GroupKind(); gk == pvcGK && n.KeepSourceDefaults {
@@ -223,6 +224,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		for _, f := range []string{"annotations", "labels", "finalizers"} {
 			dropEmpty(o.Object, "metadata", f)
 		}
+		// invoking platformEdit to trim a built-in namespace to its metadata and name the fields a platform's changed object keeps, its defined in platformedit.go
+		platformEdit(o)
 	}
 	return objs, nil, nil
 }

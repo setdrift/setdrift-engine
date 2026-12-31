@@ -65,8 +65,9 @@ func TestPlatform(t *testing.T) {
 		{"VPC CNI CRD", mk("apiextensions.k8s.io/v1", "CustomResourceDefinition", "policyendpoints.networking.k8s.aws", nil, "kubectl-client-side-apply", "kube-apiserver"), true},
 		{"own CRD", mk("apiextensions.k8s.io/v1", "CustomResourceDefinition", "widgets.example.com", nil, "kubectl-client-side-apply", "kube-apiserver"), false},
 		{"own ClusterRole", mk("rbac.authorization.k8s.io/v1", "ClusterRole", "reader", nil, "kubectl-client-side-apply"), false},
-		// the namespaces Kubernetes creates in every cluster, even once kubectl applied them, are the cluster's own
-		{"built-in namespace", mk("v1", "Namespace", "kube-system", nil, "kubectl"), true},
+		// the namespaces Kubernetes creates in every cluster are the cluster's own while no one set a label or annotation on them, see TestBuiltinNamespaceEdit
+		{"built-in namespace", mk("v1", "Namespace", "kube-system", nil, "kube-apiserver"), true},
+		{"built-in namespace kubectl wrote with no fields known", mk("v1", "Namespace", "kube-system", nil, "kubectl"), true},
 		{"own namespace", mk("v1", "Namespace", "shop", nil, "kubectl"), false},
 		{"no managers", mk("v1", "ConfigMap", "x", nil), false},
 		{"aws-auth as EKS wrote it", inKubeSystem(mk("v1", "ConfigMap", "aws-auth", nil, "Kubernetes Java Client")), true},
