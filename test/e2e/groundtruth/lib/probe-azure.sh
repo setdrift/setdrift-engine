@@ -21,13 +21,27 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../azure-guard.sh"
 # gt_az_refuse takes a reason and prints it as a refusal
 gt_az_refuse() { say "REFUSED: $*"; }
 
-# gt_az_node_proof prints, one to a line, the fixture's node resource group, the cluster's resource id and the group's managedBy,
-# refusing any group but the one AKS manages for setdrift-fixture, see guard_node_rg_proof
+# gt_az_probe_cluster prints the cluster and resource group a probe reads, one to a line, the fixture, or while run.sh names one in
+# GT_AZURE_PROBE_CLUSTER, the per-run AKS Automatic cluster of aks.sh in setdrift-e2e-testing-rg, refusing any other
+gt_az_probe_cluster() {
+  local cl=${GT_AZURE_PROBE_CLUSTER:-}
+  if [[ -z $cl ]]; then
+    [[ $gt_az_cluster == setdrift-fixture && $gt_az_rg == setdrift-fixtures-rg ]] ||
+      { gt_az_refuse "$gt_az_cluster in $gt_az_rg is not the fixture, setdrift-fixture in setdrift-fixtures-rg"; return 1; }
+    printf '%s\n%s\n' "$gt_az_cluster" "$gt_az_rg"
+    return 0
+  fi
+  [[ $cl =~ ^sd-azure-auto-[0-9]{14}[0-9a-f]{4}-aks$ ]] ||
+    { gt_az_refuse "$cl is not a per-run AKS Automatic cluster of aks.sh, sd-azure-auto-<run>-aks"; return 1; }
+  printf '%s\n%s\n' "$cl" "$e2e_group"
+}
+
+# gt_az_node_proof prints, one to a line, the node resource group of the cluster the probe reads, the cluster's resource id and the group's managedBy,
+# refusing any group but the one AKS manages for that cluster, see guard_node_rg_proof
 gt_az_node_proof() {
-  local p
-  [[ $gt_az_cluster == setdrift-fixture && $gt_az_rg == setdrift-fixtures-rg ]] ||
-    { gt_az_refuse "$gt_az_cluster in $gt_az_rg is not the fixture, setdrift-fixture in setdrift-fixtures-rg"; return 1; }
-  p=$(guard_node_rg_proof "$gt_az_sub" "$gt_az_rg" "$gt_az_cluster" gt_az_refuse) || return 1
+  local p c
+  c=$(gt_az_probe_cluster) || return 1
+  p=$(guard_node_rg_proof "$gt_az_sub" "$(sed -n 2p <<<"$c")" "$(sed -n 1p <<<"$c")" gt_az_refuse) || return 1
   sed -n '2,4p' <<<"$p"
 }
 
@@ -71,10 +85,12 @@ probe_ingress_exposure() {
   jq -c '{ingress: .}' <<<"$ing"
 }
 
-# probe_cluster_platform reads the fixture from the AKS API, whose network profile names its plugin and mode
+# probe_cluster_platform reads the cluster from the AKS API, the fixture or the per-run Automatic one, whose network profile names its plugin and mode
 probe_cluster_platform() {
   local c
-  c=$(gt_read "the AKS cluster" gt_az aks show -g "$gt_az_rg" -n "${GT_AZURE_PROBE_CLUSTER:-$gt_az_cluster}") || return 1
+  local which
+  which=$(gt_az_probe_cluster) || return 1
+  c=$(gt_read "the AKS cluster" gt_az aks show -g "$(sed -n 2p <<<"$which")" -n "$(sed -n 1p <<<"$which")") || return 1
   jq -c '{cluster: .}' <<<"$c"
 }
 

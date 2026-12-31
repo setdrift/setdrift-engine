@@ -16,6 +16,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 
+	"setdrift.io/setdrift-engine/internal/retry"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
@@ -93,15 +94,17 @@ func (a *httpARM) Get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return &tokenError{err: err}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return err
-	}
-	// signing the request with the token and asking for JSON
-	req.Header.Set("Authorization", "Bearer "+tok.Token)
-	req.Header.Set("Accept", "application/json")
-	// sending the request
-	resp, err := a.client.Do(req)
+	// sending the request, again after a 429 or 503 as long as ARM's Retry-After asks, invoking retry.Do, its defined in internal/retry/retry.go
+	resp, err := retry.Do(ctx, func() (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		// signing the request with the token and asking for JSON
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		req.Header.Set("Accept", "application/json")
+		return a.client.Do(req)
+	})
 	if err != nil {
 		return err
 	}

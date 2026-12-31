@@ -21,8 +21,9 @@ func helmRBAC(t *testing.T, chart, values string, sets ...string) (*rbacv1.Clust
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm isn't installed")
 	}
+	// these tests are of the install-time lookup, the fallback with rbac.syncRoles=false; rolesync_test.go tests the role syncer's
 	args := []string{"template", "setdrift-agent", chart, "--namespace", "setdrift", "--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots",
-		"--show-only", "templates/rbac.yaml"}
+		"--set", "rbac.syncRoles=false", "--show-only", "templates/rbac.yaml"}
 	if values != "" {
 		args = append(args, "-f", values)
 	}
@@ -108,7 +109,7 @@ func TestRBACRenderedGroups(t *testing.T) {
 	}
 }
 
-// check that with a cluster the chart grants every CRD's group, but not aks.clusterconfig.azure.com, not a group an aggregated API serves unless it's opted in,
+// check that with a cluster the chart names the resources of each CRD's group, but not aks.clusterconfig.azure.com, not a group an aggregated API serves unless it's opted in,
 // and not rbac.renderedGroups, which stand in only without one
 func TestRBACLookupGroups(t *testing.T) {
 	values := writeValues(t, `fakeLookup:
@@ -119,16 +120,28 @@ func TestRBACLookupGroups(t *testing.T) {
     items:
       - spec:
           group: shop.acme.example.com
+          names:
+            plural: orders
       - spec:
           group: cilium.io
+          names:
+            plural: ciliumnetworkpolicies
       - spec:
           group: aks.clusterconfig.azure.com
+          names:
+            plural: extensionconfigs
       - spec:
           group: clusterconfig.azure.com
+          names:
+            plural: fluxconfigs
       - spec:
           group: usage.acme.example.com
+          names:
+            plural: usages
       - spec:
           group: console.acme.example.com
+          names:
+            plural: consoles
   apiServices:
     items:
       - spec:
@@ -144,8 +157,9 @@ func TestRBACLookupGroups(t *testing.T) {
             namespace: acme
             name: console-api
 rbac:
-  extraApiGroups:
-    - console.acme.example.com
+  extraApiResources:
+    - group: console.acme.example.com
+      resource: consoles
 `)
 	role, out := helmRBAC(t, withLookups(t), values)
 	if role == nil {
@@ -157,9 +171,14 @@ rbac:
 			t.Errorf("with a cluster the ClusterRole doesn't grant the CRD group %s: %v", g, groups)
 		}
 	}
-	// console.acme.example.com is aggregated too, but opted in with rbac.extraApiGroups
+	// console.acme.example.com is aggregated too, and its one resource opted in with rbac.extraApiResources is named alone, never "*"
+	for _, r := range role.Rules {
+		if slices.Contains(r.APIGroups, "console.acme.example.com") && (len(r.APIGroups) != 1 || !slices.Equal(r.Resources, []string{"consoles"})) {
+			t.Errorf("the aggregated resource opted in is granted as %+v", r)
+		}
+	}
 	if !slices.Contains(groups, "console.acme.example.com") {
-		t.Errorf("the ClusterRole doesn't grant the aggregated group opted in: %v", groups)
+		t.Errorf("the ClusterRole doesn't grant the aggregated resource opted in: %v", groups)
 	}
 	// usage.acme.example.com has a CRD, but an APIService hands it to a Service, so it's opt-in
 	for _, g := range []string{"aks.clusterconfig.azure.com", "clusterconfig.azure.com", "eks.amazonaws.com", "usage.acme.example.com"} {
@@ -172,16 +191,13 @@ rbac:
 // check that "" and "*" are refused in each list of groups, since either would reach pod and node subresources like nodes/proxy, and so is each group the agent never reads
 func TestRBACRefusesWildcards(t *testing.T) {
 	for _, c := range []struct{ values, want string }{
-		{"rbac:\n  extraApiGroups: [\"\"]\n", `can't hold "" or "*"`},
-		{"rbac:\n  extraApiGroups: [\"*\"]\n", `can't hold "" or "*"`},
 		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [\"\"]\n", `can't hold "" or "*"`},
 		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [\"*\"]\n", `can't hold "" or "*"`},
-		{"rbac:\n  extraApiGroups: [aks.clusterconfig.azure.com]\n", "can't hold aks.clusterconfig.azure.com"},
 		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [aks.clusterconfig.azure.com]\n", "can't hold aks.clusterconfig.azure.com"},
-		{"rbac:\n  extraApiGroups: [clusterconfig.azure.com]\n", "can't hold clusterconfig.azure.com"},
 		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [clusterconfig.azure.com]\n", "can't hold clusterconfig.azure.com"},
-		{"rbac:\n  extraApiGroups: [tap.linkerd.io]\n", "can't hold tap.linkerd.io"},
 		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [tap.linkerd.io]\n", "can't hold tap.linkerd.io"},
+		// a group whose resources the chart doesn't know is never granted whole
+		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [shop.acme.example.com]\n", "doesn't know the resources of shop.acme.example.com"},
 	} {
 		role, out := helmRBAC(t, "../../charts/setdrift-agent", writeValues(t, c.values))
 		if role != nil {
@@ -205,9 +221,11 @@ func TestRBACGroupsEnv(t *testing.T) {
 		sets          []string
 		want          string
 	}{
-		{"../../charts/setdrift-agent", "", []string{"rbac.renderedGroupsOnly=true"}, "rendered"},
+		{"../../charts/setdrift-agent", "", nil, "sync"},
 		{"../../charts/setdrift-agent", "", []string{"rbac.customResourceGroups=false"}, "off"},
-		{withLookups(t), lookups, nil, "lookup"},
+		{"../../charts/setdrift-agent", "", []string{"rbac.syncRoles=false", "rbac.renderedGroupsOnly=true"}, "rendered"},
+		{"../../charts/setdrift-agent", "", []string{"rbac.syncRoles=false", "rbac.customResourceGroups=false"}, "off"},
+		{withLookups(t), lookups, []string{"rbac.syncRoles=false"}, "lookup"},
 		{"../../charts/setdrift-agent", "", []string{"rbac.create=false"}, "manual"},
 	} {
 		args := []string{"template", "setdrift-agent", c.chart, "--namespace", "setdrift", "--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots",

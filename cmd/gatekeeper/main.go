@@ -49,25 +49,8 @@ type options struct {
 
 func main() {
 	var o options
-	fs := pflag.NewFlagSet("setdrift-gatekeeper", pflag.ContinueOnError)
-	fs.StringVar(&o.listen, "listen", ":8080", "Address the collector posts snapshots to")
-	fs.StringVar(&o.canary, "canary-listen", ":8081", "Address the collector must not be able to reach; it dials it to prove its NetworkPolicy is enforced")
-	fs.StringVar(&o.dir, "dir", "/var/lib/setdrift-agent/gate", "Directory for the lockdown record and the cluster fingerprint")
-	fs.StringVar(&o.bufferDir, "buffer-dir", "/var/lib/setdrift-agent/buffer", "Directory that holds sealed snapshots until ingest takes them, the single agent's buffer directory, so either sends what the other left")
-	fs.StringVar(&o.bufferMaxSize, "buffer-max-size", "200Mi", "Most the buffer holds, oldest snapshots dropped first past it")
-	fs.DurationVar(&o.bufferMaxAge, "buffer-max-age", 24*time.Hour, "Oldest a buffered snapshot gets before it is dropped")
-	fs.StringVar(&o.stateFile, "state-file", "/var/lib/setdrift-agent/state/state.json", "File the gatekeeper keeps its signing key, certificate and snapshot sequence in")
-	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com; required")
-	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
-	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the gatekeeper is enrolled")
-	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the gatekeeper replaces its signing key; 0 never rotates")
-	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
-	fs.StringVar(&o.acknowledge, "acknowledge", "", "Id of the lockdown you acknowledge, from the pod's event; the gatekeeper forwards again and refuses that one snapshot for good")
-	fs.StringVar(&o.keysFile, "service-account-keys-file", "/etc/setdrift-gatekeeper/keys/jwks.json", "File holding the cluster's public ServiceAccount signing keys as a JWKS (kubectl get --raw /openid/v1/jwks); the collector's token is verified against them, offline")
-	fs.StringVar(&o.audience, "collector-audience", "setdrift-gatekeeper", "Audience the collector's token must be made for")
-	fs.StringVar(&o.collector, "collector", "", "The collector's ServiceAccount, like system:serviceaccount:setdrift:setdrift-agent; a submit from anything else is refused; required")
-	printContract := fs.Bool("print-contract", false, "Print the compiled-in contract as JSON and exit")
-	showVersion := fs.Bool("version", false, "Print the version and exit")
+	// invoking newFlags, its defined below
+	fs, printContract, showVersion := newFlags(&o)
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
 			return
@@ -99,6 +82,29 @@ func main() {
 		log.Error("stopped", "error", errclass.Replace(err, errclass.Network))
 		os.Exit(1)
 	}
+}
+
+// newFlags takes the options and gives back the gatekeeper's flag set filling them, and the --print-contract and --version flags
+// the chart's args test parses what the chart renders with this same set
+func newFlags(o *options) (*pflag.FlagSet, *bool, *bool) {
+	fs := pflag.NewFlagSet("setdrift-gatekeeper", pflag.ContinueOnError)
+	fs.StringVar(&o.listen, "listen", ":8080", "Address the collector posts snapshots to")
+	fs.StringVar(&o.canary, "canary-listen", ":8081", "Address the collector must not be able to reach; it dials it to prove its NetworkPolicy is enforced")
+	fs.StringVar(&o.dir, "dir", "/var/lib/setdrift-agent/gate", "Directory for the lockdown record and the cluster fingerprint")
+	fs.StringVar(&o.bufferDir, "buffer-dir", "/var/lib/setdrift-agent/buffer", "Directory that holds sealed snapshots until ingest takes them, the single agent's buffer directory, so either sends what the other left")
+	fs.StringVar(&o.bufferMaxSize, "buffer-max-size", "200Mi", "Most the buffer holds, oldest snapshots dropped first past it")
+	fs.DurationVar(&o.bufferMaxAge, "buffer-max-age", 24*time.Hour, "Oldest a buffered snapshot gets before it is dropped")
+	fs.StringVar(&o.stateFile, "state-file", "/var/lib/setdrift-agent/state/state.json", "File the gatekeeper keeps its signing key, certificate and snapshot sequence in")
+	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com; required")
+	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
+	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the gatekeeper is enrolled")
+	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the gatekeeper replaces its signing key; 0 never rotates")
+	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
+	fs.StringVar(&o.acknowledge, "acknowledge", "", "Id of the lockdown you acknowledge, from the pod's event; the gatekeeper forwards again and refuses that one snapshot for good")
+	fs.StringVar(&o.keysFile, "service-account-keys-file", "/etc/setdrift-gatekeeper/keys/jwks.json", "File holding the cluster's public ServiceAccount signing keys as a JWKS (kubectl get --raw /openid/v1/jwks); the collector's token is verified against them, offline")
+	fs.StringVar(&o.audience, "collector-audience", "setdrift-gatekeeper", "Audience the collector's token must be made for")
+	fs.StringVar(&o.collector, "collector", "", "The collector's ServiceAccount, like system:serviceaccount:setdrift:setdrift-agent; a submit from anything else is refused; required")
+	return fs, fs.Bool("print-contract", false, "Print the compiled-in contract as JSON and exit"), fs.Bool("version", false, "Print the version and exit")
 }
 
 // status is the readiness probe: it asks the running gatekeeper for its status, prints it and gives back 1 while its locked down

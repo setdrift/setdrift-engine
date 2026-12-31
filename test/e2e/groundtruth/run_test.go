@@ -51,18 +51,33 @@ func TestRunStartsOnlyOnTheStudio(t *testing.T) {
 		t.Errorf("a run on another host wasnt refused, exit %d:\n%s", code, out)
 	}
 	// the next check, an unswept cluster, stops it right after, so the override is seen without a build
-	out, code = runScript(t, "laptop", "E2E_NOT_STUDIO=1", "GT_KUBECONFIG_AZURE_AKS_AUTOMATIC=/nonexistent")
+	out, code = runScript(t, "laptop", "E2E_NOT_STUDIO=1", "GT_KUBECONFIG_AZURE_AKS_STANDARD=/nonexistent")
 	if code != 2 || !strings.Contains(out, "WARNING: a ground-truth run on laptop, not the Studio") {
 		t.Errorf("E2E_NOT_STUDIO=1 didnt let the run past the Studio check with a warning, exit %d:\n%s", code, out)
 	}
 }
 
-// check a run refuses the aks-automatic and aks-standard clusters, which have no sweep yet, before it makes anything
+// check a run refuses the aks-standard cluster, which has no sweep yet, a per-run Automatic cluster named without its kubeconfig or the other way,
+// and one whose name isnt a per-run cluster's, before it makes anything
 func TestRunRefusesUnsweptClusters(t *testing.T) {
-	for _, v := range []string{"GT_KUBECONFIG_AZURE_AKS_AUTOMATIC", "GT_KUBECONFIG_AZURE_AKS_STANDARD", "GT_NAME_AZURE_AKS_STANDARD"} {
+	for _, v := range []string{"GT_KUBECONFIG_AZURE_AKS_STANDARD", "GT_NAME_AZURE_AKS_STANDARD"} {
 		out, code := runScript(t, "studio", v+"=/nonexistent")
-		if code != 2 || !strings.Contains(out, "REFUSED: "+v+" is set, but aks-automatic and aks-standard have no sweep yet") {
+		if code != 2 || !strings.Contains(out, "REFUSED: "+v+" is set, but aks-standard has no sweep yet") {
 			t.Errorf("%s wasnt refused, exit %d:\n%s", v, code, out)
+		}
+	}
+	for _, c := range []struct {
+		env  []string
+		want string
+	}{
+		{[]string{"GT_KUBECONFIG_AZURE_AKS_AUTOMATIC=/nonexistent"}, "set GT_KUBECONFIG_AZURE_AKS_AUTOMATIC and GT_NAME_AZURE_AKS_AUTOMATIC together"},
+		{[]string{"GT_NAME_GCP_AUTOPILOT=sd-gcp-auto-12310130000a1b-gke"}, "set GT_KUBECONFIG_GCP_AUTOPILOT and GT_NAME_GCP_AUTOPILOT together"},
+		{[]string{"GT_KUBECONFIG_AZURE_AKS_AUTOMATIC=/k", "GT_NAME_AZURE_AKS_AUTOMATIC=setdrift-fixture"}, "GT_NAME_AZURE_AKS_AUTOMATIC is setdrift-fixture, not a per-run cluster of aks.sh"},
+		{[]string{"GT_KUBECONFIG_GCP_AUTOPILOT=/k", "GT_NAME_GCP_AUTOPILOT=sd-gcp-fixture-gke"}, "GT_NAME_GCP_AUTOPILOT is sd-gcp-fixture-gke, not a per-run cluster"},
+	} {
+		out, code := runScript(t, "studio", c.env...)
+		if code != 2 || !strings.Contains(out, "REFUSED: "+c.want) {
+			t.Errorf("%v wasnt refused with %q, exit %d:\n%s", c.env, c.want, code, out)
 		}
 	}
 }

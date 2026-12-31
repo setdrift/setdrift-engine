@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	rbacv1client "k8s.io/client-go/kubernetes/typed/rbac/v1"
 
 	"setdrift.io/setdrift-engine/internal/discover"
+	"setdrift.io/setdrift-engine/internal/rolesync"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -90,6 +92,14 @@ type SelfCheck struct {
 	Limits collect.Limits
 	// lists the APIServices, to tell an aggregated API's group from the rest, nil leaves that to the snapshot
 	Dynamic dynamic.Interface
+	// Policy checks the admission policy that bounds the role syncer is in force, nil when the chart has no syncer
+	// an error is an RBAC_POLICY_MISSING finding on every snapshot until the policy is back
+	Policy func(ctx context.Context) error
+	// Syncer checks the role syncer keeps its role, only the syncer's and its runs not failing, nil without the syncer
+	Syncer func(ctx context.Context) error
+	// Access checks the chart's tokens and exec admission policies are in force, nil outside the chart; ErrAccessPoliciesOff when the chart made none
+	// an error is an ACCESS_POLICY_MISSING finding on every snapshot until they're back
+	Access func(ctx context.Context) error
 
 	// guards the access reviews' answers kept between checks, by type, and the rules and ClusterRole they hold for
 	mu       sync.Mutex
@@ -125,11 +135,13 @@ func (c *SelfCheck) Check(ctx context.Context) ([]ExcessPermission, error) {
 		err  error
 	}
 	results := make([]nsHits, len(nss))
+	perNs := make([][]granted, len(nss))
 	parallel(len(nss), func(i int) {
-		hits, err := c.rules(ctx, nss[i])
+		hits, w, err := c.rules(ctx, nss[i])
 		results[i] = nsHits{ns: nss[i], hits: hits, err: err}
+		perNs[i] = w
 	})
-	for _, r := range results {
+	for i, r := range results {
 		if r.err != nil {
 			return nil, r.err
 		}
@@ -138,9 +150,6 @@ func (c *SelfCheck) Check(ctx context.Context) ([]ExcessPermission, error) {
 			if !cluster[key(ExcessPermission{Group: h.group, Resource: resourceName(h.permission), Verb: h.verbs[0]})] {
 				todo = append(todo, h)
 			}
-		}
-		if len(todo) == 0 {
-			continue
 		}
 		// asking about each hit in its namespace, which names the binding that grants it
 		more, err := c.confirmAll(ctx, r.ns, todo)
@@ -153,6 +162,28 @@ func (c *SelfCheck) Check(ctx context.Context) ([]ExcessPermission, error) {
 				if cluster[key(e)] {
 					continue
 				}
+				cluster[key(e)] = true
+			}
+			found = append(found, e)
+		}
+		// then any other write the rules allow, or a URL past discovery, which the reviews above may not ask about, like delete, held through a group every ServiceAccount is in
+		// one held the same way in the same place as one found above, with its binding, isn't named again
+		var writes []granted
+		for _, w := range perNs[i] {
+			if len(found)+len(writes) < maxWrites && !held(found, cluster, w.ExcessPermission) && !slices.ContainsFunc(writes, func(t granted) bool { return t.ExcessPermission == w.ExcessPermission }) {
+				writes = append(writes, w)
+			}
+		}
+		// invoking nameAll to ask about each in its namespace, which names the binding that grants it, its defined below
+		named, err := c.nameAll(ctx, writes)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range named {
+			if held(found, cluster, e) {
+				continue
+			}
+			if e.Namespace == "" {
 				cluster[key(e)] = true
 			}
 			found = append(found, e)
@@ -210,6 +241,68 @@ func (c *SelfCheck) confirm(ctx context.Context, ns string, h hit) (*ExcessPermi
 		GrantedBy: "a rule limited to the names " + strings.Join(rbacNames(h.names), ", ")}, nil
 }
 
+// held tells if e is already found: held in every namespace, or with the same verb, group and resource in the same namespace
+func held(found []ExcessPermission, cluster map[string]bool, e ExcessPermission) bool {
+	return cluster[key(e)] || slices.ContainsFunc(found, func(f ExcessPermission) bool { return key(f) == key(e) && f.Namespace == e.Namespace })
+}
+
+// granted is a permission past a read a rules review lists, with the names its rule limits it to, and if its a URL
+type granted struct {
+	ExcessPermission
+	names []string
+	url   bool
+}
+
+// nameAll asks an access review for each write, in the order given, as name does
+func (c *SelfCheck) nameAll(ctx context.Context, writes []granted) ([]ExcessPermission, error) {
+	out := make([]ExcessPermission, len(writes))
+	errs := make([]error, len(writes))
+	parallel(len(writes), func(i int) { out[i], errs[i] = c.name(ctx, writes[i]) })
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// name asks a SelfSubjectAccessReview for one write in its namespace, or of one of the names its rule is limited to, so the refusal names the binding that grants it
+// one granted by a ClusterRoleBinding, or a URL, is held in every namespace; a write no review allows keeps the rules review's words
+func (c *SelfCheck) name(ctx context.Context, w granted) (ExcessPermission, error) {
+	spec := authorizationv1.SelfSubjectAccessReviewSpec{NonResourceAttributes: &authorizationv1.NonResourceAttributes{Path: w.Resource, Verb: w.Verb}}
+	names := []string{""}
+	if !w.url {
+		res, sub, _ := strings.Cut(w.Resource, "/")
+		spec = authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: w.Namespace, Verb: w.Verb, Group: w.Group, Resource: res, Subresource: sub}}
+		if len(w.names) > 0 {
+			names = w.names[:min(len(w.names), maxNames)]
+		}
+	}
+	for _, n := range names {
+		if spec.ResourceAttributes != nil {
+			spec.ResourceAttributes.Name = n
+		}
+		r, err := c.Authorization.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{Spec: spec}, metav1.CreateOptions{})
+		if err != nil {
+			return ExcessPermission{}, fmt.Errorf("checking what lets it %s %s: %w", w.Verb, w.Resource, err)
+		}
+		if !r.Status.Allowed {
+			continue
+		}
+		e := w.ExcessPermission
+		e.GrantedBy = grantedBy(r.Status.Reason)
+		if w.url || strings.HasPrefix(e.GrantedBy, "ClusterRoleBinding ") {
+			e.Namespace = ""
+		}
+		return e, nil
+	}
+	e := w.ExcessPermission
+	if w.url {
+		e.Namespace = ""
+	}
+	return e, nil
+}
+
 // allVerbs gives back each excess permission once per verb
 func allVerbs() []permission {
 	var out []permission
@@ -260,14 +353,15 @@ func (c *SelfCheck) review(ctx context.Context, ns string, p permission, name st
 	return &ExcessPermission{Verb: p.verbs[0], Group: p.group, Resource: resourceName(p), Namespace: ns, GrantedBy: grantedBy(r.Status.Reason)}, nil
 }
 
-// rules asks a SelfSubjectRulesReview in ns and gives back each excess permission, one verb each, its rules allow, with the names they limit it to
+// rules asks a SelfSubjectRulesReview in ns and gives back each excess permission, one verb each, its rules allow, with the names they limit it to,
+// and every permission past a read its rules allow, as readOnly finds them
 // a review the API server marks incomplete, as with a webhook authorizer, still lists what RBAC allows, and the access reviews ask the rest
-func (c *SelfCheck) rules(ctx context.Context, ns string) ([]hit, error) {
+func (c *SelfCheck) rules(ctx context.Context, ns string) ([]hit, []granted, error) {
 	r, err := c.Authorization.SelfSubjectRulesReviews().Create(ctx, &authorizationv1.SelfSubjectRulesReview{
 		Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: ns},
 	}, metav1.CreateOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("checking its rules in namespace %s: %w", ns, err)
+		return nil, nil, fmt.Errorf("checking its rules in namespace %s: %w", ns, err)
 	}
 	var out []hit
 	for _, p := range excessPermissions {
@@ -299,7 +393,71 @@ func (c *SelfCheck) rules(ctx context.Context, ns string) ([]hit, error) {
 			out = append(out, hit{one, names})
 		}
 	}
-	return out, nil
+	return out, readOnly(r.Status, ns), nil
+}
+
+// maxWrites is the most permissions past a read the check names, one is enough to stop the agent
+const maxWrites = 50
+
+// selfReviews are the only writes every user holds and the agent may: asking the API server what it may do, which system:basic-user grants
+var selfReviews = map[string][]string{
+	"authorization.k8s.io":  {"selfsubjectaccessreviews", "selfsubjectrulesreviews"},
+	"authentication.k8s.io": {"selfsubjectreviews"},
+}
+
+// discoveryURLs are the URLs every user may get, from system:discovery, system:public-info-viewer and system:service-account-issuer-discovery
+var discoveryURLs = []string{"/api", "/api/*", "/apis", "/apis/*", "/healthz", "/livez", "/readyz", "/version", "/version/", "/openapi", "/openapi/*",
+	"/.well-known/openid-configuration", "/.well-known/openid-configuration/", "/openid/v1/jwks", "/openid/v1/jwks/"}
+
+// readOnly gives back each permission past a read a rules review lists: any verb but get, list and watch, the self-reviews aside, and any URL but discovery's, or a verb on one but get
+// the agent only reads, so one of these means a binding gave it more than its chart does, like a ClusterRoleBinding to system:authenticated or system:serviceaccounts
+func readOnly(st authorizationv1.SubjectRulesReviewStatus, ns string) []granted {
+	var out []granted
+	add := func(w granted) {
+		if len(out) < maxWrites && !slices.ContainsFunc(out, func(o granted) bool { return o.ExcessPermission == w.ExcessPermission }) {
+			out = append(out, w)
+		}
+	}
+	for _, rule := range st.ResourceRules {
+		// a read of a group the agent never reads, or of every group, which takes them in, is past what the chart grants too, like one through system:authenticated
+		for _, g := range rule.APIGroups {
+			if g != "*" && !rolesync.NeverReadGroup(g) {
+				continue
+			}
+			for _, v := range rule.Verbs {
+				if v != "get" && v != "list" && v != "watch" && v != "*" {
+					continue
+				}
+				for _, r := range rule.Resources {
+					add(granted{ExcessPermission{Verb: v, Group: g, Resource: r, Namespace: ns, GrantedBy: "a rule its rules review in " + ns + " lists, which reads a group the agent never reads, whose objects hold secrets or live traffic"}, rule.ResourceNames, false})
+				}
+			}
+		}
+		for _, v := range rule.Verbs {
+			if v == "get" || v == "list" || v == "watch" {
+				continue
+			}
+			for _, g := range rule.APIGroups {
+				for _, r := range rule.Resources {
+					if v == "create" && slices.Contains(selfReviews[g], r) {
+						continue
+					}
+					add(granted{ExcessPermission{Verb: v, Group: g, Resource: r, Namespace: ns, GrantedBy: "a rule its rules review in " + ns + " lists, which allows more than reads"}, rule.ResourceNames, false})
+				}
+			}
+		}
+	}
+	for _, rule := range st.NonResourceRules {
+		for _, u := range rule.NonResourceURLs {
+			for _, v := range rule.Verbs {
+				if v == "get" && slices.Contains(discoveryURLs, u) {
+					continue
+				}
+				add(granted{ExcessPermission{Verb: v, Resource: u, Namespace: ns, GrantedBy: "a rule its rules review in " + ns + " lists, which reaches a URL past discovery"}, nil, true})
+			}
+		}
+	}
+	return out
 }
 
 // ruleAllows tells if an RBAC rule allows verb on p, as Kubernetes matches them: * for any group, resource or verb,
@@ -332,7 +490,7 @@ func (c *SelfCheck) namespaces(ctx context.Context) ([]string, error) {
 		if err == nil {
 			set := map[string]bool{c.Namespace: true}
 			for _, rb := range rbs.Items {
-				if slices.ContainsFunc(rb.Subjects, c.names) {
+				if slices.ContainsFunc(rb.Subjects, func(s rbacv1.Subject) bool { return c.names(s) || c.namesHere(s, rb.Namespace) }) {
 					set[rb.Namespace] = true
 				}
 			}
@@ -362,6 +520,11 @@ func (c *SelfCheck) names(s rbacv1.Subject) bool {
 		return s.Name == "system:serviceaccounts" || s.Name == "system:serviceaccounts:"+c.Namespace || s.Name == "system:authenticated"
 	}
 	return false
+}
+
+// namesHere tells if a RoleBinding's subject in ns is the agent's ServiceAccount named without a namespace, which takes the binding's own
+func (c *SelfCheck) namesHere(s rbacv1.Subject, ns string) bool {
+	return s.Kind == rbacv1.ServiceAccountKind && s.Name == c.ServiceAccount && s.Namespace == "" && ns == c.Namespace
 }
 
 // resourceName gives back p's resource with its subresource, like pods/exec
@@ -580,21 +743,53 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 	a.mu.Lock()
 	first := a.permissions == nil
 	before, st := unreadOf(a.permissions), a.unread
+	lastPolicy, lastSyncer, lastAccess := a.unread.policy, a.unread.syncer, a.unread.access
 	a.mu.Unlock()
 	if len(excess) == 0 {
 		// invoking Unread for the groups the agent can't read, its defined in unread.go; a check that fails keeps the last answer, the capture still records what it was refused
-		unread, g, err := a.SelfCheck.Unread(ctx)
+		unread, plurals, err := a.SelfCheck.Unread(ctx)
 		if err != nil {
 			a.Log.Warn("couldn't check which API groups it can read", "error", errorText(err))
 			unread = before
 		} else {
-			st.granted = g
+			st.plurals = plurals
 		}
 		// invoking Aggregated for the groups aggregated APIs serve, its defined in unread.go; a list that fails keeps the last answer
 		if agg, ok := a.SelfCheck.Aggregated(ctx); ok {
 			st.aggregated, st.apiServices = agg, true
 		}
 		p.Unread = unread
+		// invoking Policy for the admission policy the role syncer is bounded by, its defined in internal/rolesync/sync.go
+		if a.SelfCheck.Policy != nil {
+			st.policy = ""
+			if err := a.SelfCheck.Policy(ctx); err != nil {
+				st.policy = errorText(err)
+			}
+			// logging it when it changes, every capture runs a check
+			if st.policy != lastPolicy && st.policy != "" {
+				a.Log.Error("the admission policy that bounds the agent's roles isn't in force", "error", st.policy)
+			}
+		}
+		// invoking Syncer for the role syncer's role and runs, its defined in internal/rolesync/sync.go
+		if a.SelfCheck.Syncer != nil {
+			st.syncer = ""
+			if err := a.SelfCheck.Syncer(ctx); err != nil {
+				st.syncer = errorText(err)
+			}
+			if st.syncer != lastSyncer && st.syncer != "" {
+				a.Log.Error("the role syncer isn't keeping the agent's role", "error", st.syncer)
+			}
+		}
+		// invoking Access for the tokens and exec admission policies, its defined in access.go
+		if a.SelfCheck.Access != nil {
+			st.access, st.accessOff = "", false
+			if err := a.SelfCheck.Access(ctx); err != nil {
+				st.access, st.accessOff = errorText(err), errors.Is(err, ErrAccessPoliciesOff)
+			}
+			if st.access != lastAccess && st.access != "" && !st.accessOff {
+				a.Log.Error("the admission policies that keep SetDrift's tokens and pods to SetDrift aren't in force", "error", st.access)
+			}
+		}
 		// logging the groups when they change, every capture runs a check
 		if (first || !slices.EqualFunc(unread, before, sameUnread)) && len(unread) > 0 {
 			a.Log.Warn("API groups not read, each snapshot names them and how to grant them", "groups", unreadNames(unread))

@@ -7,10 +7,10 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"hash/fnv"
 	"log/slog"
 	"slices"
 	"strings"
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/rolesync"
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -84,6 +85,15 @@ type Agent struct {
 	SelfCheck *SelfCheck
 	// RBACMode is how the chart chose the custom resource groups it grants, RBACLookup, RBACRendered or RBACOff, the RBAC_GROUPS it sets; empty is an older chart's
 	RBACMode string
+	// ExtraResources are the resources rbac.extraApiResources opts in, the RBAC_EXTRA_RESOURCES the chart sets, which the fix command keeps
+	ExtraResources []APIResource
+	// ExtraResourcesKnown is true when the chart set RBAC_EXTRA_RESOURCES, so each snapshot records ExtraResources, even an empty list, as the opt-ins
+	ExtraResourcesKnown bool
+	// Builtins gives back the built-in types the role syncer's CRD check takes a CRD's subtree out for, as it reads them from /openapi/v3, nil when they can't be read;
+	// nil Builtins checks every CRD strictly, as the syncer does when it can't read them
+	Builtins func() *rolesync.Builtins
+	// SyncMinute is the minute past each hour, UTC, the role syncer runs, the ROLE_SYNC_MINUTE the chart sets, nil when it's not known
+	SyncMinute *int
 	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
 	Refresh func(ctx context.Context)
 	// how long the cluster must be quiet after a change before a snapshot
@@ -317,9 +327,20 @@ func clusterOffset(identity string, start time.Time, interval time.Duration) tim
 	if identity == "" {
 		return start.Sub(start.Truncate(interval))
 	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(identity))
-	return time.Duration(h.Sum64() % uint64(interval))
+	// invoking IdentityOffset for the offset in whole seconds, which the chart works out the same way for the role syncer's minute, its defined below
+	return IdentityOffset(identity, interval)
+}
+
+// IdentityOffset gives back a cluster's place in the interval from its identity, in whole seconds: the first 8 hex digits of the identity's SHA-256,
+// as a number, modulo the interval's seconds; the chart's setdrift-agent.syncMinute works out the same from the kube-system namespace's UID,
+// so the role syncer runs a few minutes before this cluster's timer snapshot
+func IdentityOffset(identity string, interval time.Duration) time.Duration {
+	secs := uint64(interval / time.Second)
+	if secs == 0 {
+		return 0
+	}
+	sum := sha256.Sum256([]byte(identity))
+	return time.Duration(uint64(binary.BigEndian.Uint32(sum[:4]))%secs) * time.Second
 }
 
 // nextTimer takes the time now, the interval and the cluster's offset and gives back the next timer snapshot's time, the first one after now at the offset
@@ -482,6 +503,12 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	st.checked = unreadOf(a.permissions)
 	a.mu.Unlock()
 	named := healthUnread(a.unreadFinding(s, st))
+	// invoking policyFinding for the admission policy that bounds the role syncer, its defined in unread.go
+	a.policyFinding(s, st)
+	a.syncerFinding(s, st)
+	a.accessFinding(s, st)
+	// invoking optedIn to record rbac.extraApiResources, so a fix command made from the snapshot can keep it, its defined in unread.go
+	a.optedIn(s)
 	// the health report names what the findings do, the capture's listed types left out
 	a.mu.Lock()
 	if a.permissions != nil && !slices.EqualFunc(a.permissions.Unread, named, sameUnread) {
@@ -550,12 +577,12 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
 	for _, f := range s.GetFindings() {
-		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied || f.GetCode() == snapshot.UnreadGroups {
+		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied || f.GetCode() == snapshot.UnreadGroups || f.GetCode() == snapshot.RBACPolicyMissing || f.GetCode() == snapshot.RBACSyncFailed || f.GetCode() == snapshot.AccessPolicyMissing {
 			// invoking shown on the detail, a type's name comes from the cluster and could hold a credential, its defined below
 			a.Log.Warn("not read", "code", f.GetCode(), "detail", shown(f.GetMessage()))
 		}
-		if f.GetCode() == snapshot.UnreadAggregatedGroup {
-			a.Log.Info("not read, opt-in", "code", f.GetCode(), "group", shownAll(f.GetNames()), "detail", shown(f.GetMessage()))
+		if f.GetCode() == snapshot.UnreadAggregatedResource || f.GetCode() == snapshot.UnreadCRDNeedsOptIn {
+			a.Log.Info("not read, opt-in", "code", f.GetCode(), "resource", shownAll(f.GetNames()), "detail", shown(f.GetMessage()))
 		}
 	}
 }

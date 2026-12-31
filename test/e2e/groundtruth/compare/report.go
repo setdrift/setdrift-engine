@@ -119,11 +119,20 @@ func Covered(cases []*Case, rs []Result) []string {
 func missing(c *Case, rs []Result) []string {
 	got := map[string]bool{}
 	var bad []string
+	// an Automatic run skipped for a stated reason, see Siblings and AutomaticSkip, is listed, never counted against the case, it adds to what the run proves
+	// one that ran and failed counts like any other run
+	automatic := map[string]bool{}
+	for _, s := range Siblings(c, "keys") {
+		automatic[s.Key()] = true
+	}
 	for _, r := range rs {
 		if r.Case != c.ID {
 			continue
 		}
 		got[r.Run] = true
+		if automatic[r.Run] && r.Status == StatusSkipped {
+			continue
+		}
 		if r.Status != StatusPass && r.Status != StatusDeclaredLoss {
 			bad = append(bad, fmt.Sprintf("%s %s %s: %s", r.Case, orDash(r.Run), r.Status, r.Detail))
 		}

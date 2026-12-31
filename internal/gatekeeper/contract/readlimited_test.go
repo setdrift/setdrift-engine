@@ -14,13 +14,24 @@ import (
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
-// allocated gives the bytes f allocated
+// allocated gives the bytes f allocated, counted for the whole process, so another goroutine allocating at the same time adds to it
 func allocated(f func()) uint64 {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	f()
 	runtime.ReadMemStats(&after)
 	return after.TotalAlloc - before.TotalAlloc
+}
+
+// fewestAllocated runs f n times and gives the fewest bytes one run allocated, invoking allocated
+// a goroutine left by an earlier test, like a decoder's worker, only adds bytes to a run, so the fewest is f's own, for a bound of a few KiB where one stray buffer fails it
+// f gets the run's number, so it can make fresh input each time
+func fewestAllocated(n int, f func(run int)) uint64 {
+	fewest := ^uint64(0)
+	for run := range max(n, 1) {
+		fewest = min(fewest, allocated(func() { f(run) }))
+	}
+	return fewest
 }
 
 // frames gives one zstd frame for each size, of zeros, back to back, the way a hostile collector could post them
@@ -104,8 +115,11 @@ func TestReadLimited(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var b []byte
 			var err error
-			in := strings.NewReader(strings.Repeat("a", c.have))
-			got := allocated(func() { b, err = ReadLimited(in, c.hint, limit) })
+			ins := make([]*strings.Reader, 3)
+			for i := range ins {
+				ins[i] = strings.NewReader(strings.Repeat("a", c.have))
+			}
+			got := fewestAllocated(len(ins), func(run int) { b, err = ReadLimited(ins[run], c.hint, limit) })
 			if err != nil || len(b) != min(c.have, limit+1) {
 				t.Fatalf("read %d bytes, %v", len(b), err)
 			}
@@ -118,6 +132,20 @@ func TestReadLimited(t *testing.T) {
 	if b, err := ReadLimited(io.MultiReader(strings.NewReader("acme"), iotest{}), 0, limit); err == nil || string(b) != "acme" {
 		t.Fatalf("got %q, %v", b, err)
 	}
+}
+
+// check that fewestAllocated gives f's own bytes when another allocation lands in one of its runs, the way a goroutine left by an earlier test does
+func TestFewestAllocatedIgnoresStray(t *testing.T) {
+	var keep [][]byte
+	got := fewestAllocated(3, func(run int) {
+		if run == 0 {
+			keep = append(keep, make([]byte, 64<<10))
+		}
+	})
+	if got >= 64<<10 {
+		t.Errorf("a stray 64 KiB in one of 3 runs counted, %d bytes", got)
+	}
+	_ = keep
 }
 
 // iotest is a reader that fails

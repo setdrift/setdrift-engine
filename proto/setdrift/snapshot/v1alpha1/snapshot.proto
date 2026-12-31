@@ -68,6 +68,11 @@ message ReadScope {
   // was left out, by every capture from when it was recorded; unset in
   // snapshots from before, which don't say what was left out
   OwnedDropped owned_dropped = 8;
+  // the resources the agent was opted in to one by one, the chart's
+  // rbac.extraApiResources it was started with; unset in a snapshot that
+  // isn't the agent's or is from before it was recorded, so unknown, and set
+  // with no resources when the list is empty
+  OptedIn opted_in = 9;
 }
 
 // The objects a capture left out because of their controller owner.
@@ -81,6 +86,18 @@ message DroppedType {
   string group = 1;
   string kind = 2;
   int32 count = 3;
+}
+
+// The resources rbac.extraApiResources names, each one resource of one
+// group, sorted by group, then resource
+message OptedIn {
+  repeated APIResource resources = 1;
+}
+
+// One resource of one API group, like usages in usage.acme.example.com
+message APIResource {
+  string group = 1;
+  string resource = 2;
 }
 
 // A type a capture could not list.
@@ -396,6 +413,9 @@ message Inventory {
   // status.containerStatuses[].imageID: read only from Pods listed in
   // full (export --full-list), so diff compares digests and not only tags
   repeated RunningImage running_images = 10;
+  // what the cloud read read, as whom and how each call went: set by
+  // setdrift export --cloud, empty when nothing read the cloud
+  CloudRead cloud_read = 11;
 }
 
 // The digests one container of a workload runs, from its Pods' status.
@@ -410,6 +430,83 @@ message RunningImage {
   string container = 5;
   // each sha256 digest its Pods run, sorted; more than one mid-rollout
   repeated string digests = 6;
+}
+
+// CloudRead is how one read of the cluster's cloud went, metadata only:
+// never a token, a key or a secret value, and no free-form text
+message CloudRead {
+  // what read the cloud, setdrift-cli for export --cloud
+  string reader = 1;
+  // when the cloud was read, which a snapshot reusing an earlier read keeps
+  google.protobuf.Timestamp read_at = 2;
+  // aws, azure or gcp
+  string cloud = 3;
+  // whom the read signed in as: a role ARN, a managed identity's client ID
+  // or a workload identity principal; never a token
+  string identity = 4;
+  CloudReadState state = 5;
+  // one entry per permission and outcome, sorted by permission then outcome
+  repeated CloudCall calls = 6;
+  // the actions or roles the identity holds beyond the read set
+  repeated string extra_access = 7;
+  // the cluster as the cloud read it
+  CloudCluster cluster = 8;
+  // the paths of values left out, too long or holding a credential shape;
+  // never the value
+  repeated string dropped = 9;
+}
+
+// CloudCluster is the cluster as its cloud names it
+message CloudCluster {
+  string name = 1;
+  // the region or zone
+  string location = 2;
+  // the AWS account ID, Azure subscription ID or Google Cloud project ID
+  string account = 3;
+  // the cluster's OIDC issuer, as the cloud gives it
+  string issuer = 4;
+}
+
+// CloudCall is how many calls needing one permission had one outcome
+message CloudCall {
+  // the cloud's permission, like eks:DescribeCluster
+  string permission = 1;
+  CallOutcome outcome = 2;
+  int32 count = 3;
+}
+
+// CloudReadState is how the read went as a whole
+enum CloudReadState {
+  CLOUD_READ_STATE_UNSPECIFIED = 0;
+  // every call was answered
+  CLOUD_READ_STATE_OK = 1;
+  // some calls were refused, throttled, failed or not made in time
+  CLOUD_READ_STATE_PARTIAL = 2;
+  // cloud reads are off
+  CLOUD_READ_STATE_DISABLED = 3;
+  // there was no workload identity to sign in with, or only the node's
+  CLOUD_READ_STATE_NO_IDENTITY = 4;
+  // the cloud's cluster isn't the one the agent runs in
+  CLOUD_READ_STATE_WRONG_CLUSTER = 5;
+  // the cloud's APIs couldn't be reached in time
+  CLOUD_READ_STATE_UNREACHABLE = 6;
+  // the identity holds access on the must-not list, so nothing was read
+  CLOUD_READ_STATE_REFUSED_EXTRA_ACCESS = 7;
+  // set by the gatekeeper only, when the cloud reader's last report is too old
+  CLOUD_READ_STATE_STALE = 8;
+}
+
+// CallOutcome is how one call went
+enum CallOutcome {
+  CALL_OUTCOME_UNSPECIFIED = 0;
+  CALL_OUTCOME_READ = 1;
+  CALL_OUTCOME_DENIED = 2;
+  CALL_OUTCOME_THROTTLED = 3;
+  CALL_OUTCOME_NOT_FOUND = 4;
+  // not made, the read ran out of time first
+  CALL_OUTCOME_SKIPPED = 5;
+  // no answer, or one that isn't any of the above, like a dropped connection
+  CALL_OUTCOME_FAILED = 6;
 }
 
 // A Secret the captured objects name, found without reading any Secret.
@@ -862,6 +959,10 @@ message ManagedIdentity {
   // its federated credentials that trust this cluster's issuer
   repeated FederatedCredential federated_credentials = 6;
   repeated RoleAssignment role_assignments = 7;
+  // its federated credentials were read, so federated_credentials is all of
+  // them; false when the read failed, in errors, or the snapshot is from
+  // before this field
+  bool federated_credentials_read = 8;
 }
 
 message FederatedCredential {
@@ -952,6 +1053,9 @@ message GoogleServiceAccount {
   repeated string workload_identity_users = 3;
   // the roles the cluster's project grants it
   repeated string project_roles = 4;
+  // its IAM policy was read, so workload_identity_users is all of them; false
+  // when the read failed, in errors, or the snapshot is from before this field
+  bool policy_read = 5;
 }
 
 message WorkloadGrant {
