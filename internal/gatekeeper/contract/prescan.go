@@ -269,9 +269,12 @@ func decodedLen(t string, peek []byte) int {
 	return len(t) * len(peek) / max(head, 1)
 }
 
-// compressedStart tells if bytes start like gzip, zstd or bzip2, the streams the check inflates for certain
+// compressedStart tells if bytes start like gzip, zstd or bzip2 as stream tells them, the streams the check inflates for certain
+// gzip is its magic number and deflate method, the one method gzip has, bzip2 is bzip2Start, so bytes the check wont inflate arent guessed to
 func compressedStart(b []byte) bool {
-	return len(b) >= 4 && (b[0] == 0x1f && b[1] == 0x8b || b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd || string(b[:3]) == "BZh")
+	return len(b) >= 3 && b[0] == 0x1f && b[1] == 0x8b && b[2] == 0x08 ||
+		len(b) >= 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd ||
+		bzip2Start(b)
 }
 
 // scanStrings goes over every key and string of a manifest's JSON text, in the order its written, without decoding the manifest, and gives each to f, with whether its an annotation's value and a func that gives its place

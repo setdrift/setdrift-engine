@@ -80,7 +80,7 @@ func configMapWith(t *testing.T, data, ann map[string]any) *resource.Object {
 
 // check that raw deflate cut short is judged by what came out before the cut, in an annotation and in data, settings kept and a credential replaced, and that whole raw deflate holding a Secret's copy is dropped
 func TestCutDeflateRead(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 11))
+	r := rand.New(rand.NewPCG(1798667831579025191, 11))
 	cut := cutHalf(deflated(settingsText(r, 64<<10)))
 	// in data base64 of bytes that arent text reads as a random value, so the settings are kept in an annotation
 	o := configMapWith(t, map[string]any{"mode": "debug"}, map[string]any{"shop.example.com/state": cut})
@@ -104,7 +104,7 @@ func TestCutDeflateRead(t *testing.T) {
 
 // check that zstd past what the object may inflate is replaced, in an annotation and in data, it read as not compressed before
 func TestZstdPastBudgetReplaced(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 13))
+	r := rand.New(rand.NewPCG(1798667831579025191, 13))
 	big := zstded(t, settingsText(r, 5<<20))
 	o := configMapWith(t, map[string]any{"settings": big, "mode": "debug"}, map[string]any{"shop.example.com/state": big})
 	if strings.Contains(manifestJSON(t, o.Object), big) {
@@ -123,7 +123,7 @@ func TestZstdPastBudgetReplaced(t *testing.T) {
 // each had a budget of its own before, so the collector kept all twelve and the gatekeeper, which counts them together, locked down
 // the values replaced get a finding saying they couldnt be checked, not that they looked like a secret
 func TestFieldsShareInflateBudget(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 17))
+	r := rand.New(rand.NewPCG(1798667831579025191, 17))
 	data := map[string]any{}
 	for i := range 12 {
 		data[fmt.Sprintf("log-%02d.gz", i)] = gzipBase64(settingsText(r, 900<<10))
@@ -145,7 +145,7 @@ func TestFieldsShareInflateBudget(t *testing.T) {
 
 // check that a gzipped value too large to inflate in full gets a finding saying it was too large to check, not that it looked like a secret
 func TestGzipTooLargeFinding(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 19))
+	r := rand.New(rand.NewPCG(1798667831579025191, 19))
 	o := configMapWith(t, map[string]any{"settings": gzipBase64(settingsText(r, 1<<20+1024))}, nil)
 	if len(o.Findings) != 1 {
 		t.Fatalf("findings: %v", o.Findings)
@@ -157,9 +157,10 @@ func TestGzipTooLargeFinding(t *testing.T) {
 }
 
 // check that random runs the length of a trust bundle's lines never read as a stream cut short or too large, 300,000 of them and as many again starting with a zlib header
+// the runs are the same every time, the magic numbers themselves are TestMagicHeaders'
 func TestRandomRunsKept(t *testing.T) {
 	testguard.Heavy(t)
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 23))
+	r := rand.New(rand.NewPCG(1798667831579025191, 23))
 	raw := make([]byte, 48)
 	hits := 0
 	for i := range 600_000 {

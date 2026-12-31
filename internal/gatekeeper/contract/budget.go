@@ -146,6 +146,8 @@ func (c *checker) unpack(b []byte) ([]byte, bool) {
 type inflated struct {
 	out           []byte
 	strong, whole bool
+	// follows tells that a gzip member, zstd frame or bzip2 stream ended and the bytes after it arent another, which the decoder never reads
+	follows bool
 }
 
 // stream is unpack, telling too how the bytes started and whether the stream ended cleanly at their end, a stream that did is compressed beyond doubt
@@ -154,6 +156,7 @@ func (c *checker) stream(b []byte) inflated {
 	var r io.Reader
 	in := bytes.NewReader(b)
 	var s inflated
+	var members *gzipMembers
 	// checking how it starts
 	switch {
 	case len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b:
@@ -162,7 +165,10 @@ func (c *checker) stream(b []byte) inflated {
 		if err != nil {
 			return s
 		}
-		r, s.strong = g, true
+		// read a member at a time, invoking gzipMembers, its defined below
+		g.Multistream(false)
+		members = &gzipMembers{g: g, in: in}
+		r, s.strong = members, true
 	case bzip2Start(b):
 		r, s.strong = bzip2.NewReader(in), true
 	case len(b) >= 6 && string(b[:6]) == "\xfd7zXZ\x00":
@@ -199,7 +205,103 @@ func (c *checker) stream(b []byte) inflated {
 	c.inflate -= len(out)
 	c.total -= len(out)
 	s.out, s.whole = out, err == nil && in.Len() == 0
+	s.follows = s.strong && (memberEnded(err) || members != nil && members.follows)
+	// checking if bzip2 that failed ended a stream first, invoking bzip2Ended, its defined below
+	if s.strong && err != nil && !s.follows && bzip2Start(b) {
+		s.follows = bzip2Ended(b, len(out))
+	}
 	return s
+}
+
+// bzip2Ended tells if bzip2 bytes hold a whole stream before a later one's start, BZh and a block size, so what fails after it follows a stream that ended
+// the decoder reads the streams one after another without saying where one ended, so the bytes before each of the first 3 later starts are decoded alone, each at most limit bytes, what came out of all of them
+func bzip2Ended(b []byte, limit int) bool {
+	tries := 0
+	for i := 4; tries < 3 && i < len(b); {
+		j := bytes.Index(b[i:], []byte("BZh"))
+		if j < 0 {
+			return false
+		}
+		k := i + j
+		if k+3 < len(b) && '1' <= b[k+3] && b[k+3] <= '9' {
+			tries++
+			n, err := io.Copy(io.Discard, io.LimitReader(bzip2.NewReader(bytes.NewReader(b[:k])), int64(limit)+1))
+			if err == nil && n <= int64(limit) {
+				return true
+			}
+		}
+		i = k + 1
+	}
+	return false
+}
+
+// gzipMembers reads gzip one member at a time, so the bytes after a member that ended are told apart from a member cut short
+// follows is set when bytes after an ended member end early, dont start another member or dont decode, none of which the check reads past
+type gzipMembers struct {
+	g              *gzip.Reader
+	in             *bytes.Reader
+	ended, follows bool
+}
+
+// Read gives what the members inflate to, one after another, going on to the next member when one ends and bytes are left
+func (m *gzipMembers) Read(p []byte) (int, error) {
+	for {
+		n, err := m.g.Read(p)
+		if err == io.EOF {
+			m.ended = true
+			if m.in.Len() == 0 {
+				return n, io.EOF
+			}
+			// checking if the bytes after it start another member, if not they follow it unread
+			if rerr := m.g.Reset(m.in); rerr != nil {
+				m.follows = true
+				return n, rerr
+			}
+			m.g.Multistream(false)
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		// a member after one that ended that doesnt decode follows it unread too
+		if err != nil && m.ended {
+			m.follows = true
+		}
+		return n, err
+	}
+}
+
+// memberEnded tells if a strong decoder's error says a gzip member, zstd frame or bzip2 stream ended whole and what follows it doesnt start another
+// the first one's start was checked before decoding, so a bad start can only be a later one's
+func memberEnded(err error) bool {
+	var bz bzip2.StructuralError
+	return errors.Is(err, gzip.ErrHeader) || errors.Is(err, zstd.ErrMagicMismatch) || errors.As(err, &bz) && string(bz) == "bad magic value in continuation file"
+}
+
+// textCutShort tells if what a strong stream cut short gave is text, as readable does, but for a rune split by the cut at its end and a stray control byte or bad rune, up to one byte in 16
+// a stream cut short holds what came out before the cut, so its last rune can be split, and a byte put among text mustnt hide the text from the check
+func textCutShort(b []byte) bool {
+	// taking off a rune the cut split at the end
+	for k := 1; k <= 3 && k <= len(b); k++ {
+		if utf8.RuneStart(b[len(b)-k]) {
+			if !utf8.FullRune(b[len(b)-k:]) {
+				b = b[:len(b)-k]
+			}
+			break
+		}
+	}
+	if len(b) < 8 {
+		return false
+	}
+	bad := 0
+	for i := 0; i < len(b); {
+		r, n := utf8.DecodeRune(b[i:])
+		if r == utf8.RuneError && n == 1 || unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			bad += n
+		}
+		i += n
+	}
+	return bad*16 <= len(b)
 }
 
 // bzip2Start tells if bytes start like bzip2, its magic number, a block size from 1 to 9, then the magic of its first block or of the stream's end
@@ -387,7 +489,8 @@ func decodings(t string) [][]byte {
 }
 
 // deep tells if bytes decoded with no layer left are still encoded, and gives back the rule, ruleDeep, a credential found in what they inflate to, or empty
-// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end in text, or in bytes that inflate again, which random bytes almost never do
+// still encoded is text, gzip, bzip2 or zstd that ends cleanly at the bytes' end or ends a member with other bytes after it, a stream of any kind that inflates to text, or one that ends cleanly in bytes that inflate again, which random bytes almost never do
+// a magic number alone is never still encoded: random bytes start like gzip about once in 16.8 million, and a header with nothing behind it and nothing after holds nothing, so a strong stream cut short is judged by what came out, as a weak one is, text with a split rune or a stray byte still text
 // what they inflate to is looked at for a credential, whole or not, as it is in the layers before
 // the collector's rule is the same, see deep in pkg/redact/preview.go
 func (c *checker) deep(raw []byte) string {
@@ -395,19 +498,21 @@ func (c *checker) deep(raw []byte) string {
 		return ruleDeep
 	}
 	// a weak stream that ends cleanly in bytes that arent text is inflated again, as raw deflate of random bytes ends cleanly about once in 1.6 million, twice in a row almost never
-	// one that still does after maxPeel+1 rounds stops too
+	// a strong stream cut short is too, its header is all thats sure of it, one that still does after maxPeel+1 rounds stops
 	for range maxPeel + 1 {
 		s := c.stream(raw)
 		if rule := detectPlain(string(s.out)); rule != "" {
 			return rule
 		}
-		if s.strong {
+		// a strong stream that ends cleanly, or whose member ends with bytes after it that arent another, is still encoded
+		if s.strong && (s.whole || s.follows) {
 			return ruleDeep
 		}
-		if !s.whole || len(s.out) < 8 {
+		if len(s.out) < 8 || !s.strong && !s.whole {
 			return ""
 		}
-		if readable(s.out) {
+		// a strong stream cut short is text with a rune split at its end or a stray byte in it, invoking textCutShort, its defined above
+		if readable(s.out) || s.strong && textCutShort(s.out) {
 			return ruleDeep
 		}
 		raw = s.out

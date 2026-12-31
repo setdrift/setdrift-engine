@@ -466,9 +466,30 @@ func TestZstdPastBudget(t *testing.T) {
 
 // check that random base64 runs, like a trust bundle's lines, never stop the snapshot, 300,000 of them and as many again starting with a zlib header
 // each run's bytes go to unpack, the step detect and secretCopy both take, and to deep, as a run with no layer left is read, a few go through detect whole
+// the runs are the same every time, from the seed whose run 101866 starts like gzip and stopped the check once, the magic numbers themselves are TestMagicHeaders'
 func TestRandomRunsDontStop(t *testing.T) {
 	testguard.Heavy(t)
-	seed := uint64(time.Now().UnixNano())
+	if hits := randomRunsStopped(t, 1798667831579025191); hits > 0 {
+		t.Fatalf("%d of 600,000 random runs stopped the check", hits)
+	}
+	// a random run whose raw deflate ends cleanly at its end, about once in 1.6 million, isnt taken for one still encoded, the run from seed 1 at 189,276
+	raw := make([]byte, 48)
+	f := rand.New(rand.NewPCG(1, 5))
+	for range 189_277 {
+		for j := range raw {
+			raw[j] = byte(f.Uint32())
+		}
+	}
+	if s := newChecker().stream(raw); !s.whole || len(s.out) < 8 {
+		t.Fatalf("the run from seed 1 doesnt end cleanly, %d bytes out", len(s.out))
+	}
+	if got := newChecker().deep(raw); got != "" {
+		t.Fatalf("a run that ends cleanly: got %q", got)
+	}
+}
+
+// randomRunsStopped gives back how many of 600,000 random runs from seed stop the check, logging each
+func randomRunsStopped(t *testing.T, seed uint64) int {
 	r := rand.New(rand.NewPCG(seed, 5))
 	raw := make([]byte, 48)
 	hits := 0
@@ -495,22 +516,7 @@ func TestRandomRunsDontStop(t *testing.T) {
 			}
 		}
 	}
-	if hits > 0 {
-		t.Fatalf("%d of 600,000 random runs stopped the check", hits)
-	}
-	// a random run whose raw deflate ends cleanly at its end, about once in 1.6 million, isnt taken for one still encoded, the run from seed 1 at 189,276
-	f := rand.New(rand.NewPCG(1, 5))
-	for range 189_277 {
-		for j := range raw {
-			raw[j] = byte(f.Uint32())
-		}
-	}
-	if s := newChecker().stream(raw); !s.whole || len(s.out) < 8 {
-		t.Fatalf("the run from seed 1 doesnt end cleanly, %d bytes out", len(s.out))
-	}
-	if got := newChecker().deep(raw); got != "" {
-		t.Fatalf("a run that ends cleanly: got %q", got)
-	}
+	return hits
 }
 
 // check that runs of one letter or a few, like a kind's padded name, never stop the snapshot, the bytes under them can read as raw deflate that runs on to their end
