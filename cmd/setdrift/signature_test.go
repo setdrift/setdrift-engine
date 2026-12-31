@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -53,6 +54,7 @@ func writeSigned(t *testing.T, dir, name string, key ed25519.PrivateKey, seq uin
 
 // check that diff compares two signed agent files and says it checked both signatures
 func TestDiffSignedSnapshots(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	a := writeSigned(t, dir, "a", key, 1, "teal")
@@ -72,6 +74,7 @@ func TestDiffSignedSnapshots(t *testing.T) {
 
 // check that diff refuses a snapshot whose bytes changed after signing, or whose .sig is from another snapshot
 func TestDiffRefusesTamperedSnapshot(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	a := writeSigned(t, dir, "a", key, 1, "teal")
@@ -93,6 +96,7 @@ func TestDiffRefusesTamperedSnapshot(t *testing.T) {
 
 // check that diff refuses an object whose manifest doesnt match its hash, even with no .sig beside the file
 func TestDiffChecksHashesWithoutSig(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	a := writeSigned(t, dir, "a", key, 1, "teal")
@@ -132,6 +136,7 @@ func TestDiffChecksHashesWithoutSig(t *testing.T) {
 
 // check that diff notes an agent file with no .sig, and ignores a .sig in another tool's format, like GPG's binary one
 func TestDiffNotesMissingAndForeignSig(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	a := writeSigned(t, dir, "a", key, 1, "teal")
@@ -169,6 +174,7 @@ func TestDiffNotesMissingAndForeignSig(t *testing.T) {
 
 // check that a snapshot whose name is too long to add .sig to still compares
 func TestDiffLongName(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	a := writeSigned(t, dir, "a", key, 1, "teal")

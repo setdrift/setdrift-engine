@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -128,6 +129,7 @@ func gridValue(format, ending, certAt, wrap, tok, cert string) string {
 
 // check that a secret under a neutral key, in each of 6 config formats, 3 wrappers, 3 line endings and 4 places for a certificate, and in each shape #524's review found, is written nowhere, and RESTORE.md names each value to supply
 func TestPayloadGrid(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	cert := gridCert(t)
 	endings := map[string]string{"lf": "\n", "crlf": "\r\n", "cr": "\r"}
 	var cases []gridCase
