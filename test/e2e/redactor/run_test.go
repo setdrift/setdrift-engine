@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -208,8 +209,15 @@ func TestServer(t *testing.T) {
 	bw.Write(n[:])
 	bw.Write([]byte("rawre"))
 	bw.Flush()
+	// the sender's half closes, so the server reads the body's end, then its close of the connection says it handled it, with no answer
+	if err := c.(*net.UnixConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if got, err := io.ReadAll(c); err != nil || len(got) != 0 {
+		t.Errorf("a body cut short: the server answered %q, %v, want it to close with no answer", got, err)
+	}
 	c.Close()
-	time.Sleep(200 * time.Millisecond)
 	stop()
 	if _, err := os.Stat(filepath.Join(root, "cut.log")); err == nil {
 		t.Error("a body cut short was written")
