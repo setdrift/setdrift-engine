@@ -273,6 +273,7 @@ func TestSpeedBudget(t *testing.T) {
 // judging what follows every equals sign took 11 seconds on 30 KB of a.=, so the test compares the work counted on two lengths, invoking testguard.Linear, which no load on the machine changes
 // a path 8 times longer does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails, between the two
 func TestHookPathDense(t *testing.T) {
+	redact.Heavy(t)
 	const small, large, maxRatio = 1_250, 10_000, 12.0
 	// judge gives back judging a path of n units
 	judge := func(host, unit string, n int) func() {

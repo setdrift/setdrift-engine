@@ -20,6 +20,7 @@ func bombWords(n int) string {
 // check that many gzipped words in one value inflate no more than one object may, 100 times the words does no more than 10 times the work
 // the work is counted, invoking testguard.Linear, the bytes inflated and searched, which no load on the machine changes
 func TestReadingBombs(t *testing.T) {
+	heavy(t)
 	const maxRatio = 10.0
 	looks := map[string]func(s string) func(){
 		"Unread of a string": func(s string) func() { return func() { Unread(s) } },

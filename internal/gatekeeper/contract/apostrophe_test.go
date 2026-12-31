@@ -147,6 +147,7 @@ func TestDetectURLApostropheJoined(t *testing.T) {
 // check that strings dense with ' and URL starts are judged in linear time, by the work counted, invoking testguard.Linear, which no load on the machine changes
 // a string 8 times longer does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails
 func TestDetectURLApostropheLinear(t *testing.T) {
+	heavy(t)
 	const small, large, maxRatio = 1_250, 10_000, 12.0
 	// judge gives back detecting on n units
 	judge := func(unit string, n int) func() {
