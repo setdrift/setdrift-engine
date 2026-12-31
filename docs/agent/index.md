@@ -9,7 +9,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first.
 - **Checks its own permissions** when it starts and before every snapshot, and stops if it can read Secrets or reach them another way ([Permissions](permissions.md)).
 
-It's a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` for linux/amd64 and linux/arm64. Run one agent per cluster, in a namespace of its own.
+It's a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` for linux/amd64 and linux/arm64. Run one agent per cluster, in a dedicated namespace of its own, like `setdrift`. The chart fails in `kube-system`, `default`, `kube-public` and `kube-node-lease`, since its admission policy refuses any binding to every ServiceAccount in the agent's namespace, which other workloads there may need.
 
 ## Choose an install
 
@@ -48,8 +48,6 @@ The agent installs exist for clusters a guarded install can't run on. The guarde
 
 > **To revisit:** TODO add the measured footprint (pods, CPU and memory at peak, images, RBAC objects) from docs/agent/footprint.md once #525 merges.
 
-> **To revisit:** sync with #524, which makes the chart refuse Kubernetes older than 1.30 (`kubeVersion`). On main the chart doesn't check, and only the admission policy of the guarded install with your own bucket needs 1.30.
-
 ## What a snapshot holds
 
 The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no Secrets. The inventory lists the Secrets the objects name, and the keys they name, so a restore knows what to supply (see [Handle secrets](../cli/secrets.md) for what else is redacted). Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
@@ -61,6 +59,7 @@ The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every r
 | Previous snapshot | The SHA-256 of the snapshot before it, so a missing or changed one shows |
 | Object hashes | A SHA-256 of each object's manifest |
 | Cluster and org | The IDs SetDrift enrolled the agent as, with SetDrift only |
+| Opted in | The resources in `rbac.extraApiResources` the agent was started with, each a group and resource, an empty list when there are none. Unset in a snapshot from an earlier agent, so unknown |
 
 Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the SHA-256 of the uncompressed protobuf with Ed25519. In a bucket, the `.sig` beside it holds the hash, the public key and the signature, and SetDrift gets the signature with the snapshot. The key is made by the agent and never leaves the cluster. It's kept in a file on the agent's volume, with the certificate and the sequence, readable only by the agent. With SetDrift the volume is a PersistentVolumeClaim and outlasts the pod. With S3 it's an `emptyDir`, which outlasts a restart of the container but not a new pod.
 

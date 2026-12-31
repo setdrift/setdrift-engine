@@ -84,6 +84,8 @@ var allowed = map[string]allow{
 	"pkg/verify/dryrun.go isEscalation: the field Message of k8s.io/apimachinery/pkg/apis/meta/v1.Status": {1, "only searched for fixed words, never given back, TestNotCheckedEscalation"},
 	// reads the line number the YAML parser's text starts with, only the number is given back
 	"cmd/setdrift/snapshotscan.go parseLine: Error() of an error": {1, "reads the line number alone"},
+	// the role syncer's dry run is denied by its admission policy, which the API server's message names; only searched for the policy's name, never given back
+	"internal/rolesync/sync.go deniedBy: the field Message of k8s.io/apimachinery/pkg/apis/meta/v1.Status": {1, "only searched for the policy's name, pinned by TestRoleSyncKind"},
 
 	// the scrubbers themselves, which read an error's text to make it safe, pinned by TestScrubReviewForms, TestEncodedSecretsHidden, TestErrorTextStatus, TestRefusedBy and TestEndlessChain
 	"internal/errclass/errclass.go URLKept: the field Op of net/url.Error":                                {2, "the method, kept only as a plain word"},

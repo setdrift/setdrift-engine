@@ -47,9 +47,25 @@ const (
 // UnreadGroups is the code of the agent's finding naming the API groups the cluster serves that it can't read, and the command that grants them
 const UnreadGroups = "UNREAD_GROUPS"
 
-// UnreadAggregatedGroup is the code of the agent's optional finding about one API group an aggregated API serves, which it reads only once you opt in
-// its names hold the group, and its message the command that opts in; declining it is a choice, not a gap
-const UnreadAggregatedGroup = "UNREAD_AGGREGATED_GROUP"
+// RBACPolicyMissing is the code of the agent's error finding that the admission policy bounding its role syncer, or the policy's binding, is missing or changed
+// while it is, the syncer writes nothing, and the boundary on what the syncer can grant the agent is gone
+const RBACPolicyMissing = "RBAC_POLICY_MISSING"
+
+// AccessPolicyMissing is the code of the agent's finding that the chart's tokens or exec admission policy, or its binding, is missing or changed, an error,
+// or that the chart made neither, a warning; its names hold both policies
+const AccessPolicyMissing = "ACCESS_POLICY_MISSING"
+
+// RBACSyncFailed is the code of the agent's error finding that its role syncer isn't keeping the ClusterRole it writes:
+// the role is being deleted, or holds what the syncer didn't write, or the syncer's last two runs failed; its names hold the role
+const RBACSyncFailed = "RBAC_SYNC_FAILED"
+
+// UnreadCRDNeedsOptIn is the code of the agent's note naming one CRD the role syncer doesn't grant on its own, since its schema isn't fully structural
+// or names a field like a credential, so reading it is opt-in in rbac.extraApiResources; its names hold the one group/plural, its kinds the CRD's kind
+const UnreadCRDNeedsOptIn = "UNREAD_CRD_NEEDS_OPTIN"
+
+// UnreadAggregatedResource is the code of the agent's optional finding about one resource an aggregated API serves, which it reads only once you opt in to that resource
+// its names hold group/resource, or the group alone when the agent couldn't tell its resources, and its message the command that opts in; declining it is a choice, not a gap
+const UnreadAggregatedResource = "UNREAD_AGGREGATED_RESOURCE"
 
 // UnreadAllKinds is the kind of a ReadScope's Unread entry for every type in its namespace, one the capture's settings excluded
 const UnreadAllKinds = "*"
