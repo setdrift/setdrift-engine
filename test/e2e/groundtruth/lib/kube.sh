@@ -39,17 +39,21 @@ gt_kc() {
 }
 
 # gt_ns_make takes a kubeconfig and a namespace and makes the namespace with the run's label, refusing one outside the run
+# the label's value is quoted, since a run id of digits only, as gt_new_run gives about one run in seven, is a number to YAML, which no label may be
 gt_ns_make() {
   local kubeconfig=$1 ns=$2
   [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
-  printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: "%s"\n' "$ns" "$gt_label" "$gt_run" |
+  printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: "%s"\n  labels:\n    %s: "%s"\n' "$ns" "$gt_label" "$gt_run" |
     gt_kc "$kubeconfig" apply -f - >/dev/null
 }
 
 # gt_apply takes a kubeconfig, a namespace and a manifest file and applies it in the namespace with the run's label
 # objects of the manifest name no namespace, so kubectl puts them in the one given
+# the redactor learns its Secrets' values first, see gt_cap_learn, so a value the run applies is never kept in a capture, and a manifest it cant read
+# isnt applied
 gt_apply() {
   local kubeconfig=$1 ns=$2 file=$3
+  gt_cap_learn "$file" || { say "the redactor couldnt read $file, so its Secrets' values arent known, it isnt applied"; return 1; }
   gt_ns_make "$kubeconfig" "$ns" || return 1
   gt_claims_wait "$kubeconfig" "$ns" "$file" || return 1
   gt_kc "$kubeconfig" -n "$ns" apply -f "$file" >/dev/null || return 1
@@ -104,6 +108,7 @@ gt_apply_overlay() {
   fi
   # checking if the overlay holds any object, if not theres nothing to apply
   grep -q '[^[:space:]]' "$rendered" || { say "the translation holds no object for $to, nothing is applied"; return 0; }
+  gt_cap_learn "$rendered" || { say "the redactor couldnt read $rendered, so its Secrets' values arent known, it isnt applied"; return 1; }
   gt_claims_wait "$kubeconfig" "$to" "$rendered" || return 1
   gt_kc "$kubeconfig" apply --server-side -f "$rendered" >/dev/null
 }
@@ -313,24 +318,30 @@ gt_ns_delete() {
   [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
   err=$(gt_raw "delete-$ns") || return 1
   # clearing finalizers the cases put on their own ConfigMaps, which would hold the namespace terminating, a failed read fails the delete
-  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get configmap -o name 2>>"$err") || {
+  # only a ConfigMap that has finalizers is patched, and every call is retried on a transient error, like a TLS handshake timeout,
+  # so a blip of the API server never leaves a namespace behind
+  out=$(gt_kc "$kubeconfig" -n "$ns" get configmap -o json 2>>"$err") || {
     say "FAILED: couldnt read the ConfigMaps of $ns, kubectl's output is in $err"
+    return 1
+  }
+  out=$(jq -r '.items[] | select((.metadata.finalizers // []) | length > 0) | "configmap/\(.metadata.name)"' <<<"$out") || {
+    say "FAILED: couldnt read the ConfigMaps of $ns, the answer lists none"
     return 1
   }
   local o
   for o in $out; do
-    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>>"$err" || {
+    gt_kc "$kubeconfig" -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>>"$err" || {
       say "FAILED: couldnt clear the finalizers of $o in $ns, kubectl's output is in $err"
       return 1
     }
   done
-  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>>"$err" ||
+  gt_kc "$kubeconfig" delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>>"$err" ||
     { say "FAILED: couldnt delete $ns, kubectl's output is in $err"; return 1; }
   secs=$("$gt" deadline --delete load-balancer) || return 1
   # the call's deadline is past the wait's own, so a slow delete is never cut and read as still there
   E2E_CLI_DEADLINE=$((secs + 60)) kubectl --kubeconfig "$kubeconfig" --request-timeout=60s wait --for=delete "ns/$ns" --timeout="${secs}s" >/dev/null 2>&1 || true
   # checking its gone with a read that must succeed, an error, like a lost connection, is never read as gone
-  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns "$ns" --ignore-not-found -o name 2>>"$err") || {
+  out=$(gt_kc "$kubeconfig" get ns "$ns" --ignore-not-found -o name 2>>"$err") || {
     say "FAILED: couldnt read whether $ns is gone, kubectl's output is in $err"
     return 1
   }
@@ -345,7 +356,7 @@ gt_ns_delete() {
 gt_record() {
   local kubeconfig=$1 ns=$2 record=$3 out err
   err=$(gt_raw "record-$ns") || return 1
-  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get services,ingresses -o json 2>"$err") || {
+  out=$(gt_kc "$kubeconfig" -n "$ns" get services,ingresses -o json 2>"$err") || {
     say "FAILED: couldnt read the Services and Ingresses of $ns to record them, kubectl's output is in $err"
     return 1
   }
@@ -362,7 +373,7 @@ gt_record() {
 gt_cleanup_cluster() {
   local kubeconfig=$1 record=$2 ns list fails=0 err
   err=$(gt_raw cleanup) || return 1
-  list=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o jsonpath='{.items[*].metadata.name}' 2>>"$err") || {
+  list=$(gt_kc "$kubeconfig" get ns -l "$gt_label=$gt_run" -o jsonpath='{.items[*].metadata.name}' 2>>"$err") || {
     say "FAILED: couldnt list the namespaces of run $gt_run on $kubeconfig, kubectl's output is in $err"
     return 1
   }
@@ -374,7 +385,7 @@ gt_cleanup_cluster() {
   done
   gt_classes_delete "$kubeconfig" || fails=$((fails + 1))
   # listing the run's namespaces again, so one the run made while this ran, or one that didnt go, isnt missed
-  list=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o name 2>>"$err") || {
+  list=$(gt_kc "$kubeconfig" get ns -l "$gt_label=$gt_run" -o name 2>>"$err") || {
     say "FAILED: couldnt list the namespaces of run $gt_run on $kubeconfig again, kubectl's output is in $err"
     return 1
   }

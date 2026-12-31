@@ -89,7 +89,7 @@ e2e_tools_ready gcloud jq kubectl helm || exit 1
 e2e_hold_ready
 e2e_lock "$kind"
 # claiming the cluster for the backstop with a heartbeat, so a held one isnt reported while the run lives, and a crashed run's is
-e2e_run_claim gcp
+e2e_claim "$run" gcp "$name"
 e2e_stay_awake
 e2e_keep_dir "$kind"
 say "run $run, its folder is $e2e_keep"
@@ -245,7 +245,7 @@ cleanup() {
     say "deleted; nothing of run $run is left"
   fi
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
-  e2e_run_unclaim
+  e2e_unclaim
   e2e_unlock
   rm -rf "$work"
   exit "$rc"

@@ -96,7 +96,7 @@ e2e_hold() {
 }
 
 # e2e_hold_ready checks an E2E_HOLD before the cluster is made, so a hold that would end at once or go unseen by the backstop costs nothing
-# a done file left from an earlier hold would end this one as it starts, and a held cluster outlives the backstop's idle time, so it needs the run's claim
+# a done file left from an earlier hold would end this one as it starts, the run's e2e_claim keeps the backstop off the held cluster
 e2e_hold_ready() {
   [[ -n ${E2E_HOLD:-} ]] || return 0
   local minutes=${E2E_HOLD_MINUTES:-240}
@@ -106,18 +106,7 @@ e2e_hold_ready() {
   fi
   [[ ! -e $E2E_HOLD/done ]] ||
     { say "$E2E_HOLD/done is left from an earlier hold and would end this one at once, remove it or use a new folder, stopping before creating anything"; return 1; }
-  declare -F e2e_claim >/dev/null ||
-    { say "a held cluster needs the run claim the backstop reads, e2e_claim in e2e-lib.sh, which this checkout doesnt have, stopping before creating anything"; return 1; }
-}
-
-# e2e_run_claim takes the cloud and claims the run's cluster for the backstop with a heartbeat, see e2e_claim, when this checkout has it
-e2e_run_claim() {
-  if declare -F e2e_claim >/dev/null; then e2e_claim "$run" "$1" "$name"; fi
-}
-
-# e2e_run_unclaim gives the run's claims back, called by the cleanup once the cluster is gone or named as left
-e2e_run_unclaim() {
-  if declare -F e2e_unclaim >/dev/null; then e2e_unclaim; fi
+  return 0
 }
 
 # e2e_ttl_hours prints the hours a reaper waits before it deletes the run's cluster, the run's own default, or with a hold, the hold and 2 hours more

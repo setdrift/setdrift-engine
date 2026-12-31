@@ -47,6 +47,7 @@ cleanup() {
 }
 # running cleanup on exit, ctrl-c or termination, which a second ctrl-c cant stop, see e2e_traps
 e2e_traps cleanup
+e2e_claim "matrix-$(date -u +%Y%m%d%H%M%S)-$$" aws "$E2E_CLUSTER"
 
 say "creating EKS cluster $E2E_CLUSTER in the background"
 # invoking cluster.sh up to start the EKS stack and return at once, matrix-steps.sh waits for it, its defined in test/e2e/cluster.sh

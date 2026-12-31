@@ -4,7 +4,7 @@ What SetDrift needs on AWS, at the level of each IAM action, with the feature ea
 
 ## AWS API calls
 
-Only `export --cloud` calls AWS; no other command or flag does. It reads with your AWS credentials (the default chain, or the AWS profile the kubeconfig context uses), and every call is read-only.
+In the `setdrift` CLI, only `export --cloud` calls AWS, and no other command or flag does. It reads with your AWS credentials (the default chain, or the AWS profile the kubeconfig context uses), and every call it makes is read-only. The SetDrift agent is a separate program that writes snapshots to S3, with its own permissions, listed in the [agent install](../../agent/install.md) docs.
 
 | Action | Resource | Feeds | Without it |
 |---|---|---|---|
@@ -81,9 +81,9 @@ EKS turns an IAM identity into a Kubernetes user through an access entry (or, on
   | Access policy | Covers |
   |---|---|
   | `AmazonEKSViewPolicy` | `export` and `diff` for the namespaced built-in types, like pods, deployments, services and config maps. Secrets, RBAC objects (Roles, RoleBindings), PodTemplates, nodes, cluster-scoped types other than namespaces (like storage classes and persistent volumes) and custom resources are skipped and named |
-  | `AmazonEKSAdminViewPolicy` | `export` and `diff`, everything including Secrets (their values are dropped as soon as they are read) |
+  | `AmazonEKSAdminViewPolicy` | `export` and `diff`, everything including Secrets (`get`, `list` and `watch` on every type). The CLI drops each Secret value in memory as it reads it |
   | `AmazonEKSSecretReaderPolicy` | Secrets only, so with `AmazonEKSViewPolicy` `export` reads Secrets too |
-  | `AmazonEKSEditPolicy` | `verify` (it allows `patch`) for the namespaced built-in types, except RBAC objects, ResourceQuotas, LimitRanges, Endpoints, EndpointSlices and PodTemplates. It doesn't cover cluster-scoped types or custom resources |
+  | `AmazonEKSEditPolicy` | `verify` (it allows `patch`) for the namespaced built-in types, except RBAC objects, ResourceQuotas, LimitRanges, Endpoints, EndpointSlices and PodTemplates. It doesn't cover cluster-scoped types or custom resources. It also reads and writes Secrets, can exec into Pods and can impersonate ServiceAccounts. For less access, see [Choosing a role](kubernetes.md#choosing-a-role) |
 
 - **Kubernetes groups** on the access entry, bound with a RoleBinding or ClusterRoleBinding to a role of your own, such as `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md). This is the way to grant exactly what SetDrift uses, and only that.
 

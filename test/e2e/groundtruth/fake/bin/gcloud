@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# stands in for gcloud in a fake ground-truth run, see ../cloud.py
+exec python3 -I "$(cd "$(dirname "$0")" && pwd)/../cloud.py" gcloud "$@"
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -763,6 +763,15 @@ func TestPlan(t *testing.T) {
 	if len(plan[1].Runs) != 2 || plan[1].Deadline != 600 {
 		t.Errorf("runs %+v deadline %d", plan[1].Runs, plan[1].Deadline)
 	}
+	// the manifest is absolute whether the cases folder was given relative or absolute, so run.sh never joins it onto a folder
+	wd, _ := os.Getwd()
+	if want := filepath.Join(wd, "cases/lb/aks-bare/source.yaml"); plan[1].Manifest != want {
+		t.Errorf("manifest %q, want %q", plan[1].Manifest, want)
+	}
+	cs[1].Dir = filepath.Join(wd, "cases/lb/aks-bare")
+	if again, _ := Plan(cs, "abcd1234", caps, false); again[1].Manifest != plan[1].Manifest {
+		t.Errorf("an absolute case folder gave manifest %q", again[1].Manifest)
+	}
 	caps["aws"]["fixture"] = nil
 	plan, _ = Plan(cs, "abcd1234", caps, false)
 	if plan[1].SkippedRuns["lb/aks-bare@eks/standard"] != "needs lbc" {

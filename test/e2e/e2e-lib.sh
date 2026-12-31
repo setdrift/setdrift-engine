@@ -300,6 +300,59 @@ e2e_unlock() {
   e2e_lock_dir=""
 }
 
+# e2e_claim takes a run id, a cloud and a cluster name, and says the cluster is this run's, so the backstop doesnt alarm on it
+# a claim is one file per cluster holding this run's pid, its id and a heartbeat, so one run never covers another's cluster
+# a helper renews the heartbeat every minute while the run lives, so a crashed run's claim goes stale and the backstop alarms again
+e2e_claim() {
+  local f id=$1 helper
+  f=$(e2e_claim_file "$2" "$3")
+  mkdir -p "$(dirname "$f")"
+  e2e_claim_beat "$f" "$id"
+  (
+    while sleep "${E2E_CLAIM_BEAT:-60}" || true; do
+      # stopping once the run has ended, or the claim was given back or taken by another run
+      kill -0 $$ 2>/dev/null || exit 0
+      [[ $(cat "$f" 2>/dev/null || true) == "$$ "* ]] || exit 0
+      e2e_claim_beat "$f" "$id" || true
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  helper=$!
+  # the watchdog's stop of the run spares the helper, since the cluster is still the run's while the cleanup deletes it
+  e2e_spare "$helper"
+  e2e_claimed+=("$f:$helper")
+}
+e2e_claimed=()
+
+# e2e_claim_file takes a cloud and a cluster name and prints the path of its claim
+e2e_claim_file() { echo "${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/claims/$1.$2"; }
+
+# e2e_claim_beat takes a claim file and a run id and writes the claim with the time now, by a temporary file and a rename
+e2e_claim_beat() {
+  echo "$$ $2 $(date +%s)" >"$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"
+}
+
+# e2e_claimed_by_run takes a cloud, a cluster name and the seconds a heartbeat stays good, and succeeds when a live run claims the cluster
+# a heartbeat that old, unreadable or more than 5 minutes ahead of the clock protects nothing
+e2e_claimed_by_run() {
+  local holder id beat rest age
+  { read -r holder id beat rest <"$(e2e_claim_file "$1" "$2")"; } 2>/dev/null || return 1
+  [[ $holder =~ ^[1-9][0-9]*$ && -n $id && $beat =~ ^[0-9]{1,12}$ && -z $rest ]] || return 1
+  age=$(($(date +%s) - 10#$beat))
+  ((age >= -300 && age < $3)) && kill -0 "$holder" 2>/dev/null
+}
+
+# e2e_unclaim gives back every claim of this run, called by the cleanup, a claim another run has since taken is left
+e2e_unclaim() {
+  local c f
+  for c in ${e2e_claimed[@]+"${e2e_claimed[@]}"}; do
+    f=${c%:*}
+    # waiting on the helper here keeps bash from printing that it ended
+    { kill "${c##*:}" && wait "${c##*:}"; } 2>/dev/null || true
+    if [[ $(cat "$f" 2>/dev/null || true) == "$$ "* ]]; then rm -f "$f"; fi
+  done
+  e2e_claimed=()
+}
+
 # e2e_spare_file holds the process ids of the helpers a cleanup still needs, one a line, which the watchdog spares, see e2e_spare
 e2e_spare_file=${TMPDIR:-/tmp}/sd-e2e-spare.$$
 

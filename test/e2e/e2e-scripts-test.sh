@@ -35,7 +35,6 @@ mkdir -p "$scratch/bin" "$scratch/run"
 # the scripts run from a copy of their folder, whose cloud-run.sh sources the real one and then makes the build and the downloads no-ops
 # with FAKE_FAIL_PHASE every phase is a no-op but that one, which fails, so the test sees whether the run goes on past it
 # with FAKE_MODE=hold the shared checks pass at once, so the run reaches its hold
-# e2e_claim and e2e_unclaim stand in for the backstop's run claim when FAKE_CLAIM is set and this checkout doesnt have them yet
 cp "$here/gke.sh" "$here/aks.sh" "$here/eks-auto.sh" "$here/azure-guard.sh" "$scratch/run/"
 cat >"$scratch/run/cloud-run.sh" <<SH
 source $(printf %q "$here/cloud-run.sh")
@@ -49,10 +48,6 @@ if [[ -n \${FAKE_FAIL_PHASE:-} || \${FAKE_MODE:-} == hold ]]; then
   }
 fi
 [[ \${FAKE_MODE:-} != hold ]] || cloud_run() { echo "cloud_run" >>"\$FAKE_CALLS"; }
-if [[ -n \${FAKE_CLAIM:-} ]] && ! declare -F e2e_claim >/dev/null; then
-  e2e_claim() { echo "claim \$*" >>"\$FAKE_CALLS"; }
-  e2e_unclaim() { echo "unclaim" >>"\$FAKE_CALLS"; }
-fi
 SH
 
 # the gcloud stub logs each call, answers from the state files the delete stubs write, and hangs or fails as FAKE_MODE says
@@ -135,7 +130,7 @@ run_script() {
   shift 2
   rm -rf "$scratch/state" "$scratch/keep" "$scratch/cache" && mkdir -p "$scratch/state" "$scratch/cache"
   : >"$scratch/calls"
-  env FAKE_MODE= FAKE_FAIL_PHASE= FAKE_CLAIM= "$@" FAKE_CALLS="$scratch/calls" FAKE_STATE="$scratch/state" PATH="$scratch/bin:$PATH" \
+  env FAKE_MODE= FAKE_FAIL_PHASE= "$@" FAKE_CALLS="$scratch/calls" FAKE_STATE="$scratch/state" PATH="$scratch/bin:$PATH" \
     XDG_CACHE_HOME="$scratch/cache" E2E_KEEP_DIR="$scratch/keep" E2E_SKIP_PREFLIGHT=1 E2E_MIN_UPTIME=0 \
     GCP_PROJECT=setdrift-e2e-test AZURE_SUBSCRIPTION=setdrift-mfs-sub \
     python3 -I - "$BASH" "$scratch/run/$script" "$sig" "$scratch" <<'PY'
@@ -152,6 +147,8 @@ if sig.startswith("done:"):
             break
         time.sleep(1)
     open(os.path.join(hold, "envs"), "w").write(" ".join(sorted(f for f in os.listdir(hold) if f.endswith(".env"))))
+    claims = os.path.join(sys.argv[4], "cache", "setdrift-e2e", "claims")
+    open(os.path.join(hold, "claims"), "w").write("".join(f + "\n" for f in sorted(os.listdir(claims))) if os.path.isdir(claims) else "")
     open(os.path.join(hold, "done"), "w").close()
 elif sig != "none":
     time.sleep(4)
@@ -188,7 +185,7 @@ expect "the run's lock is let go" test -z "$(ls -A "$scratch/cache/setdrift-e2e/
 for c in "gke.sh" "gke.sh GKE_AUTOPILOT=1" "aks.sh" "aks.sh AKS_SKU=automatic" "eks-auto.sh"; do
   read -r -a words <<<"$c"
   rm -rf "$scratch/hold"
-  rc=$(run_script "${words[@]:0:1}" none ${words[1]+"${words[1]}"} FAKE_FAIL_PHASE=populate FAKE_CLAIM=1 E2E_HOLD="$scratch/hold")
+  rc=$(run_script "${words[@]:0:1}" none ${words[1]+"${words[1]}"} FAKE_FAIL_PHASE=populate E2E_HOLD="$scratch/hold")
   expect "$c: a failed populate fails the run (rc $rc) and nothing after it runs" eval 'failed "$rc" && called "^phase populate" && ! called "^phase (gate-before-export|export)"'
   expect "$c: the failed populate's diagnostics are kept" kept_diag populate
   expect "$c: a failed run isn't held" test -z "$(ls "$scratch/hold" 2>/dev/null)"
@@ -196,17 +193,12 @@ done
 
 # a hold ends when ground truth writes done, and the cluster is then deleted, ground truth's own load balancer on the fixture's subnet isn't counted as the run's
 rm -rf "$scratch/hold" && mkdir -p "$scratch/hold"
-rc=$(run_script gke.sh "done:$scratch/hold" "${autopilot[@]}" FAKE_MODE=hold FAKE_CLAIM=1 E2E_HOLD="$scratch/hold" E2E_HOLD_MINUTES=5)
+rc=$(run_script gke.sh "done:$scratch/hold" "${autopilot[@]}" FAKE_MODE=hold E2E_HOLD="$scratch/hold" E2E_HOLD_MINUTES=5)
 expect "a hold writes the env for ground truth, ends on done and passes (rc $rc)" eval '[[ $rc == 0 ]] && grep -qx GCP_AUTOPILOT.env "$scratch/hold/envs"'
 expect "after the hold the cluster and subnet are deleted, and its env and kubeconfig removed" eval 'deleted && ! compgen -G "$scratch/hold/GCP_AUTOPILOT.*" >/dev/null'
-expect "the run claimed its cluster for the backstop and gave the claim back" eval 'called "^claim [0-9a-f]+ gcp sd-gcp-auto-" && called "^unclaim"'
-rc=$(run_script gke.sh none "${autopilot[@]}" FAKE_MODE=hold FAKE_CLAIM=1 E2E_HOLD="$scratch/hold")
+expect "the run claimed its cluster for the backstop while held and gave the claim back" eval 'grep -qE "^gcp\.sd-gcp-auto-[0-9]{10}[0-9a-f]{4}-gke\$" "$scratch/hold/claims" && test -z "$(ls -A "$scratch/cache/setdrift-e2e/claims" 2>/dev/null)"'
+rc=$(run_script gke.sh none "${autopilot[@]}" FAKE_MODE=hold E2E_HOLD="$scratch/hold")
 expect "a done file left from an earlier hold is refused before anything is made (rc $rc)" eval 'failed "$rc" && ! called "create-auto"'
-if ! declare -F e2e_claim >/dev/null; then
-  rm -rf "$scratch/hold"
-  rc=$(run_script gke.sh none "${autopilot[@]}" FAKE_MODE=hold E2E_HOLD="$scratch/hold")
-  expect "a hold without the backstop's run claim is refused before anything is made (rc $rc)" eval 'failed "$rc" && ! called "create-auto"'
-fi
 
 if ((fails)); then
   say "$fails failed"

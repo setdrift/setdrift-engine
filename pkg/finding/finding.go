@@ -86,6 +86,10 @@ var kinds = map[string]Kind{
 	"AZURE_PROXY_SIDECAR_ON":       {Class: Warning},
 	"AZURE_PROXY_SIDECAR_REJECTED": {Class: Warning},
 	"PLATFORM_OBJECT_CHANGED":      {Class: Warning},
+	"PLATFORM_EDIT_ONLY":           {Class: Warning},
+	"PLATFORM_EDIT_RECENT":         {Class: Warning},
+	"PLATFORM_EDIT_CONFLICT":       {Class: Warning},
+	"PLATFORM_EDIT_UNKNOWN":        {Class: Warning},
 	"ARGOCD_TRACKING_ID_MISMATCH":  {Class: Warning},
 
 	// shown by a section of their own

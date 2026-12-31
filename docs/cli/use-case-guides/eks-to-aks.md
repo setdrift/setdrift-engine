@@ -86,9 +86,9 @@ Follow the translation's RESTORE.md in order. It trusts the new cluster's OIDC i
 kubectl --context aks-prod apply --server-side -k ./prod-export/clusters/prod/translations/te2a
 ```
 
-## 6. Prove it
+## 6. Check it applied
 
-`verify` checks that applying the translation again would leave every resource on AKS as it is, and that AKS enforces the NetworkPolicies.
+`verify` checks that the translation applied. A dry run of it again would leave each resource it holds as it is. It also checks that AKS enforces the NetworkPolicies. It compares only the fields the translation holds, so it can't see a field the export left out. It doesn't check that the Pods run, that Azure built the load balancers and disks that were asked for, or that each workload's identity can reach what it needs. Check those yourself before the [cutover](#7-cut-over), with `kubectl get pods`, the Azure portal and the app's own health checks.
 
 ```sh
 setdrift verify --context aks-prod ./prod-export
