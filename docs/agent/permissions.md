@@ -2,8 +2,6 @@
 
 The agent reads, and never writes. It has no permission on Secrets, and stops if it gets one. This page lists what the chart grants, what the agent checks it can't do, and how to keep its RBAC and images in your own hands.
 
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
-
 | Part | What it does | Where |
 |---|---|---|
 | The ClusterRole | Grants `get`, `list` and `watch` on named groups and core resources, never Secrets | The chart, or [`deploy/agent/rbac.yaml`](../../deploy/agent/rbac.yaml) when you [apply it yourself](#apply-the-rbac-yourself) |
@@ -40,7 +38,7 @@ It never grants three groups, and the chart refuses them in `rbac.extraApiGroups
 A named list can miss a group. It can be a CRD installed after the chart, a group the chart couldn't look up because it was rendered without a cluster, or an API that isn't a CRD. So the agent checks when it starts and before every snapshot. It reads the groups the cluster serves, and asks the API server which ones it can't list across the cluster. Each snapshot names them in one `UNREAD_GROUPS` finding, with the command that grants them, and the agent logs it as `not read`.
 
 ```text
-the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 -n setdrift --reset-then-reuse-values. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
+the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
 ```
 
 Some types the agent doesn't read on purpose, and they aren't counted. These are Secrets, the three groups it never reads, the groups that only compute metrics live (`metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`), runtime state like Events and Leases, and the kinds your settings leave out. A core type it can't read shows only as a `LIST_FAILED` finding, since `rbac.extraApiGroups` can't add one.
@@ -65,7 +63,7 @@ Each aggregated group the agent can't read gets its own `UNREAD_AGGREGATED_GROUP
 To opt in, run the command from the finding. It sets the whole list, so it carries every group `rbac.extraApiGroups` holds now.
 
 ```sh
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values \
   --set-json 'rbac.extraApiGroups=["usage.acme.example.com"]'
 ```
@@ -94,15 +92,15 @@ A rule limited to some names counts the same as one without them. If the agent h
 Download the file from the release's tag, read it, and apply it. It grants `get`, `list` and `watch` only, and none on Secrets. Then install the chart with `rbac.create=false`, so the chart makes no RBAC of its own. The [Guarded install with your own bucket](install.md#guarded-install-with-your-own-bucket) does this, and it works with any install.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/rbac.yaml
 kubectl apply -f rbac.yaml
 ```
 
 The file is the chart's own ClusterRole for a release named `setdrift-agent` in `setdrift`, rendered without a cluster, so its custom resource groups are the common ones in [`rbac.renderedGroups`](settings.md#rbacrenderedgroups). Add your CRDs' groups to its second rule. A group it doesn't list shows in each snapshot's `UNREAD_GROUPS` finding, with the groups to add. Compare the file between releases before you apply a new one, since a change in it is a change in what the agent can read.
 
 ```sh
-diff <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.0/deploy/agent/rbac.yaml) \
-  <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml)
+diff <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml) \
+  <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/rbac.yaml)
 ```
 
 ## Admission policy
@@ -117,8 +115,8 @@ The sample holds two ValidatingAdmissionPolicies, each with a binding that denie
 Download it, replace the zero digest in `approved` with the image digest you install, and apply it.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/admission-policy.yaml
-sed -i.bak "s/sha256:0\{64\}/sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00/" admission-policy.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/admission-policy.yaml
+sed -i.bak "s/sha256:0\{64\}/sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4/" admission-policy.yaml
 kubectl apply -f admission-policy.yaml
 ```
 

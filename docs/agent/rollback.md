@@ -2,8 +2,6 @@
 
 A rollback is one command, the same for every install, and needs no cleanup after. Helm puts back the chart, the values and the images of the revision before, the gatekeeper's included.
 
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
-
 ```sh
 helm rollback setdrift-agent --namespace setdrift
 ```
