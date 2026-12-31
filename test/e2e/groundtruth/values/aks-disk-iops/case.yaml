@@ -1,0 +1,33 @@
+# Premium SSD v2 IOPS AKS refuses never leave translate without a refusal or a warning
+id: values/aks-disk-iops
+covers: [ST1, ST3]
+property: Premium SSD v2 IOPS AKS refuses never leave translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "parameters.DiskIOPSReadWrite"
+source: {cloud: aws, manifest: source.yaml}
+probe: storage-claim-binding
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the claim's ProvisioningFailed event, or Bound, on the target"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/azuredisk-csi-driver@v1.33.5 pkg/azureutils/azure_disk_utils.go:577-581 (DiskIOPSReadWrite is read with strconv.Atoi)
+    - https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-29 (Premium SSD v2 IOPS limits)
+translate:
+  targets: [aks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "above-max", value: "999999999", cloud: refuses, xfail: true}
+  - {id: "unit", value: "4k", cloud: refuses, xfail: true}
+  - {id: "decimal", value: "4000.0", cloud: refuses, xfail: true}
+  - {id: "space", value: " 4000", cloud: refuses, xfail: true}
+  - {id: "negative", value: "-1", cloud: record, xfail: true}
+  - {id: "number", value: 4000, cloud: refuses, xfail: true}
+  - {id: "floor", value: "3000", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

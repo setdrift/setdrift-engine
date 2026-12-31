@@ -1,0 +1,7 @@
+apiVersion: v1
+data:
+  mode: blue
+kind: ConfigMap
+metadata:
+  name: app
+  namespace: shop

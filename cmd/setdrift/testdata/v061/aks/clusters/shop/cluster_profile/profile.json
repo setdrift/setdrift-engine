@@ -1,0 +1,39 @@
+{
+  "cloud": {
+    "provider": "azure",
+    "account": "00000000-0000-0000-0000-000000000000",
+    "region": "eastus",
+    "resource_group": "mc_acme_shop_eastus"
+  },
+  "network": {},
+  "dns": {},
+  "storage_classes": [
+    {
+      "name": "fast",
+      "provisioner": "disk.csi.azure.com",
+      "parameters": {
+        "acme.io/settings": "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"
+      },
+      "reclaim_policy": "Delete",
+      "volume_binding_mode": "WaitForFirstConsumer"
+    }
+  ],
+  "evidence": [
+    {
+      "value": "Azure resource group mc_acme_shop_eastus",
+      "source": "the nodes (spec.providerID)"
+    },
+    {
+      "value": "Azure subscription 00000000-0000-0000-0000-000000000000",
+      "source": "the nodes (spec.providerID)"
+    },
+    {
+      "value": "cloud azure",
+      "source": "the platform classification"
+    },
+    {
+      "value": "region eastus",
+      "source": "the platform classification"
+    }
+  ]
+}

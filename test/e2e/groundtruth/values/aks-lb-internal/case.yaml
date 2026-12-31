@@ -1,0 +1,35 @@
+# an internal value AKS reads as public never leaves translate without a refusal or a warning
+id: values/aks-lb-internal
+covers: [LB1]
+property: an internal value AKS reads as public never leaves translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "metadata.annotations.service.beta.kubernetes.io/azure-load-balancer-internal"
+source: {cloud: aws, manifest: source.yaml}
+probe: lb-exposure
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the Service's events and the address its load balancer gets on the target, private or public"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4327-4333 (only the exact word true is internal)
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/loadbalancer/accesscontrol.go:180-202 (True in any case lets no Internet client in)
+translate:
+  targets: [aks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "yes", value: "yes", cloud: misreads}
+  - {id: "capital", value: "True", cloud: misreads}
+  - {id: "upper", value: "TRUE", cloud: misreads}
+  - {id: "one", value: "1", cloud: misreads}
+  - {id: "space", value: " true", cloud: misreads}
+  - {id: "misspelled", value: "ture", cloud: misreads}
+  - {id: "empty", value: "", cloud: misreads}
+  - {id: "public", value: "false", cloud: none, ask: true}
+  - {id: "true", value: "true", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

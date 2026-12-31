@@ -263,8 +263,11 @@ translate:
     annotation: service.beta.kubernetes.io/azure-load-balancer-internal
     internalValues: ["true"]
     externalValues: ["false"]
-    # cloud-provider-azure builds an internal load balancer only for exactly true, so True is public there and a decision here
-    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/89ca3b94e9b2/pkg/provider/azure_loadbalancer.go#L4330-L4336
+    # cloud-provider-azure builds an internal load balancer only for exactly true, and false or any other value gets a public frontend
+    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L4327-L4333
+    # its security group reads the key without regard to case, so True gets no Internet allow rule and no Internet client reaches it, neither internal nor public, so a decision here
+    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/configuration.go#L31-L35
+    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L180-L202
     exact: true
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations

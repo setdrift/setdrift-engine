@@ -61,6 +61,7 @@ case " $* " in
   *" apply "*) ;;
   *" logs "*" --previous "*) cat "$FAKE_DIR/agent-prev.log" 2>/dev/null ;;
   *" logs "*) cat "$FAKE_DIR/agent.log" ;;
+  *" get cronjobs,jobs,pods,configmaps -A -o json "*) cat "$FAKE_DIR/cronjobs" 2>/dev/null || echo '{"items": []}' ;;
   *" get services -A -o json "*) cat "$FAKE_DIR/services" 2>/dev/null || echo '{"items": []}' ;;
   *" get namespaces -o json "*) cat "$FAKE_DIR/namespaces" 2>/dev/null || echo '{"items": []}' ;;
   *) echo "unexpected kubectl $*" >&2; exit 9 ;;
@@ -284,6 +285,12 @@ expect "once what the release made is gone, the end check finds nothing" sh_eval
   kc() { case "$*" in "get namespaces -o json" | "get pv -o json") echo "{\"items\": []}" ;; *"get -f "*) ;; *) return 9 ;; esac; }
   fx_labeled() { :; }
   out=$(fx_cluster_left "$1") && [[ -z $out ]]' _ "$rec3"
+echo '{"items": [{"kind": "Job", "metadata": {"name": "report", "namespace": "'"$p"'apps", "uid": "j1", "ownerReferences": [{"kind": "CronJob", "uid": "c1"}]}, "spec": {"template": {"spec": {}}}}]}' >"$FAKE_DIR/cronjobs"
+expect "a Job a CronJob left in a namespace of the run fails the end check" sh_eval '
+  kc() { case "$*" in "get namespaces -o json" | "get pv -o json") echo "{\"items\": []}" ;; *"get -f "*) ;; *) return 9 ;; esac; }
+  fx_labeled() { :; }
+  [[ $(fx_cluster_left "$1") == "cronjob-garbage Job ${p}apps/report is still in a namespace of the run" ]]' _ "$rec3"
+rm "$FAKE_DIR/cronjobs"
 
 # a cleanup without a record deletes nothing, a failed read of the resource types or of the helm releases is never taken for none
 expect "fx_labeled fails when the cluster cant list its resource types" sh_eval '

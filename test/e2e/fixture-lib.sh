@@ -9,6 +9,10 @@
 #
 # the caller sources e2e-lib.sh first, for say, retry, kc and e2e_wait_until, and sets e2e_ctx to the fixture's context
 
+# sourcing footprint.sh for fp_cronjob_left, part of the check that nothing of a run is left
+# shellcheck source=footprint.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/footprint.sh"
+
 # the label every object a fixture run applies carries, its value the run's id
 fx_label=setdrift.io/e2e-run
 
@@ -473,6 +477,9 @@ fx_cluster_left() {
   fx_labeled cluster || return 1
   fx_labeled namespaced || return 1
   fx_helm_left "$rec" || return 1
+  # what a CronJob left, in the run's namespaces anything it made, and SetDrift's own Jobs and Pods piling up, see footprint.sh
+  # shellcheck disable=SC2046 # one word per namespace
+  fp_cronjob_left "$(fx_prefix)" $(fx_recorded "$rec" ns) || return 1
   out=$(kc get pv -o json) || return 1
   fx_recorded "$rec" pv | while read -r n _; do
     jq -r --arg n "$n" '.items[] | select(.metadata.name == $n) | "pv \(.metadata.name)"' <<<"$out"
@@ -586,6 +593,8 @@ fx_cleanup() {
   e2e_cleanup_begins
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   if [[ -n ${upped:-} ]]; then
+    # SetDrift's footprint over the run, while its agent still runs and before the cleanup
+    if [[ -n ${fp_started:-} ]]; then fp_report || rc=1; fi
     e2e_snapshot
     # the agent's snapshots from before this show the run's objects, so the findings check counts none of them
     begun=$(date +%s)
@@ -634,6 +643,7 @@ fx_cleanup() {
   if [[ $cloud != azure && -n ${up_started:-} ]]; then
     "$here/testclusters.sh" down "$cloud" fixture || { say "FAILED: scaling $fx_cluster to 0, it may still be billing: test/e2e/testclusters.sh down $cloud fixture"; rc=1; }
   fi
+  fp_stop
   # the findings poll reads only the platform, so the nodes are off while it waits, within the one deadline fx_findings_begin set
   if [[ -n $fx_findings_go ]]; then fx_findings_poll "$rec" || rc=1; fi
   e2e_unlock

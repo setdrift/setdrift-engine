@@ -1,0 +1,14 @@
+# the target profile of shop, written by setdrift target-profile: translating back to the cluster with it gives it as it was
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata:
+  name: shop
+objects:
+  StorageClass/fast:
+    set:
+      parameters:
+        acme.io/settings: '{"settings": "{\"password\": \"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\"}"}'
+      provisioner: ebs.csi.aws.com
+target:
+  platform: eks
+  variant: standard

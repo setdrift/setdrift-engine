@@ -360,26 +360,45 @@ var wrappers = map[string]func(string) string{
 	},
 }
 
+// publicFalsePositives names the public material redacted today, armor with headers cant be told from its base64 once its lines are joined, so its judged as text then
+// the release bar lets the list hold 4, a case leaves or joins it only with a line in the release gate log
+var publicFalsePositives = map[string]bool{
+	"PGP public key, one line":                true,
+	"PGP public key, flag base64 of one line": true,
+}
+
 // check that every kind of public material is kept under a plain name in every wrapper, the forms the secret corpus's pr524-keep cases take among them
 func TestPublicMaterialKept(t *testing.T) {
 	m := material{t}
+	if len(publicFalsePositives) > 4 {
+		t.Errorf("%d public false positives are listed, the bar is 4", len(publicFalsePositives))
+	}
+	seen := 0
 	for kind, v := range m.public() {
 		for how, wrap := range wrappers {
 			// a bare base64 run has no lines to wrap, only its encodings
 			if strings.HasPrefix(kind, "bare") && how != "as written" && !strings.Contains(how, "base64") {
 				continue
 			}
-			// armor with headers, PGP's and SSH2's, cant be told from its base64 once its lines are joined, so its judged as text then
-			if (kind == "PGP public key" || kind == "SSH2 public key") && strings.Contains(how, "one line") {
-				continue
-			}
 			w := wrap(v)
+			listed := publicFalsePositives[kind+", "+how]
+			if listed {
+				seen++
+			}
 			for _, name := range plainNames {
-				if got := publicData(t, map[string]string{name: w})[name]; got != w {
+				got := publicData(t, map[string]string{name: w})[name]
+				if got != w && !listed {
 					t.Errorf("%s, %s: redacted under %s", kind, how, name)
+				}
+				if got == w && listed {
+					t.Errorf("%s, %s: kept under %s, take it off publicFalsePositives", kind, how, name)
 				}
 			}
 		}
+	}
+	// a listed name no case has would hide nothing and still count
+	if seen != len(publicFalsePositives) {
+		t.Errorf("%d of the %d listed false positives are cases", seen, len(publicFalsePositives))
 	}
 	// a webhook's caBundle redacted would block every write it checks, with failurePolicy Fail
 	for _, der := range [][]byte{m.negativeSerial(), m.brainpoolCertificate()} {

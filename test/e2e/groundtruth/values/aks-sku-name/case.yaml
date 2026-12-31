@@ -1,0 +1,33 @@
+# a skuName AKS doesn't have never leaves translate without a refusal or a warning
+id: values/aks-sku-name
+covers: [ST1]
+property: a skuName AKS doesn't have never leaves translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "parameters.skuName"
+source: {cloud: aws, manifest: source.yaml}
+probe: storage-claim-binding
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the claim's ProvisioningFailed event, or Bound, on the target"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/azuredisk-csi-driver@v1.33.5 pkg/azureutils/azure_disk_utils.go:516-522 (the sku is compared exactly)
+translate:
+  targets: [aks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "unknown", value: "Premium_ZZZ", cloud: refuses, xfail: true}
+  - {id: "lower", value: "premium_lrs", cloud: record, xfail: true}
+  - {id: "space-for-underscore", value: "Premium LRS", cloud: refuses, xfail: true}
+  - {id: "trailing-space", value: "Premium_LRS ", cloud: record, xfail: true}
+  - {id: "v2-without-underscore", value: "PremiumV2", cloud: refuses, xfail: true}
+  - {id: "aws-type", value: "gp3", cloud: refuses, xfail: true}
+  - {id: "premium", value: "Premium_LRS", valid: true}
+  - {id: "standard-ssd", value: "StandardSSD_LRS", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

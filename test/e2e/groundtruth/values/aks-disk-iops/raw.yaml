@@ -1,0 +1,19 @@
+# the value as the user wrote it, given straight to the cloud, a class and a claim that binds at once
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: __NAME__}
+provisioner: disk.csi.azure.com
+volumeBindingMode: Immediate
+reclaimPolicy: Delete
+parameters:
+  skuName: PremiumV2_LRS
+  cachingMode: None
+  DiskIOPSReadWrite: __VALUE__
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: __CLAIM__, namespace: __NS__}
+spec: {storageClassName: __NAME__, accessModes: [ReadWriteOnce], resources: {requests: {storage: __SIZE__}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

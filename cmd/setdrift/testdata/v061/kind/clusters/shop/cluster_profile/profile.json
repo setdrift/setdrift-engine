@@ -1,0 +1,154 @@
+{
+  "cloud": {
+    "provider": "local"
+  },
+  "network": {
+    "pod_cidrs": [
+      "10.244.0.0/16"
+    ],
+    "node_pod_prefix": 24,
+    "service_cidrs": [
+      "10.96.0.0/16"
+    ],
+    "node_ranges": [
+      {
+        "cidr": "172.18.0.9/32",
+        "use": "nodes"
+      }
+    ],
+    "cni": "kindnet",
+    "kube_proxy_mode": "iptables",
+    "ip_families": [
+      "ipv4"
+    ],
+    "max_pods_per_node": 110
+  },
+  "dns": {
+    "cluster_domain": "cluster.local",
+    "cluster_dns_ip": "10.96.0.10",
+    "upstreams": [
+      "/etc/resolv.conf"
+    ]
+  },
+  "storage_classes": [
+    {
+      "name": "standard",
+      "provisioner": "rancher.io/local-path",
+      "default": true,
+      "reclaim_policy": "Delete",
+      "volume_binding_mode": "WaitForFirstConsumer"
+    }
+  ],
+  "components": [
+    {
+      "role": "cni",
+      "name": "kindnet",
+      "version": "v20260820-69b56db7",
+      "workload": "apps/DaemonSet kube-system/kindnet"
+    },
+    {
+      "role": "dns",
+      "name": "coredns",
+      "version": "v1.14.6",
+      "workload": "apps/Deployment kube-system/coredns"
+    },
+    {
+      "role": "kube-proxy",
+      "name": "kube-proxy",
+      "version": "v1.37.0",
+      "workload": "apps/DaemonSet kube-system/kube-proxy"
+    },
+    {
+      "role": "storage",
+      "name": "local-path-provisioner",
+      "version": "v20260820-69b56db7",
+      "workload": "apps/Deployment local-path-storage/local-path-provisioner"
+    }
+  ],
+  "evidence": [
+    {
+      "value": "DNS upstream /etc/resolv.conf",
+      "source": "ConfigMap kube-system/coredns"
+    },
+    {
+      "value": "IP family ipv4",
+      "source": "Service default/kubernetes"
+    },
+    {
+      "value": "cloud local",
+      "source": "the platform classification"
+    },
+    {
+      "value": "cluster DNS address 10.96.0.10",
+      "source": "Service kube-system/kube-dns"
+    },
+    {
+      "value": "cluster domain cluster.local",
+      "source": "ConfigMap kube-system/coredns"
+    },
+    {
+      "value": "cluster domain cluster.local",
+      "source": "ConfigMap kube-system/kubeadm-config"
+    },
+    {
+      "value": "cni kindnet v20260820-69b56db7",
+      "source": "apps/DaemonSet kube-system/kindnet"
+    },
+    {
+      "value": "dns coredns v1.14.6",
+      "source": "apps/Deployment kube-system/coredns"
+    },
+    {
+      "value": "kube-proxy kube-proxy v1.37.0",
+      "source": "apps/DaemonSet kube-system/kube-proxy"
+    },
+    {
+      "value": "kube-proxy mode iptables",
+      "source": "ConfigMap kube-system/kube-proxy"
+    },
+    {
+      "value": "most pods per node 110",
+      "source": "the nodes (allocatable pods)"
+    },
+    {
+      "value": "node addresses within 172.18.0.9/32",
+      "source": "the nodes (internal addresses)"
+    },
+    {
+      "value": "node pod range /24",
+      "source": "the nodes (spec.podCIDR)"
+    },
+    {
+      "value": "node pod ranges within 10.244.0.0/24",
+      "source": "the nodes (spec.podCIDR)"
+    },
+    {
+      "value": "pod network 10.244.0.0/16",
+      "source": "ConfigMap kube-system/kube-proxy"
+    },
+    {
+      "value": "pod network 10.244.0.0/16",
+      "source": "ConfigMap kube-system/kubeadm-config"
+    },
+    {
+      "value": "pod network 10.244.0.0/16",
+      "source": "apps/DaemonSet kube-system/kindnet"
+    },
+    {
+      "value": "service network 10.96.0.0/16",
+      "source": "ConfigMap kube-system/kubeadm-config"
+    },
+    {
+      "value": "service network 10.96.0.0/16",
+      "source": "networking.k8s.io/ServiceCIDR kubernetes"
+    },
+    {
+      "value": "service network includes 10.96.0.1",
+      "source": "Service default/kubernetes"
+    },
+    {
+      "value": "storage local-path-provisioner v20260820-69b56db7",
+      "source": "apps/Deployment local-path-storage/local-path-provisioner"
+    }
+  ]
+}

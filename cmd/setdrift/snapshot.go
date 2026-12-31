@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
@@ -36,6 +37,10 @@ func newSnapshotCmd() *cobra.Command {
 			// invoking checkSignature to check its hashes and the .sig beside it, notes go to stderr so stdout stays JSON, its defined in signature.go
 			if err := checkSignature(cmd.ErrOrStderr(), args[0], b, s); err != nil {
 				return err
+			}
+			// invoking redactFile to put every value in it through the redactor, as an older version or anyone may have written it, its defined in internal/untrusted/untrusted.go
+			if err := untrusted.Snapshot(cmd.Context(), s); err != nil {
+				return fmt.Errorf("%s: %w", args[0], err)
 			}
 			// invoking snapshot.MarshalInspectJSON to turn it into the readable json, its defined in pkg/snapshot/snapshot.go
 			out, err := snapshot.MarshalInspectJSON(s)
