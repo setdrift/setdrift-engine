@@ -18,13 +18,13 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-otel-$run
 context=kind-$name
-work=$(mktemp -d)
 out=${OUT:-$HOME/.cache/setdrift-e2e/inject-otel-$run}
-export KUBECONFIG=$work/kubeconfig
 
 # the pinned versions, chart 0.132.0 runs operator 0.165.0
 cert_manager_version=${CERT_MANAGER_VERSION:-v1.22.0}
@@ -41,7 +41,9 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-trap cleanup EXIT
+e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 fails=0
 say() { echo "== $*"; }
@@ -290,7 +292,7 @@ done
 [[ $(inj otel-copied '[.spec.containers[0].env[].name] | index("OTEL_SERVICE_NAME")') == null ]] || fail "otel-copied was injected, it shouldnt be"
 
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
-"$setdrift" export --context "$context" -n shop -n checkout --cluster-name inject -o "$out/export" --force=true \
+e2e_sd e2e_fresh "$out/export" "$setdrift" export --context "$context" -n shop -n checkout --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
   cat "$out/export.log" >&2
   exit 1

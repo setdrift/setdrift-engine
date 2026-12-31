@@ -106,14 +106,13 @@ restore_settled() {
 # restore_dump prints the target's Pods, a describe of each Pod not Running and Ready with its events, and the recent events, into the job's log
 # a describe shows which Secret an env var reads, never its value
 restore_dump() {
-  local k="kubectl --context $DST --request-timeout=20s"
   say "the target's Pods"
-  $k get pods -A -o wide >&2 || true
+  kubectl --context "$DST" --request-timeout=20s get pods -A -o wide >&2 || true
   say "the target's Pods not Ready"
-  $k get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
-    while read -r ns pod; do $k -n "$ns" describe pod "$pod"; done >&2 || true
+  kubectl --context "$DST" --request-timeout=20s get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
+    while read -r ns pod; do kubectl --context "$DST" --request-timeout=20s -n "$ns" describe pod "$pod"; done >&2 || true
   say "the target's last 40 events"
-  $k get events -A --sort-by=.lastTimestamp 2>&1 | tail -40 >&2 || true
+  kubectl --context "$DST" --request-timeout=20s get events -A --sort-by=.lastTimestamp 2>&1 | tail -40 >&2 || true
 }
 
 # restore_same_secret takes a namespace and a Secret and succeeds when the target's holds the source's values, compared by hash, never printed
@@ -147,7 +146,7 @@ kind_restore() {
 
   say "verifying the export against $DST"
   local verify=$e2e_keep/verify-restore
-  check "verify passes on the restored cluster" "$setdrift" verify --context "$DST" -o "$verify" "$exp"
+  check "verify passes on the restored cluster" e2e_sd e2e_fresh "$verify" "$setdrift" verify --context "$DST" -o "$verify" "$exp"
   check "verify knows the cluster isnt the export's" grep -q '^| Same cluster as the export | no |$' "$(first_of "$verify/*.md")"
   # printing the report's summary, its count of objects that would not change is the result of the run
   sed -n '/^| Result/,/^$/p' "$(first_of "$verify/*.md")" >&2

@@ -14,7 +14,7 @@ import (
 // check that a value the patterns match never survives Values, wherever it is
 func FuzzValues(f *testing.F) {
 	// seeding the corpus with values the patterns match and one they dont
-	for _, s := range []string{"AKIAIOSFODNN7EXAMPLE", "ghp_0123456789abcdefghijklmnopqrstuvwxyz", "plain", "-----BEGIN RSA PRIVATE KEY-----\nx", "postgres://u:p@h/db"} {
+	for _, s := range []string{"AKIA" + "SHOPDEMO7KEY2345", "ghp_0123456789abcdefghijklmnopqrstuvwxyz", "plain", "-----BEGIN RSA PRIVATE KEY-----\nx", "postgres://u:p@h/db"} {
 		f.Add(s, "key")
 	}
 	f.Fuzz(func(t *testing.T, s, key string) {

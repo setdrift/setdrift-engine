@@ -17,6 +17,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -214,7 +215,7 @@ func (x *ExternalSecrets) emit(s *snapshotv1alpha1.Snapshot, resources []*snapsh
 	if x.Service != "" && strings.HasPrefix(platDir, awsDir) {
 		storeFile = filepath.ToSlash(filepath.Join(filepath.Dir(platDir), "secret-store.yaml"))
 		// invoking awsStore and region, both defined below, for the store's yaml, and out.write to write it, its defined in kustomize.go
-		if err := out.write(filepath.FromSlash(storeFile), []byte(x.awsStore(region(s), ""))); err != nil {
+		if err := out.writeObject(filepath.FromSlash(storeFile), []byte(x.awsStore(region(s), ""))); err != nil {
 			return nil, err
 		}
 	}
@@ -491,7 +492,7 @@ func marshalYAML(v any) string {
 	// checking if v failed to encode
 	if err := enc.Encode(v); err != nil {
 		// v is one of this file's structs of strings so it always encodes, a failure is a bug
-		panic(fmt.Sprintf("kustomize: marshalYAML: %v", err))
+		panic("kustomize: marshalYAML: " + redact.Scrub(err))
 	}
 	return b.String()
 }

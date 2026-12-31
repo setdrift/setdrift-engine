@@ -13,6 +13,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"setdrift.io/setdrift-engine/internal/discover"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -55,24 +56,34 @@ func Probe(ctx context.Context, d discover.Interface, dyn dynamic.Interface) (si
 	for _, n := range list.Items {
 		// reading the node's provider id
 		id, _, _ := unstructured.NestedString(n.Object, "spec", "providerID")
-		nodes = append(nodes, Node{Name: n.GetName(), ProviderID: id, Labels: n.GetLabels()})
+		// invoking shownLabels so a label holding a credential never reaches a signal, its defined below
+		nodes = append(nodes, Node{Name: n.GetName(), ProviderID: id, Labels: shownLabels(n.GetLabels())})
 	}
 	// invoking FromNodes to read the signals in the nodes, its defined in signals.go
 	return append(signals, FromNodes(nodes)...), notes
 }
 
-// shortError takes an error and gives back a short reason for the note, "forbidden" for a permission error, otherwise the message cut to 120 bytes
+// shownLabels takes a node's labels and gives back the ones a signal may show, a key holding a credential left out and a value holding one replaced by redact.Placeholder
+// a signal's detail names a label key and its region a label value, and nodes are never collected, so the redactor never reads them
+// invoking redact.HasCredential, its defined in pkg/redact/embedded.go
+func shownLabels(labels map[string]string) map[string]string {
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		if redact.HasCredential(k) {
+			continue
+		}
+		if redact.HasCredential(v) {
+			v = redact.Placeholder
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// shortError takes an error and gives back a short reason for the note, its class and structure, like forbidden (HTTP 403 Forbidden; nodes), never the text the API server or the network sent
+// invoking redact.ErrorText, its defined in pkg/redact/errtext.go
 func shortError(err error) string {
-	s := err.Error()
-	// checking if the part before the first colon says forbidden, if so thats all the note needs
-	if i := strings.Index(s, ": "); i > 0 && strings.Contains(s[:i], "forbidden") {
-		return "forbidden"
-	}
-	// checking if the message is long, if so its cut
-	if len(s) > 120 {
-		s = s[:120] + "…"
-	}
-	return s
+	return redact.ErrorText(err)
 }
 
 // Stage is the pipeline stage that finishes the classification

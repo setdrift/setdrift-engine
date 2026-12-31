@@ -1,0 +1,32 @@
+# an EBS type EKS doesn't have never leaves translate without a refusal or a warning
+id: values/eks-volume-type
+covers: [ST1, ST2]
+property: an EBS type EKS doesn't have never leaves translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "parameters.type"
+source: {cloud: aws, manifest: source.yaml}
+probe: storage-claim-binding
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the claim's ProvisioningFailed event, or Bound, on the target"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:801 (the class's type goes to CreateVolume as written)
+    - https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVolume.html read 2026-12-29 (VolumeType's valid values)
+translate:
+  targets: [eks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "unknown", value: "gp9", cloud: refuses, xfail: true}
+  - {id: "spelled-apart", value: "gp-3", cloud: refuses, xfail: true}
+  - {id: "leading-space", value: " gp3", cloud: record, xfail: true}
+  - {id: "trailing-space", value: "gp3 ", cloud: record, xfail: true}
+  - {id: "number", value: 3, cloud: refuses, xfail: true}
+  - {id: "gp3", value: "gp3", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

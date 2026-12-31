@@ -1,0 +1,19 @@
+# the value as the user wrote it, given straight to the cloud
+# loadBalancerSourceRanges is a documentation range, so a load balancer the cloud makes public by mistake lets nobody in
+apiVersion: v1
+kind: Service
+metadata:
+  name: __CLAIM__
+  namespace: __NS__
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+    service.beta.kubernetes.io/aws-load-balancer-internal: __VALUE__
+spec:
+  type: LoadBalancer
+  loadBalancerSourceRanges: [192.0.2.0/24]
+  selector: {app: nothing}
+  ports: [{port: 80, targetPort: 8080}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

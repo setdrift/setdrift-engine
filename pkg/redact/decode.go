@@ -26,8 +26,6 @@ const (
 	maxGunzip = 1 << 20
 	// maxJSON is the longest JSON text thats parsed, a longer one is still matched by pattern and line by line
 	maxJSON = 4 << 20
-	// maxEncodedWords is the most encoded words decoded in one value
-	maxEncodedWords = 256
 )
 
 var (
@@ -39,11 +37,21 @@ var (
 	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 )
 
+// notWhole gives back the text decodedText gives back for a gzipped value it couldnt inflate in full, why being tooLarge past maxGunzip, its defined in preview.go
+// decodedWhyIn judges it as a value that couldnt be checked, as what wasnt inflated could hold anything, so only the first part of a value is never passed on
+func notWhole(why string) string { return "\x00" + why + "\x00" }
+
 // decodedText takes a value and gives back the text its base64, base32 or hex of, gzipped or not, and how it was encoded
-// it gives back false when its none of those, or doesnt decode to readable text
+// it gives back false when its none of those, or doesnt decode to readable text, and notWhole's text when its gzipped and couldnt be inflated in full
 func decodedText(s string) (text, how string, ok bool) {
+	return decodedTextWith(s, func(_, _ string, b []byte) ([]byte, string, bool) { return gunzip(b) })
+}
+
+// decodedTextWith is decodedText inflating with unzip, which takes the encoding's name, the word and its bytes and gives back what gunzip does, so a Reading inflates each word once
+func decodedTextWith(s string, unzip func(how, word string, b []byte) ([]byte, string, bool)) (text, how string, ok bool) {
 	// checking if its too short to be worth decoding, or not a single word of the characters encodings use
-	if len(s) < minDecoded || !tokenShape.MatchString(s) {
+	// invoking encodedShape, the cheap check first, its defined below
+	if len(s) < minDecoded || !encodedShape(s) {
 		return "", "", false
 	}
 	// trying each encoding in turn, the first that decodes to text wins
@@ -54,8 +62,12 @@ func decodedText(s string) (text, how string, ok bool) {
 			continue
 		}
 		how := d.name
-		// checking if its gzipped, if so its inflated first, invoking gunzip, its defined below
-		if g, ok := gunzip(b); ok {
+		// checking if its gzipped, if so its inflated first, invoking unzip, gunzip below for decodedText
+		if g, short, ok := unzip(how, s, b); ok {
+			// checking if it inflated in full, if not its notWhole's text, never its first part
+			if short != "" {
+				return notWhole(short), "gzipped " + how, true
+			}
 			b, how = g, "gzipped "+how
 		}
 		// checking if it decoded to readable text, invoking printable, its defined in patterns.go
@@ -64,6 +76,21 @@ func decodedText(s string) (text, how string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+// encodedShape tells in one pass over the bytes if s could be hex, base32, base64 or base64url: their alphabets then any padding,
+// a value with a dot, a colon, a tilde, any other byte, or an equals sign before its end decodes in none of them, so its never decoded
+func encodedShape(s string) bool {
+	end := len(strings.TrimRight(s, "="))
+	if end == 0 {
+		return false
+	}
+	for i := 0; i < end; i++ {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // decoder is one encoding decodedText tries, its name for the finding and how to undo it
@@ -108,31 +135,36 @@ var decoders = []decoder{
 	}},
 }
 
-// gunzip takes bytes and, when they start like gzip, gives them back inflated, up to maxGunzip
-func gunzip(b []byte) ([]byte, bool) {
+// gunzip takes bytes and, when they start like gzip, gives them back inflated, up to maxGunzip, and why not all of it was, empty when it was
+// short is tooLarge when the stream runs past maxGunzip, then what came out is only its first part and mustnt be judged as the value
+// a stream that ends early or holds a bad code gives back what came out before it did, as the gatekeeper reads it, nothing past that point can be read
+// what it inflates is bounded for each object by judgeInflates in preview.go, which replaced every word that would gunzip past what one object may
+func gunzip(b []byte) (out []byte, short string, ok bool) {
 	// checking if they start with the gzip magic number
 	if len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
-		return nil, false
+		return nil, "", false
 	}
 	r, err := gzip.NewReader(bytes.NewReader(b))
+	// checking if the rest of its header is gzip's, if not its other bytes that start the same
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
-	out, err := io.ReadAll(io.LimitReader(r, maxGunzip))
-	// checking if it inflated, a stream cut short at the limit still gives its first part
-	if err != nil && len(out) == 0 {
-		return nil, false
+	// reading one byte past the limit, so a stream that runs past it is told from one that ends at it
+	out, err = io.ReadAll(io.LimitReader(r, maxGunzip+1))
+	if len(out) > maxGunzip {
+		return out, tooLarge, true
 	}
-	return out, true
+	return out, "", true
 }
 
-// encodedWords takes a value and gives back its runs that could be base64, base64url, base32 or hex, at least 16 characters with up to 6 = after, up to maxEncodedWords of them
+// encodedWords takes a value and gives back its runs that could be base64, base64url, base32 or hex, at least 16 characters with up to 6 = after, every one of them
+// each is decoded once, so the work grows with the value, and what it gunzips is bounded by judgeInflates in preview.go
 // its a loop over the bytes rather than a regular expression, a large ConfigMap is mostly such runs
 func encodedWords(s string) []string {
 	var out []string
 	start := -1
 	// going through each byte and one past the end, ending a run at any byte thats not in the alphabets
-	for i := 0; i <= len(s) && len(out) < maxEncodedWords; i++ {
+	for i := 0; i <= len(s); i++ {
 		// checking if this byte is in a run
 		if i < len(s) && encodedByte(s[i]) {
 			// checking if its the first byte of a run
@@ -163,6 +195,10 @@ func encodedByte(c byte) bool {
 // decodedWhyIn takes text decoded from a value and how it was encoded, and tells why the value is a secret, or empty when it isnt one
 // it judges by one set of patterns, or both when ps is nil
 func decodedWhyIn(ps *patternSet, text, how string) string {
+	// checking if it couldnt be inflated in full, if so its a secret, what wasnt inflated could hold one
+	if why, ok := strings.CutPrefix(text, "\x00"); ok && strings.HasSuffix(why, "\x00") {
+		return strings.TrimSuffix(why, "\x00") + " in " + how
+	}
 	// invoking matchValueIn and assignedSecret to judge the text, theyre defined in patterns.go and assign.go
 	if why := matchValueIn(ps, text); why != "" {
 		return why + " in " + how
@@ -208,6 +244,16 @@ func hasUpper(s string) bool { return strings.IndexFunc(s, unicode.IsUpper) >= 0
 // it decodes each encoded word in a longer value, a URL-encoded value, and JSON text one level deep
 // it judges by one set of patterns, or both when ps is nil
 func decodePassesIn(ps *patternSet, s string) string {
+	// invoking decodeWordPassesIn for the passes before the JSON one, its defined below
+	if why := decodeWordPassesIn(ps, s); why != "" {
+		return why
+	}
+	// invoking jsonWhy to judge JSON text by its keys, its defined below
+	return jsonWhy(s)
+}
+
+// decodeWordPassesIn is decodePassesIn without its JSON pass, for a value the config file judge reads as JSON, with its names at every depth (judgeJSON in payload.go)
+func decodeWordPassesIn(ps *patternSet, s string) string {
 	// going through the words that could be encoded, when the value is more than that one word, invoking encodedWords, its defined below
 	for _, w := range encodedWords(s) {
 		// checking if its the whole value, decodedText saw that already
@@ -230,8 +276,7 @@ func decodePassesIn(ps *patternSet, s string) string {
 			}
 		}
 	}
-	// invoking jsonWhy to judge JSON text by its keys, its defined below
-	return jsonWhy(s)
+	return ""
 }
 
 // jsonWhy takes a value and, when its JSON text, tells why its a secret by the names in it, like {"dbPass":"x"}, or empty when it isnt one
@@ -255,12 +300,18 @@ func jsonWhy(s string) string {
 	// invoking jsonNamed to look for a secret-like name with a value, its defined below
 	// the name is shown only when its a plain name that doesnt look like a secret, as any other could be one, invoking secretLabel, its defined in label.go
 	if name := jsonNamed(v); name != "" {
-		if !plainJSONName.MatchString(name) || secretLabel(name) {
-			return "a secret-like key in JSON text"
-		}
-		return "secret-like key " + name + " in JSON text"
+		// invoking jsonKeyWhy, its defined below
+		return jsonKeyWhy(name)
 	}
 	return ""
+}
+
+// jsonKeyWhy is why a value under a secret-like key in JSON text is a secret, the name shown only when its a plain name that doesnt look like a secret, as any other could be one, invoking secretLabel, its defined in label.go
+func jsonKeyWhy(name string) string {
+	if !plainJSONName.MatchString(name) || secretLabel(name) {
+		return "a secret-like key in JSON text"
+	}
+	return "secret-like key " + name + " in JSON text"
 }
 
 // plainJSONName matches a key in JSON text thats safe to show, letters, digits and a few separators, short enough to be a name

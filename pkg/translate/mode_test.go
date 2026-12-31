@@ -35,7 +35,7 @@ func TestModeChecked(t *testing.T) {
 func modeClass(t *testing.T, class string, from, to platform.Distribution, mode string) (map[string]any, *Result) {
 	t.Helper()
 	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}
-	r, err := Translate(objs, from, to, load(t), nil, Source{Mode: mode})
+	r, err := Translate(objs, from, to, load(t), nil, Source{Mode: mode, Profile: zonal(to)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,9 @@ func TestSourceFloorStorage(t *testing.T) {
 	if d == nil || !slices.Equal(d.Options, []string{BelowSource, LeaveOut}) || d.Default != "" {
 		t.Fatalf("%+v", r.Decisions)
 	}
-	if _, r := modeClass(t, ultra, platform.AKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") != nil {
-		t.Errorf("match asked: %+v", r.Decisions)
+	// match caps it at Hyperdisk Extreme's 350,000, less than the source's, so it asks too, with no default
+	if _, r := modeClass(t, ultra, platform.AKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") == nil || decisionFor(r, "storage-floor/fast").Default != "" {
+		t.Errorf("match didn't ask: %+v", r.Decisions)
 	}
 }
 
@@ -103,12 +104,12 @@ func TestModeZoneRedundancy(t *testing.T) {
 	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeSourceFloor); decisionFor(r, "zone-redundancy/fast") == nil {
 		t.Errorf("to EKS: no decision")
 	}
-	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeTargetDefaults); decisionFor(r, "zone-redundancy/fast") != nil || len(r.Lost) != 1 {
+	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeTargetDefaults); decisionFor(r, "zone-redundancy/fast") != nil || !slices.ContainsFunc(r.Lost, func(l Lost) bool { return l.What == "StorageClass fast's zone redundancy" }) {
 		t.Errorf("target-defaults %+v %+v", r.Decisions, r.Lost)
 	}
 }
 
-// check that target-defaults writes the target's default exposure, but never makes an internal load balancer public without asking
+// check that target-defaults writes the target's default exposure, but never makes an internal load balancer public, asking nothing
 func TestTargetDefaultsExposure(t *testing.T) {
 	svc := func(ann string) *unstructured.Unstructured {
 		return u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, annotations: {"+ann+"}}\nspec: {type: LoadBalancer}")
@@ -119,9 +120,9 @@ func TestTargetDefaultsExposure(t *testing.T) {
 	if err != nil || decisionFor(r, "exposure/shop/web") != nil || opAt(patchFor(r, "Service", "web"), "/metadata/annotations/service.beta.kubernetes.io~1aws-load-balancer-scheme").Value != "internal" {
 		t.Errorf("to EKS %v %+v", err, r.Decisions)
 	}
-	// checking if GKE's default, external, is asked about for an internal one
+	// checking if GKE's default, external, leaves an internal one internal, with nothing asked
 	r, _ = Translate([]*unstructured.Unstructured{internal}, platform.AKS, platform.GKE, load(t), nil, Source{Mode: ModeTargetDefaults})
-	if d := decisionFor(r, "exposure/shop/web"); d == nil || d.Default != "" {
+	if decisionFor(r, "exposure/shop/web") != nil || opAt(patchFor(r, "Service", "web"), "/metadata/annotations/networking.gke.io~1load-balancer-type").Value != "Internal" {
 		t.Errorf("to GKE %+v", r.Decisions)
 	}
 	// checking if an external one takes EKS's default, internal

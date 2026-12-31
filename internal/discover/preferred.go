@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // concurrency bounds how many per-group-version requests run at once, on servers without aggregated discovery
@@ -40,6 +44,34 @@ func (e *PartialError) Error() string {
 	}
 	return "unable to retrieve the complete list of server APIs: " + strings.Join(msgs, ", ")
 }
+
+// DescribeError lists each failed group version with the class and structure of its error, never its text, for redact.ErrorText, its defined in pkg/redact/errtext.go
+// a group version that isnt a plain name is left out of the list, its count still says how many failed
+func (e *PartialError) DescribeError() string {
+	gvs := make([]string, 0, len(e.Failed))
+	// collecting the failed group versions so they can be sorted
+	for gv := range e.Failed {
+		gvs = append(gvs, gv)
+	}
+	slices.Sort(gvs)
+	var msgs []string
+	// pairing each group version that parses with its error's class, in sorted order
+	for _, gv := range gvs {
+		if _, err := schema.ParseGroupVersion(gv); err != nil || !plainGroupVersion.MatchString(gv) {
+			continue
+		}
+		msgs = append(msgs, gv+": "+redact.ErrorText(e.Failed[gv]))
+	}
+	// invoking text.Plural for the count, its defined in internal/text
+	out := text.Plural(len(gvs), "group version", "group versions") + " failed discovery"
+	if len(msgs) > 0 {
+		out += "; " + strings.Join(msgs, "; ")
+	}
+	return out
+}
+
+// plainGroupVersion is the shape of a group version DescribeError names, a group and a version or a version alone
+var plainGroupVersion = regexp.MustCompile(`^(?:[a-z0-9][a-z0-9.-]{0,252}/)?v[0-9]+[a-z0-9]*$`)
 
 // IsPartial tells if err is a PartialError, meaning some resources were still read
 func IsPartial(err error) bool {

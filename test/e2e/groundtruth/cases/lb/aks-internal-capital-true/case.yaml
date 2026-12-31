@@ -1,0 +1,36 @@
+# the cloud provider is internal only for exactly true, so True gets a public frontend, but its security group reads True as internal and lets no Internet client in
+# neither internal nor public, so translate stops for a decision and each option must build what it says
+id: lb/aks-internal-capital-true
+phase: "1"
+covers:
+  - LB1
+  - aks/translate/loadBalancer/exact
+  - decision/exposure
+  - gke/variants/autopilot
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's frontend a<uid> on the kubernetes or kubernetes-internal load balancer, az network lb show (its private or public address)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  # the frontend the probe reads is public, the security group rule that makes it unreachable is G15's probe change
+  source: {exposure: external, controller: cloud-provider-azure}
+  options:
+    internal: {exposure: internal}
+    external: {exposure: external}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4327-4333"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/loadbalancer/configuration.go:31-35"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/loadbalancer/accesscontrol.go:180-202"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/loadbalancer/accesscontrol.go:268-276"
+translate:
+  targets: [gke]
+  args: ["--mode", match]
+  decisions:
+    "exposure/{ns}/shop": [internal, external]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

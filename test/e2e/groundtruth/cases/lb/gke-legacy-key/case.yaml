@@ -1,0 +1,25 @@
+id: lb/gke-legacy-key
+phase: "1"
+covers:
+  - LB1
+  - gke/translate/loadBalancer/older/cloud.google.com/load-balancer-type
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's forwarding rule, gcloud compute forwarding-rules list (its load balancing scheme, EXTERNAL or INTERNAL)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: internal, controller: gke}
+  evidence:
+    - "kubernetes/cloud-provider-gcp@v37.3.18 providers/gce/gce_annotations.go:115-139"
+translate:
+  targets: [aks]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

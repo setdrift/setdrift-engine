@@ -1,6 +1,8 @@
 # installs the setdrift cli from the latest GitHub release, or the release $env:SETDRIFT_VERSION names
-# run it in PowerShell on Windows with irm https://raw.githubusercontent.com/setdrift/setdrift-engine/main/scripts/install.ps1 | iex
+# run it in PowerShell on Windows with irm https://setdrift.io/install.ps1 | iex
 # it downloads the archive for this OS and CPU and checks it against the release's checksums.txt
+# then, when gh is installed and signed in, it checks GitHub's attestation that the release workflow built the archive from the release's tag
+# $env:SETDRIFT_REQUIRE_ATTESTATION = 1 (any value but empty, 0 or false, in any case) makes an unchecked attestation stop the install instead of skipping that check
 # then it installs setdrift to $env:SETDRIFT_INSTALL_DIR, else %LOCALAPPDATA%\Programs\setdrift, or ~/.local/bin outside Windows
 # it adds that directory to your user PATH
 # it works in Windows PowerShell 5.1, and in PowerShell 7 on Windows, macOS and Linux
@@ -94,6 +96,41 @@ try {
   $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $archive)).Hash.ToLower()
   # checking if the archive matches its checksum, if not the install stops
   if ($got -ne $want) { Fail "checksum mismatch for ${archive}: got $got, want $want" }
+
+  # reading SETDRIFT_REQUIRE_ATTESTATION, unset, empty, 0 or false in any case leave the check optional, any other value requires it
+  $require = -not (@('', '0', 'false') -contains "$env:SETDRIFT_REQUIRE_ATTESTATION")
+  # the checksum shows the download is whole, the attestation shows where it came from
+  # Invoke-Gh runs the gh program with the arguments and nothing on its input, and gives back its output, with $LASTEXITCODE set
+  # Windows PowerShell 5.1 turns a native command's stderr into an error that Stop would throw, so errors only continue while it runs
+  $gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  function Invoke-Gh([string[]]$ghArgs) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $null | & $gh.Source @ghArgs 2>$null } finally { $ErrorActionPreference = $prev }
+  }
+  # checking if gh can check the attestation, if not $skip says why
+  $skip = $null
+  if (-not $gh) {
+    $skip = "gh isn't installed"
+  } else {
+    Invoke-Gh @('auth', 'status', '--hostname', 'github.com') | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      $skip = "gh isn't signed in to github.com or can't reach it (gh auth status fails, gh auth login signs in)"
+    } elseif (-not ((Invoke-Gh @('attestation', 'verify', '--help')) -join "`n").Contains('--source-ref')) {
+      $skip = 'this gh is too old to check the tag an archive was built from (upgrade gh)'
+    }
+  }
+  # checking if gh can check it, if so the archive's attestation must name the release workflow and this version's tag
+  if (-not $skip) {
+    Invoke-Gh @('attestation', 'verify', (Join-Path $tmp $archive), '--repo', $repo,
+      '--signer-workflow', "$repo/.github/workflows/release.yaml", '--source-ref', "refs/tags/$version") | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "attestation check failed for $archive. GitHub doesn't attest that SetDrift's release workflow built it from $version" }
+    Write-Host "Checked the attestation. SetDrift's release workflow built $archive from $version"
+  } elseif ($require) {
+    Fail "SETDRIFT_REQUIRE_ATTESTATION is set, and the attestation can't be checked, as $skip"
+  } else {
+    Write-Host "Attestation not checked, as $skip. Set SETDRIFT_REQUIRE_ATTESTATION=1 to require the check"
+  }
 
   $exe = if ($os -eq 'windows') { 'setdrift.exe' } else { 'setdrift' }
   # checking if its a zip, if so Expand-Archive takes it out, otherwise tar takes only the setdrift binary out

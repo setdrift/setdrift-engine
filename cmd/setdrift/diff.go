@@ -4,7 +4,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,10 +22,12 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/diff"
+	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -100,13 +104,22 @@ is shown apart and not counted as a difference (--exit-code too): an ECR
 image in each region, an ARN, a hostname with the cluster's name in it.
 So 111111111111.dkr.ecr.us-east-1.amazonaws.com/app:v1.4.2 and
 222222222222.dkr.ecr.us-west-2.amazonaws.com/app:v1.4.2 match, while a
-different image tag or digest, app:v1.4.3, always counts. The region
+different image tag or digest, app:v1.4.3, always counts. Images compare
+by the reference in the spec, not the digest each node pulled, so one tag
+pushed twice with different contents still matches. The region
 comes from the cluster's nodes on any platform, the account from EKS. A
 snapshot without them, like one from export --from-dir, reads the account
 and region its ECR image hosts name, if every host names the same ones
 (AWS's own registries left out). The header shows them as the side's
 images' registry. They set aside only each side's own ECR host, wherever it
 appears. The rest of the value still counts.
+
+A tag can name different images in two registries. When both sides are
+snapshots of live clusters that recorded the digests their Pods run (export
+--full-list reads Pods in full, with status.containerStatuses[].imageID),
+those digests are compared too, and a container running another digest
+counts. Otherwise only the reference each spec names, tag or digest, is
+compared. The output says which, and why.
 
 Volumes compare as bound, so a claim that names no storage class shows
 each cluster's default class. Replicas a HorizontalPodAutoscaler sets are
@@ -116,7 +129,7 @@ shown, but not counted as a difference.
 To compare two namespaces of one cluster, give the same context twice
 with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 		Example: `  setdrift diff staging prod
-  setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod.pb prod   # what changed since
+  setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb prod   # what changed since
   setdrift diff staging prod -n shop --map-namespace shop-staging=shop
   setdrift diff prod prod --map-namespace shop=shop-canary   # two namespaces of one cluster
   setdrift diff staging prod --format json > diff.json
@@ -166,6 +179,13 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 	if err != nil {
 		return err
 	}
+	// everything printed from now on shows each side's keys that look like secrets as their stand-ins, past the ones the diff labels itself
+	// invoking kustomize.SnapshotHider and hideOutput, theyre defined in pkg/emit/kustomize/hidekeys.go and hidekeys.go
+	hide := kustomize.SnapshotHider(s.sa, diffSalt(s.sa, s.sb))
+	for _, r := range s.sb.GetResources() {
+		hide.AddManifest(r.GetManifestJson())
+	}
+	hideOutput(cmd, hide)
 	// checking if theres a translation, if so it sets which side is the target, its defined below
 	if tr != nil {
 		if err := s.orient(cmd, tr); err != nil {
@@ -208,6 +228,12 @@ type diffSides struct {
 	nsMap map[string]string
 	// whether both arguments name the same cluster or file, two of its namespaces being compared
 	same bool
+}
+
+// diffSalt takes the two sides and gives back the salt the keys' stand-ins are made with, from the clusters and when each was read, the same for the same two sides
+func diffSalt(a, b *snapshotv1alpha1.Snapshot) string {
+	sum := sha256.Sum256([]byte("setdrift diff\x00" + a.GetCluster().GetName() + "\x00" + a.GetCapturedAt().String() + "\x00" + b.GetCluster().GetName() + "\x00" + b.GetCapturedAt().String()))
+	return hex.EncodeToString(sum[:16])
 }
 
 // pairs takes --map-namespace and --map-value and turns each into a map from A's name or value to B's
@@ -461,7 +487,7 @@ func (o *diffOptions) resolve(arg string) (side, error) {
 		case !exists:
 			// invoking loadConfig to check the name is a context that loads, its defined in kubeconfig.go
 			if _, err := loadConfig(o.kubeconfig, arg); err != nil {
-				return side{}, fmt.Errorf("%s is neither a file or directory here nor a kubeconfig context: %w", arg, err)
+				return side{}, fmt.Errorf("%s is neither a file, a directory nor a kubeconfig context: %w", arg, err)
 			}
 			return side{arg: arg, context: arg}, nil
 		}
@@ -532,6 +558,10 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		if err != nil {
 			return nil, false, fmt.Errorf("%s: %w", sd.path, err)
 		}
+		// invoking redactFile so the directory's objects are judged as a snapshot file's are, an older export's files can hold what its version kept, its defined in internal/untrusted/untrusted.go
+		if err := untrusted.Snapshot(cmd.Context(), s); err != nil {
+			return nil, false, fmt.Errorf("%s: %w", sd.path, err)
+		}
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), false, nil
 	case sd.path != "":
@@ -550,6 +580,11 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		if err := checkSignature(cmd.ErrOrStderr(), sd.path, raw, s); err != nil {
 			return nil, false, err
 		}
+		// invoking redactFile to put every value in it through the redactor, as an older version or anyone may have written it, its defined in internal/untrusted/untrusted.go
+		// its after the signature check, which reads the file as it was written
+		if err := untrusted.Snapshot(cmd.Context(), s); err != nil {
+			return nil, false, fmt.Errorf("%s: %w", sd.path, err)
+		}
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), true, nil
 	}
@@ -564,6 +599,10 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 	// invoking capture to read the cluster into a snapshot the way export does, its defined in export.go
 	s, err := capture(cmd.Context(), src, captureSettings{}, now().UTC())
 	if err != nil {
+		return nil, false, fmt.Errorf("context %s: %w", sd.context, err)
+	}
+	// invoking redactFile so the cluster's objects are judged as a snapshot file's are, both sides alike, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Snapshot(cmd.Context(), s); err != nil {
 		return nil, false, fmt.Errorf("context %s: %w", sd.context, err)
 	}
 	return s, false, nil
@@ -918,6 +957,12 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 		fmt.Fprintf(w, ", %d differ only in each cluster's own values (%s)", envOnly, what)
 	}
 	fmt.Fprintf(w, "\nOnly in %s: %d   Only in %s: %d\n", la, len(r.OnlyA), lb, len(r.OnlyB))
+	// saying how images were compared, by the digests the Pods run or only by the reference each spec names, and why
+	if r.Images.By == diff.ImagesByDigest {
+		fmt.Fprintf(w, "Images: compared by running digest as well as reference, as %s\n", r.Images.Why)
+	} else if r.Images.By != "" {
+		fmt.Fprintf(w, "Images: compared by the reference each spec names (tag or digest) only, as %s\n", r.Images.Why)
+	}
 	// checking if either side has platform objects, if so the output says they werent compared
 	if r.A.PlatformObjects+r.B.PlatformObjects > 0 {
 		fmt.Fprintf(w, "Not compared: each platform's own objects (%d in %s, %d in %s)\n", r.A.PlatformObjects, la, r.B.PlatformObjects, lb)

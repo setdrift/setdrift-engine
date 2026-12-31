@@ -5,6 +5,7 @@ package azureinventory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 
 	"setdrift.io/setdrift-engine/internal/retry"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // endpoint is Azure Resource Manager in Azure's public cloud, the sovereign clouds arent supported yet
@@ -31,6 +34,33 @@ type Error struct {
 // Error gives back the error as one line
 func (e *Error) Error() string {
 	return fmt.Sprintf("Azure returned %d %s: %s", e.Status, e.Code, e.Message)
+}
+
+// DescribeError gives the error as its HTTP status and ARM's code, never ARM's message, like Azure returned HTTP 403 AuthorizationFailed
+// redact.ErrorText and redact.Scrub ask it first, the code says what to fix
+func (e *Error) DescribeError() string {
+	// invoking redact.CloudText, its defined in pkg/redact/cloudtext.go
+	return redact.CloudText("Azure", e.Status, e.Code)
+}
+
+// tokenError is a credential's failure to get a token for ARM, its text is the credential's, which can quote what Entra ID sent
+type tokenError struct{ err error }
+
+func (e *tokenError) Error() string { return "getting an Azure token: " + e.err.Error() }
+func (e *tokenError) Unwrap() error { return e.err }
+
+// DescribeError gives the failure as Entra ID's HTTP status when it answered, or says no credential could get one, never the credential's text
+func (e *tokenError) DescribeError() string {
+	var af *azidentity.AuthenticationFailedError
+	// checking if Entra ID answered, if so its status is kept
+	if errors.As(e.err, &af) && af.RawResponse != nil {
+		return "getting an Azure token: " + redact.CloudText("Entra ID", af.RawResponse.StatusCode, "")
+	}
+	var re *azcore.ResponseError
+	if errors.As(e.err, &re) {
+		return "getting an Azure token: " + redact.CloudText("Azure", re.StatusCode, re.ErrorCode)
+	}
+	return "getting an Azure token: no credential could get one, sign in with az login or set the environment's credential"
 }
 
 // httpARM reads ARM over HTTP with a bearer token from cred
@@ -62,7 +92,7 @@ func (a *httpARM) Get(ctx context.Context, path string, out any) error {
 	// getting a token for ARM from the credential
 	tok, err := a.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{endpoint + "/.default"}})
 	if err != nil {
-		return err
+		return &tokenError{err: err}
 	}
 	// sending the request, again after a 429 or 503 as long as ARM's Retry-After asks, invoking retry.Do, its defined in internal/retry/retry.go
 	resp, err := retry.Do(ctx, func() (*http.Response, error) {

@@ -85,7 +85,8 @@ jobs:
           echo "helm=$helm" | tee -a "$GITHUB_OUTPUT"
           echo "proto=$proto" | tee -a "$GITHUB_OUTPUT"
 
-  test:
+  # lint, the chart checks and the generated files, the tests run in race and heavy below
+  checks:
     runs-on: ubuntu-latest
     steps:
       # actions are pinned to a commit, not a tag, since a tag can be moved to other code and a commit cant
@@ -152,10 +153,12 @@ jobs:
             echo "error: run make generate notices and commit the result" >&2
             exit 1
           fi
-      # -race also catches data races in the concurrent code, like collect and verify
-      - name: Test
-        # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
-        run: go test -race -shuffle=on ./...
+      # a cache saved from main holds the race and plain test builds too, so the race and heavy jobs below restore it and compile only what changed
+      - name: Build the tests
+        if: env.SAVE_CACHE == 'true' && steps.go-cache.outputs.cache-hit != 'true'
+        run: |
+          go test -race -run '^$' ./...
+          go test -run '^$' ./...
       - if: env.SAVE_CACHE == 'true' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -171,6 +174,109 @@ jobs:
             bin/protoc-gen-go
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
+  # the tests with the race detector, which also catches data races in the concurrent code, like collect and verify
+  # one go test of every package took past 10 minutes on a 4-core runner, the slowest packages sharing its cores, so each shard here runs a group of packages on a runner of its own
+  # rest is every package the other shards don't name, so a new package is always tested
+  # each shard has its own -timeout, at least three times its time on a runner, so a slow test fails its shard with a stack instead of the job's time limit
+  race:
+    name: race (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: cmd
+            packages: ./cmd/setdrift
+            timeout: 15m
+          # TestHydrationRaces is most of collect's time, so its all-metadata-only half runs in a shard of its own, the same pattern given to -run there and -skip here
+          - shard: collect
+            packages: ./pkg/collect
+            skip: TestHydrationRaces//all
+            timeout: 10m
+          - shard: collect-hydrate
+            packages: ./pkg/collect
+            run: TestHydrationRaces//all
+            timeout: 10m
+          - shard: redact
+            packages: ./pkg/redact
+            timeout: 15m
+          - shard: gatekeeper
+            packages: ./internal/redactparity ./internal/gatekeeper/contract
+            timeout: 15m
+          - shard: translate
+            packages: ./pkg/translate ./pkg/emit/kustomize
+            timeout: 15m
+          - shard: rest
+            packages: rest
+            timeout: 15m
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # the checks job's cache, restored only, see the note there
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+          restore-keys: go-test-
+      - name: Test
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          TIMEOUT: ${{ matrix.timeout }}
+          RUN: ${{ matrix.run }}
+          SKIP: ${{ matrix.skip }}
+        # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
+        run: |
+          set -euo pipefail
+          read -ra packages <<<"$PACKAGES"
+          # checking if its the rest shard, if so its every package no other shard names
+          # the packages the other shards name are read from the matrix in this file, so the two lists cant drift apart
+          if [ "$PACKAGES" = rest ]; then
+            read -ra sharded <<<"$(sed -n 's#^ *packages: \(\./.*\)$#\1#p' .github/workflows/ci.yaml | tr '\n' ' ')"
+            go list "${sharded[@]}" >/dev/null
+            module=$(go list -m)
+            packages=()
+            while IFS= read -r p; do packages+=("$p"); done < <(go list ./... | sed "s#^$module#.#" | grep -vxF -f <(printf '%s\n' "${sharded[@]}"))
+            echo "rest runs ${#packages[@]} packages, the other shards ${#sharded[@]}"
+          fi
+          filter=()
+          if [ -n "$RUN" ]; then filter+=(-run "$RUN"); fi
+          if [ -n "$SKIP" ]; then filter+=(-skip "$SKIP"); fi
+          go test -race -shuffle=on -timeout "$TIMEOUT" "${filter[@]}" "${packages[@]}"
+
+  # the tests testguard.Heavy skips under -race, which finds nothing in their one goroutine and runs them about ten times slower, so they run here without it
+  # every test of these packages runs, the heavy ones with them, so a skipped test is never left untested
+  # it runs whatever happened in the other jobs, and ci-result requires it
+  heavy:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+          restore-keys: go-test-
+      # every package whose tests import internal/testguard, the only way a test skips under race, so a package is in it the moment it marks its first
+      # internal/testguard's ci_test.go pins this script, and fails if this list stops matching that, or if a test finds another way to skip under race
+      - name: Heavy tests without race
+        run: |
+          packages=$(go list -f '{{range .TestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}{{range .XTestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}' ./... | sort -u)
+          echo "$packages"
+          go test -shuffle=on -timeout 20m $packages
+
   # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
   # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it
   # it reports on its own and is left out of ci-result, so a schema break shows without blocking the merge
@@ -180,7 +286,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # the buf the test job caches, Go is needed only to build it when that cache misses
+      # the buf the checks job caches, Go is needed only to build it when that cache misses
       - id: tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -222,7 +328,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # its own cache, holding all six platforms, see the test job
+      # its own cache, holding all six platforms, see the checks job
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -284,6 +390,15 @@ jobs:
           bin=$(command -v setdrift || echo "$HOME/.local/bin/setdrift")
           "$bin" version | grep -F "v$version"
           "$bin" export --help >/dev/null
+          # these archives were built here, so GitHub attests none of them, and gh isn't signed in
+          # with SETDRIFT_REQUIRE_ATTESTATION=1 the install must stop rather than skip the attestation check, and say that's why
+          if GH_TOKEN= SETDRIFT_REQUIRE_ATTESTATION=1 SETDRIFT_VERSION=$version SETDRIFT_DOWNLOAD_URL=http://127.0.0.1:8765 SETDRIFT_INSTALL_DIR="$(mktemp -d)" sh scripts/install.sh >require.log 2>&1; then
+            cat require.log
+            echo "install.sh installed without the attestation check SETDRIFT_REQUIRE_ATTESTATION asks for"
+            exit 1
+          fi
+          cat require.log
+          grep -F "SETDRIFT_REQUIRE_ATTESTATION is set" require.log
 
   install-windows:
     needs: release-build
@@ -439,7 +554,7 @@ jobs:
   # a skipped matrix job reports under its bare name, like install-unix, never under the names its matrix would have given it
   # so requiring the matrix names blocked every docs-only pull request
   ci-result:
-    needs: [changes, test, release-build, install-unix, install-windows, helm-windows]
+    needs: [changes, checks, race, heavy, release-build, install-unix, install-windows, helm-windows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:

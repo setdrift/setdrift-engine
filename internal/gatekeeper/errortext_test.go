@@ -77,7 +77,7 @@ func TestHealthHeaderCredentialNotLogged(t *testing.T) {
 		if strings.Contains(r.log.String(), token) || strings.Contains(r.log.String(), "acme"+"ZZZZ") {
 			t.Fatalf("the token was logged:\n%s", r.log)
 		}
-		if !strings.Contains(r.log.String(), "health report failed") || !strings.Contains(r.log.String(), "malformed MIME header: missing colon: (what the server sent, left out)") {
+		if !strings.Contains(r.log.String(), "health report failed") || !strings.Contains(r.log.String(), "transport connection broken: error (textproto.ProtocolError)") {
 			t.Fatalf("want the warning with the header line cut:\n%s", r.log)
 		}
 	}
@@ -90,6 +90,17 @@ func TestFailCutsHeaderLine(t *testing.T) {
 	r.gate.fail("send", errors.New(`Post "https://ingest.acme.test/v1/snapshots": net/http: HTTP/1.x transport connection broken: malformed MIME header line: "`+fakeBearer+`"`))
 	if h := r.gate.Health().LastError; strings.Contains(h, "acme"+"ZZZZ") || strings.Contains(r.log.String(), "acme"+"ZZZZ") {
 		t.Fatalf("the token was kept: %q\n%s", h, r.log)
+	}
+}
+
+// check that an error holding a bearer token, a shape the contract doesnt know, is left out of the log and health text
+func TestErrorTextUnknownTokenShape(t *testing.T) {
+	bearer := "Bearer " + "acmeshopfakevalue" + "0123456789"
+	if contract.Detect(bearer) != "" {
+		t.Skip("the contract knows the shape now")
+	}
+	if got := errorText(errors.New("ingest refused this agent's identity (401): invalid " + bearer)); strings.Contains(got, "acmeshopfakevalue") {
+		t.Fatal("errorText kept the token")
 	}
 }
 

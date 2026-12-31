@@ -27,7 +27,8 @@ type valuePattern struct {
 // locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
 // each takes the match and its groups, so it can go by the others, like a webhook URL's host, a match it finds none in isnt a credential
 var locators = map[string]func(m []string) (start, end int, ok bool){
-	"a webhook URL token": hookPath,
+	"a webhook URL token":     hookPath,
+	"a token in a URL's path": urlPathToken,
 }
 
 // valuePatterns match values that are credentials whatever theyre called
@@ -35,7 +36,8 @@ var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
 	// a key is upper case and digits, so a lower-case letter on either side is a boundary too, like prodAKIA…, as the gatekeeper has it, which would block a snapshot holding one it doesnt replace
 	{"an AWS access key", regexp.MustCompile(`(?:^|[^0-9A-Z])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^0-9A-Z]|$)`), nil},
-	{"a JSON web token", alnumBound(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`, false), nil},
+	// its header and payload are as short as the gatekeeper takes them, so a token it refuses is never kept, TestDetectorParity checks every shape against the gatekeeper
+	{"a JSON web token", alnumBound(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}`, false), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
@@ -91,9 +93,13 @@ var valuePatterns = []valuePattern{
 	// it needs a path after the host, and nothing like a letter, dot or slash before it, so its not the end of a longer host
 	// a slash can be before it when its a proxy's path holding the URL, like forward/ or forward\/, not the scheme's, that URL is the one above
 	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
+	// a URL on any host whose path holds a token, like https://discord.com/api/webhooks/<id>/<token> or https://api.telegram.org/bot<id>:<token>/sendMessage, whoever has the URL can use it
+	// its first group is the host and its second the path, the path is judged part by part (urlPathToken), a webhook host is judged by the patterns above first
+	{"a token in a URL's path", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?([a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", alnumBound(`AIza[0-9A-Za-z_-]{35}`, false), nil},
 	{"a Google OAuth client secret", alnumBound(`GOCSPX-[A-Za-z0-9_-]{28}`, false), nil},
-	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`, false), nil},
+	// as short as the gatekeeper takes it, as the JSON web token above
+	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{20,}`, false), nil},
 	{"an npm token", alnumBound(`npm_[A-Za-z0-9]{36}`, true), nil},
 	{"a PyPI token", alnumBound(`pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`, false), nil},
 	{"a Docker Hub token", alnumBound(`dckr_pat_[A-Za-z0-9_-]{27,}`, false), nil},
@@ -128,6 +134,8 @@ var valuePatterns = []valuePattern{
 	// it starts with 6 random characters, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer word
 	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
+	// a MySQL or MariaDB client given its password joined to -p, like mysql -uroot -p<password> shop in a shell command, not one read from a variable
+	{"a password after a MySQL client's -p", regexp.MustCompile(`(?:^|[\s;&|(\x60'"])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
 	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
 	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
@@ -136,6 +144,9 @@ var valuePatterns = []valuePattern{
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
 	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	// the same names with a space before the value, not = or :, like token <value>, --password <value> or export API_TOKEN <value> in a shell line, a log or a config file
+	// a word after a space is as often prose or a name, like token expired, secret shop-db-7f9c2 or --password $DB_PASSWORD, so only a value shaped like a password is one (afterSpace)
+	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:A-Za-z0-9_-])([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?[ \t]+["'\x60]?([^\s"'\x60,;]{8,})`), afterSpace},
 }
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
@@ -200,6 +211,16 @@ func matchValue(v string) string {
 	return why
 }
 
+// valueSpan is matchValue giving back too where the credential is, the start and end of the credential itself, as matchSpan finds it
+func valueSpan(v string) (why string, start, end int) {
+	lower := strings.ToLower(v)
+	present := presentKeywords(lower)
+	if why, start, end = matchSpanIn(currentSet, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
+		return why, start, end
+	}
+	return matchSpanFrom(narrowSet, v, lower, present, true)
+}
+
 // sharedPatterns tells, for each place in the patterns, if the current and narrow sets have the same pattern there, judged the same way, every place but the webhook patterns
 // a value one set found nothing in at those places has nothing the other set would find there, so its judged there only once
 var sharedPatterns = func() []bool {
@@ -238,7 +259,9 @@ func matchSpanIn(ps *patternSet, v, lower string, present []bool) (why string, s
 }
 
 // matchSpanFrom is matchSpanIn, skipping the patterns both sets share when skipShared is true, for a value already known to hold nothing they find
+// the example credentials are no shape, invoking withoutExamples, its defined in examples.go
 func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared bool) (why string, start, end int) {
+	v, lower = withoutExamples(v, lower)
 	var buf []string
 	// trying each pattern in order, the first match names the value
 	for i, p := range ps.patterns {
@@ -582,10 +605,20 @@ func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool
 		for j < len(v) && !spaceByte(v[j]) {
 			j++
 		}
-		// checking if it could hold a webhook URL, invoking mayHoldHook, its defined below
-		if j > i && mayHoldHook(v[i:j]) {
+		// checking if it could hold a URL the pattern finds, invoking mayHoldHook or the pattern's own check in runChecks, theyre defined below
+		may := mayHoldHook
+		if c, ok := runChecks[p.what]; ok {
+			may = c
+		}
+		if j > i && may(v[i:j]) {
 			// going through the matches in the run, from where the last one ended
 			for off := i; off < j; {
+				// checking if the pattern can start only at some places, if so the search starts at the next of them, invoking the pattern's own finder in runStarts, theyre defined below
+				if next, ok := runStarts[p.what]; ok {
+					if off = next(v, off, j); off < 0 {
+						break
+					}
+				}
 				ix := p.re.FindStringSubmatchIndex(v[off:j])
 				// checking if theres no other match
 				if ix == nil {
@@ -640,6 +673,48 @@ func mayHoldHook(run string) bool {
 	return false
 }
 
+// runChecks are, for a pattern with a locator that isnt a webhook pattern, what a run between spaces must hold to be searched, in place of mayHoldHook
+var runChecks = map[string]func(run string) bool{
+	"a token in a URL's path": mayHoldURL,
+}
+
+// runStarts are, for a pattern with a locator, where in v from from to to the next match can start, -1 when nowhere, so the expression isnt stepped over every byte of a long run
+// a match the expression finds from there is the one it finds from from, as none can start before it
+var runStarts = map[string]func(v string, from, to int) int{
+	"a token in a URL's path": nextURL,
+}
+
+// nextURL gives back where the next http in any case is that \b allows before it, from from to to, or -1
+// a match of "a token in a URL's path" starts with \bhttp, and no character beyond ASCII matches a letter of http without case
+// the search starts at from as if nothing were before it, as the expression does when given v from there, so a place at from is allowed whatever is before it
+func nextURL(v string, from, to int) int {
+	for k := from; k+4 <= to; k++ {
+		// checking if its the start of http, and from, or not after a letter, digit or _, which \b would refuse
+		if c := v[k]; (c == 'h' || c == 'H') && strings.EqualFold(v[k:k+4], "http") && (k == from || !wordByte(v[k-1])) {
+			return k
+		}
+	}
+	return -1
+}
+
+// wordByte tells if c is a character \w matches, a letter, digit or _
+func wordByte(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// mayHoldURL tells if a run holds http in any case, or a character beyond ASCII, which can match a letter of it without case
+func mayHoldURL(run string) bool {
+	// going through each byte
+	for k := 0; k < len(run); k++ {
+		c := run[k]
+		// checking if its beyond ASCII, or the start of http
+		if c >= 0x80 || ((c == 'h' || c == 'H') && k+4 <= len(run) && strings.EqualFold(run[k:k+4], "http")) {
+			return true
+		}
+	}
+	return false
+}
+
 // groupsInto takes a value and a match's places and gives back the match and its groups as strings, empty for a group that took no part
 // it puts them in buf when its large enough, so a loop over matches makes the list once
 func groupsInto(buf []string, v string, ix []int) []string {
@@ -664,61 +739,63 @@ func groupsInto(buf []string, v string, ix []int) []string {
 // a value with none of them cant match, so the pattern isnt run, which keeps a large ConfigMap fast
 // a kind missing here is always run, and every keyword must be in every match, or a credential would be missed
 var keywords = map[string][]string{
-	"a private key":                       {"-----begin", "putty-user-key-file-"},
-	"an AWS access key":                   {"akia", "asia"},
-	"a JSON web token":                    {"eyj"},
-	"a URL with a token as its user":      {"@"},
-	"a DSN with a password":               {"@tcp(", "@unix(", "@udp("},
-	"a connection string with a password": {"password", "pwd"},
-	"a .pgpass line":                      {":"},
-	"an Azure SAS signature":              {"sig="},
-	"an Azure shared access key":          {"sharedaccesskey="},
-	"an Azure storage account key":        {"accountkey="},
-	"an Azure AD client secret":           {"q~"},
-	"a bearer token":                      {"bearer"},
-	"a basic auth credential":             {"basic"},
-	"a registry auth":                     {`"auth"`},
-	"a password hash":                     {"$"},
-	"a credential in a URL query":         {"token=", "api_key=", "apikey=", "password=", "secret=", "auth="},
-	"a signed URL signature":              {"signature="},
-	"a GitHub token":                      {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
-	"a GitHub fine-grained token":         {"github_pat_"},
-	"a GitLab token":                      {"gl"},
-	"a Slack token":                       {"xox", "xapp-"},
-	"a Slack webhook URL":                 {"hooks.slack.com"},
-	"a webhook URL token":                 {"hook"},
-	"a Google API key":                    {"aiza"},
-	"a Google OAuth client secret":        {"gocspx-"},
-	"a Stripe key":                        {"k_live_", "k_test_"},
-	"an npm token":                        {"npm_"},
-	"a PyPI token":                        {"pypi-"},
-	"a Docker Hub token":                  {"dckr_pat_"},
-	"a SendGrid API key":                  {"sg."},
-	"an Anthropic API key":                {"sk-ant-"},
-	"an OpenAI API key":                   {"sk-"},
-	"a Hugging Face token":                {"hf_"},
-	"a HashiCorp Vault token":             {"hvs.", "hvb.", "hvr."},
-	"a Terraform Cloud token":             {".atlasv1."},
-	"a DigitalOcean token":                {"_v1_"},
-	"a Shopify token":                     {"shp"},
-	"a Doppler token":                     {"dp."},
-	"a Grafana token":                     {"glc_", "glsa_"},
-	"a Linear API key":                    {"lin_api_"},
-	"an Atlassian API token":              {"atatt3"},
-	"a Postman API key":                   {"pmak-"},
-	"a New Relic key":                     {"nrak-"},
-	"a Sentry token":                      {"sntr"},
-	"a Telegram bot token":                {":aa"},
-	"a Square token":                      {"eaaa", "sq0atp-", "sq0csp-"},
-	"a Mailchimp API key":                 {"-us"},
-	"a Mailgun API key":                   {"key-"},
-	"a Twilio API key":                    {"sk"},
-	"a Databricks token":                  {"dapi"},
-	"an Alibaba Cloud access key":         {"ltai"},
-	"a SetDrift API token":                {"sdt_"},
-	"an age secret key":                   {"age-secret-key-1"},
-	"a password in a .netrc file":         {"login"},
-	"a password in an XML file":           {"<"},
+	"a private key":                        {"-----begin", "putty-user-key-file-"},
+	"an AWS access key":                    {"akia", "asia"},
+	"a JSON web token":                     {"eyj"},
+	"a URL with a token as its user":       {"@"},
+	"a DSN with a password":                {"@tcp(", "@unix(", "@udp("},
+	"a connection string with a password":  {"password", "pwd"},
+	"a .pgpass line":                       {":"},
+	"an Azure SAS signature":               {"sig="},
+	"an Azure shared access key":           {"sharedaccesskey="},
+	"an Azure storage account key":         {"accountkey="},
+	"an Azure AD client secret":            {"q~"},
+	"a bearer token":                       {"bearer"},
+	"a basic auth credential":              {"basic"},
+	"a registry auth":                      {`"auth"`},
+	"a password hash":                      {"$"},
+	"a credential in a URL query":          {"token=", "api_key=", "apikey=", "password=", "secret=", "auth="},
+	"a signed URL signature":               {"signature="},
+	"a GitHub token":                       {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
+	"a GitHub fine-grained token":          {"github_pat_"},
+	"a GitLab token":                       {"gl"},
+	"a Slack token":                        {"xox", "xapp-"},
+	"a Slack webhook URL":                  {"hooks.slack.com"},
+	"a webhook URL token":                  {"hook"},
+	"a token in a URL's path":              {"http"},
+	"a password after a MySQL client's -p": {"mysql", "mariadb"},
+	"a Google API key":                     {"aiza"},
+	"a Google OAuth client secret":         {"gocspx-"},
+	"a Stripe key":                         {"k_live_", "k_test_"},
+	"an npm token":                         {"npm_"},
+	"a PyPI token":                         {"pypi-"},
+	"a Docker Hub token":                   {"dckr_pat_"},
+	"a SendGrid API key":                   {"sg."},
+	"an Anthropic API key":                 {"sk-ant-"},
+	"an OpenAI API key":                    {"sk-"},
+	"a Hugging Face token":                 {"hf_"},
+	"a HashiCorp Vault token":              {"hvs.", "hvb.", "hvr."},
+	"a Terraform Cloud token":              {".atlasv1."},
+	"a DigitalOcean token":                 {"_v1_"},
+	"a Shopify token":                      {"shp"},
+	"a Doppler token":                      {"dp."},
+	"a Grafana token":                      {"glc_", "glsa_"},
+	"a Linear API key":                     {"lin_api_"},
+	"an Atlassian API token":               {"atatt3"},
+	"a Postman API key":                    {"pmak-"},
+	"a New Relic key":                      {"nrak-"},
+	"a Sentry token":                       {"sntr"},
+	"a Telegram bot token":                 {":aa"},
+	"a Square token":                       {"eaaa", "sq0atp-", "sq0csp-"},
+	"a Mailchimp API key":                  {"-us"},
+	"a Mailgun API key":                    {"key-"},
+	"a Twilio API key":                     {"sk"},
+	"a Databricks token":                   {"dapi"},
+	"an Alibaba Cloud access key":          {"ltai"},
+	"a SetDrift API token":                 {"sdt_"},
+	"an age secret key":                    {"age-secret-key-1"},
+	"a password in a .netrc file":          {"login"},
+	"a password in an XML file":            {"<"},
 	// both config-file patterns share the name, so these cover both, the words of the generic one and requirepass, masterauth, bindpw and rootpw
 	"a password in a config file": {"password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "accesskey", "access_key", "access-key",
 		"privatekey", "private_key", "private-key", "requirepass", "masterauth", "bindpw", "rootpw"},
@@ -775,19 +852,30 @@ func schemeSlashes(lower string) bool {
 	return false
 }
 
-// pgpassShape tells if a value has a line with four colons, as every .pgpass line has, host:port:database:user:password
+// pgpassShape tells if a value has a line .pgpass's pattern could match, host:port:database:user:password
+// the pattern takes a whole line, so that line has four colons exactly, no space, tab, carriage return or form feed, and no # before its first colon
+// a long JSON line with many colons, like a dashboard's, is read once and never given to the pattern
 func pgpassShape(lower string) bool {
-	colons := 0
-	// going through each byte, counting the colons on each line
-	for i := range len(lower) {
-		switch lower[i] {
-		case ':':
-			// checking if its the fourth on the line
-			if colons++; colons == 4 {
+	colons, blank := 0, false
+	// going through each byte and one past the end, judging each line as it ends
+	for i := 0; i <= len(lower); i++ {
+		if i == len(lower) || lower[i] == '\n' {
+			if colons == 4 && !blank {
 				return true
 			}
-		case '\n':
-			colons = 0
+			colons, blank = 0, false
+			continue
+		}
+		switch c := lower[i]; c {
+		case ':':
+			colons++
+		case ' ', '\t', '\r', '\f':
+			blank = true
+		case '#':
+			// checking if its before the line's first colon, the host cant hold one
+			if colons == 0 {
+				blank = true
+			}
 		}
 	}
 	return false
@@ -938,6 +1026,42 @@ func assignedValue(m []string) bool {
 	}
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
+
+// afterSpace tells if a name and the value a space after it are a secret, as assignedValue does, and the value is shaped like a password (passwordShape)
+func afterSpace(m []string) bool {
+	name, v := strings.TrimLeft(m[1], "-"), m[2]
+	return passwordShape(v) && plausibleAssigned(v) && !fillIn(name, v) && !notSecretNames[strings.Join(segments(name), " ")]
+}
+
+// passwordShape tells if a word of 8 to 128 bytes reads as a password rather than a word, a name, a number or a blob, it holds a letter and a digit or a password symbol, like ! @ # %,
+// and isnt an object or host name in lower case, like shop-db-7f9c2 or redis:6379, or a variable's name in upper case, like GITHUB_TOKEN2
+// it doesnt start like a sign, a flag, a variable or a template, like =, --stdin, $DB_PASSWORD or {{, and holds no slash, as a path or a Secret's namespace/name does
+// prose punctuation, a bracket, a period or a star, isnt a password symbol, so default), Deployments). and *.example.com read as words
+func passwordShape(v string) bool {
+	if len(v) < 8 || len(v) > 128 || strings.IndexByte("=:<>|&-$({[%*^", v[0]) >= 0 || strings.IndexByte(v, '/') >= 0 {
+		return false
+	}
+	letter, mark, lowerName, upperName := false, false, true, true
+	// going through each byte, a byte past ASCII reads as neither
+	for i := range len(v) {
+		switch c := v[i]; {
+		case c >= 'a' && c <= 'z':
+			letter, upperName = true, false
+		case c >= 'A' && c <= 'Z':
+			letter, lowerName = true, false
+		case c >= '0' && c <= '9':
+			mark = true
+		default:
+			mark = mark || strings.IndexByte(passwordSymbols, c) >= 0
+			lowerName = lowerName && strings.IndexByte("._:@-", c) >= 0
+			upperName = upperName && strings.IndexByte("._-", c) >= 0
+		}
+	}
+	return letter && mark && !lowerName && !upperName
+}
+
+// passwordSymbols are the symbols that make a word read as a password, the ones password rules ask for, not prose punctuation or a name's joiners
+const passwordSymbols = "!@#%^&+~?$"
 
 // quoteRun matches a run of up to six plain ', YAML inside single quotes writes each one twice, so a password holding a run of two has four there and one holding three has six
 const quoteRun = `'{1,6}`
@@ -1608,6 +1732,98 @@ func hookPath(m []string) (start, end int, ok bool) {
 	return 0, 0, false
 }
 
+// urlPathToken takes a URL's match on any host, its host and path, and gives back where in the path its token is
+// once a part names a hook, like webhooks in /api/webhooks/<id>/<token> or hooks in /hooks/<id>, the parts after it are judged as a webhook URL's are, lower-case tokens too (hookPieces)
+// before that, a piece is a token only when it looks random by itself (pathTokenPiece), so a git ID, a UUID, a word or a file named by a build hash is kept
+// a host in the cluster gives no token
+func urlPathToken(m []string) (start, end int, ok bool) {
+	host, path := m[1], m[len(m)-1]
+	// invoking inCluster to check the host, its defined above
+	if inCluster(host) {
+		return 0, 0, false
+	}
+	prev, hooked := "", false
+	// going through the parts between slashes, keeping where each starts
+	for i := 0; i < len(path); {
+		j := strings.IndexByte(path[i:], '/')
+		if j < 0 {
+			j = len(path) - i
+		}
+		raw := path[i : i+j]
+		part := strings.TrimRight(raw, "\\")
+		// checking if a part before named a hook, if so this one is judged as a webhook URL's, invoking hookPieces, its defined below
+		if hooked {
+			if st, en, found := hookPieces(prev, part, hookSplits, hookMoreSplits, true); found {
+				return i + st, i + en, true
+			}
+		} else if st, en, found := randomPiece(part); found {
+			// invoking randomPiece to find a piece that looks random by itself, its defined below
+			return i + st, i + en, true
+		}
+		// invoking hookWord to check if the part names a hook, its defined below
+		hooked = hooked || hookWord(part)
+		name, _, _ := strings.Cut(raw, ";")
+		prev = strings.ToLower(name)
+		i += j + 1
+	}
+	return 0, 0, false
+}
+
+// hookWord tells if a part of a URL's path names a hook, letters only and holding hook, like hooks, webhooks, webhookb2 or IncomingWebhook
+func hookWord(part string) bool {
+	// checking each byte is a letter or a digit
+	for i := range len(part) {
+		if c := part[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return strings.Contains(strings.ToLower(part), "hook")
+}
+
+// randomPiece takes a part of a URL's path and gives back where in it a piece that looks random is, split at the separators a webhook URL's path is split at and at equals signs
+// like the <token> of bot<id>:<token>
+func randomPiece(part string) (start, end int, ok bool) {
+	// going through the pieces between separators, keeping where each starts
+	for k := 0; k <= len(part); {
+		e := strings.IndexAny(part[k:], hookSplits+hookMoreSplits+"=")
+		if e < 0 {
+			e = len(part) - k
+		}
+		// invoking pathTokenPiece to judge the piece, its defined below
+		if pathTokenPiece(strings.TrimRight(part[k:k+e], ")")) {
+			return k, k + e, true
+		}
+		k += e + 1
+	}
+	return 0, 0, false
+}
+
+// mysqlPassword tells if what follows a MySQL client's -p is a password, not a variable like $MYSQL_PASSWORD or ${PW}, invoking plausibleAssigned and shellVariable, theyre defined above and in assign.go
+func mysqlPassword(v string) bool { return plausibleAssigned(v) && !shellVariable(v) }
+
+// minPathToken is the fewest characters a piece of a URL's path on any host needs to be taken for a token
+const minPathToken = 24
+
+// pathTokenPiece tells if a piece of a URL's path on any host is a token, minPathToken or more characters a token is made of, with a digit, mixing case like a random one and not a name
+// hex isnt one, its a git ID or a digest as often as a key, nor a UUID, a word, words in camel case or a file named by a build hash
+func pathTokenPiece(p string) bool {
+	p = strings.TrimRight(p, "=")
+	// checking its length, its characters and that its not hex, invoking urlTokenChars, its defined below
+	if len(p) < minPathToken || !urlTokenChars(p) || strings.Trim(p, "0123456789abcdefABCDEF-") == "" {
+		return false
+	}
+	// checking if it names a file, invoking hookFileExt, its defined below
+	if hookFileExt(p) >= 0 {
+		return false
+	}
+	// invoking mixedCase, entropy and camelParts, theyre defined in entropy.go
+	if !strings.ContainsAny(p, "0123456789") || !mixedCase(p) || entropy(p) < minEntropy {
+		return false
+	}
+	_, name := camelParts(p)
+	return !name
+}
+
 // hookPieces takes a part of a webhook URL's path, the part before it, the separators that split it, the ones that split each piece further and whether the host gives lower-case tokens, and gives back where in the part its token is
 // each piece is judged whole, then, when it holds one of more, each piece of it, so a piece split no further is judged once
 // only the first piece is named by the part before
@@ -1859,6 +2075,19 @@ func printable(s string) bool {
 		}
 	}
 	return true
+}
+
+// atLen gives back the length of the @ a string starts with, plain, %40 or %2540 in any case, or 0 when it starts with none
+func atLen(s string) int {
+	switch {
+	case strings.HasPrefix(s, "@"):
+		return 1
+	case len(s) >= 3 && s[0] == '%' && s[1:3] == "40":
+		return 3
+	case len(s) >= 5 && strings.EqualFold(s[:5], "%2540"):
+		return 5
+	}
+	return 0
 }
 
 // Copyright The SetDrift Authors

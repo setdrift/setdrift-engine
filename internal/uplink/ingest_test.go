@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -31,22 +33,28 @@ func TestIngestReusesClients(t *testing.T) {
 	}
 }
 
-// check that an answer's raw text never reaches a log, only a JSON error field without control characters or a credential, and nothing at all without a credential check
+// check that no byte of an answer reaches a log, only the fixed reason for its status and the call, whatever the body holds
 func TestIngestMessage(t *testing.T) {
 	aws := "AK" + "IA" + strings.Repeat("Q", 16)
-	left := "(an error message that looked like it held a credential, left out)"
-	in := &Ingest{HasCredential: func(s string) bool { return strings.Contains(s, aws) }}
-	for body, want := range map[string]string{
-		`raw text quoting {"token":"x"}`:             "(no error message)",
-		`{"error":"bad\u0007 field"}`:                "bad field",
-		`{"error":"key ` + aws + ` is not allowed"}`: left,
-	} {
-		if got := in.message(strings.NewReader(body)); got != want {
-			t.Errorf("message(%q) = %q, want %q", body, got, want)
+	for _, body := range []string{`raw text quoting {"token":"x"}`, `{"error":"bad\u0007 field"}`, `{"error":"key ` + aws + ` is not allowed"}`,
+		`{"error":"invalid Bearer acme` + "\u200b" + `shopfakevalue0123456789"}`, `{"error":"cluster not enrolled"}`} {
+		got := message("/v1/health", 401, strings.NewReader(body))
+		if got != "Unauthorized to /v1/health, ingest's own text isn't kept" {
+			t.Errorf("message kept a %d-byte body: %q", len(body), got)
 		}
 	}
-	if got := (&Ingest{}).message(strings.NewReader(`{"error":"bad field"}`)); got != left {
-		t.Errorf("without a credential check the answer was kept: %q", got)
+	if got := message("/v1/snapshots", 799, strings.NewReader("")); !strings.HasPrefix(got, "an unknown status to /v1/snapshots") {
+		t.Errorf("an unknown status = %q", got)
+	}
+}
+
+// check that only an id shaped as ingest gives them is logged
+func TestShownID(t *testing.T) {
+	if got := shownID("0193b6f0-0000-7000-8000-000000000009"); got != "0193b6f0-0000-7000-8000-000000000009" {
+		t.Errorf("a UUID was left out: %q", got)
+	}
+	if got := shownID("Bearer acmeshopfakevalue0123456789"); strings.Contains(got, "acme") {
+		t.Error("an id that isnt a UUID was logged")
 	}
 }
 
@@ -185,6 +193,7 @@ func TestReportHealthCutOff(t *testing.T) {
 }
 
 // cleanEndBody gives part of a JSON body, then waits for the deadline and ends cleanly, as a transport that read the terminating chunk before it saw the cancel does
+// it waits on the request's own context, the one the client checks, a parent's deadline reaches that context a moment after its own, and a busy machine can stretch that moment past the check
 type cleanEndBody struct {
 	ctx  context.Context
 	part *strings.Reader
@@ -208,7 +217,7 @@ func TestReportHealthDeadlineCleanEnd(t *testing.T) {
 	defer cancel()
 	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r,
-			Body: &cleanEndBody{ctx: ctx, part: strings.NewReader(`{"snapshot_now":"acme-token`)}}, nil
+			Body: &cleanEndBody{ctx: r.Context(), part: strings.NewReader(`{"snapshot_now":"acme-token`)}}, nil
 	})}
 	in := &Ingest{URL: "https://ingest.acme.test", cert: &tls.Certificate{}, mutual: c}
 	_, err := in.ReportHealth(ctx, agentprotocol.Health{})
@@ -274,8 +283,8 @@ func TestReportedNotJSON(t *testing.T) {
 		in := answering(t, tc.body)
 		in.Log = slog.New(slog.NewTextHandler(&log, nil))
 		last := []agentprotocol.ReportedValue{{}}
-		in.reported.values = last
-		if got := in.Reported(context.Background()); len(got) != 1 {
+		in.reported.list.Values = last
+		if got := in.Reported(context.Background()); len(got.Values) != 1 {
 			t.Errorf("%s: the last list wasn't kept: %v", tc.name, got)
 		}
 		if quotesBody(errors.New(log.String())) {
@@ -301,16 +310,187 @@ func TestEnrollDeadline(t *testing.T) {
 	}
 	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r,
-			Body: &cleanEndBody{ctx: ctx, part: strings.NewReader(`{"certificate":"acme-token`)}}, nil
+			Body: &cleanEndBody{ctx: r.Context(), part: strings.NewReader(`{"certificate":"acme-token`)}}, nil
 	})}
 	in := &Ingest{URL: "https://ingest.acme.test", TokenFile: tokenFile, plain: c,
 		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
 	err = in.enroll(ctx, &State{Key: key})
-	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "deadline exceeded") {
+	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "couldn't be read: timeout") {
 		t.Fatalf("want a spent token for the deadline, got %v", err)
 	}
 	if strings.Contains(err.Error(), "enrollment JSON") || strings.Contains(err.Error(), "acme-token") {
 		t.Errorf("the reason isn't the deadline or quotes the body: %v", err)
+	}
+}
+
+// ingestCalls is every request the client makes, by its path
+var ingestCalls = map[string]func(ctx context.Context, in *Ingest, st *State) error{
+	agentprotocol.PathEnroll: func(ctx context.Context, in *Ingest, st *State) error { return in.enroll(ctx, st) },
+	agentprotocol.PathRenew:  func(ctx context.Context, in *Ingest, st *State) error { return in.renew(ctx, st, st.Key) },
+	agentprotocol.PathRecoverChallenge: func(ctx context.Context, in *Ingest, st *State) error {
+		return in.recoverWith(ctx, st, st.Key)
+	},
+	agentprotocol.PathRecover: func(ctx context.Context, in *Ingest, st *State) error { return in.recoverWith(ctx, st, st.Key) },
+	agentprotocol.PathSnapshots: func(ctx context.Context, in *Ingest, _ *State) error {
+		outcome, err := in.Send(ctx, Entry{ID: "0193b6f0-0000-7000-8000-000000000009"})
+		if outcome != Retry {
+			return nil
+		}
+		return err
+	},
+	agentprotocol.PathHealth: func(ctx context.Context, in *Ingest, _ *State) error {
+		_, err := in.ReportHealth(ctx, agentprotocol.Health{})
+		return err
+	},
+	// gives no error, it keeps the last list
+	agentprotocol.PathReportedValues: func(ctx context.Context, in *Ingest, _ *State) error {
+		in.reported.asked = time.Time{}
+		in.Reported(ctx)
+		return nil
+	},
+}
+
+// check every request reacts to every status the same way: a 401 or 403 asks for a renewal, a Retry-After holds that path and reaches the caller's wait,
+// and a 429 or 5xx is an error the caller backs off from, never one that asks for a renewal
+func TestEveryCallTakesEveryStatus(t *testing.T) {
+	statuses := []struct {
+		code       int
+		retryAfter string
+		renew      bool
+		held       time.Duration
+	}{
+		{code: http.StatusUnauthorized, renew: true},
+		{code: http.StatusForbidden, renew: true},
+		{code: http.StatusUnauthorized, retryAfter: "600", renew: true},
+		{code: http.StatusTooManyRequests},
+		{code: http.StatusTooManyRequests, retryAfter: "600", held: 10 * time.Minute},
+		{code: http.StatusServiceUnavailable},
+		{code: http.StatusServiceUnavailable, retryAfter: "600", held: 10 * time.Minute},
+		{code: http.StatusInternalServerError},
+		{code: http.StatusBadGateway},
+		{code: http.StatusGatewayTimeout},
+	}
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, call := range ingestCalls {
+		for _, s := range statuses {
+			asked := 0
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// the recovery's challenge answers so the recovery itself can be asked
+				if r.URL.Path != path {
+					_, _ = io.WriteString(w, `{"nonce":"acme"}`)
+					return
+				}
+				asked++
+				if s.retryAfter != "" {
+					w.Header().Set("Retry-After", s.retryAfter)
+				}
+				w.WriteHeader(s.code)
+			}))
+			key, err := NewKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Unix(1765900000, 0)
+			in := &Ingest{URL: srv.URL, TokenFile: tokenFile, Now: func() time.Time { return now }, cert: &tls.Certificate{}, plain: srv.Client(), mutual: srv.Client(),
+				Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
+			st := &State{Key: key, ClusterID: "cl-acme"}
+			name := fmt.Sprintf("%s %d %q", path, s.code, s.retryAfter)
+			err = call(context.Background(), in, st)
+			if asked != 1 || (err == nil && path != agentprotocol.PathReportedValues) {
+				t.Errorf("%s: asked %d, error %v", name, asked, err)
+			}
+			if in.renewNow != s.renew {
+				t.Errorf("%s: renew at once %v, want %v", name, in.renewNow, s.renew)
+			}
+			check := func(when string, err error) {
+				if path == agentprotocol.PathReportedValues {
+					return
+				}
+				wait := Wait(err, 0)
+				if (s.held == 0 && wait != 0) || (s.held > 0 && (wait < s.held-time.Minute || wait > s.held*13/10)) {
+					t.Errorf("%s %s: the caller waits %s, want %s: %v", name, when, wait, s.held, err)
+				}
+			}
+			check("at once", err)
+			now = now.Add(time.Minute)
+			err = call(context.Background(), in, st)
+			if want := map[bool]int{true: 1, false: 2}[s.held > 0]; asked != want {
+				t.Errorf("%s: asked %d a minute later, want %d", name, asked, want)
+			}
+			check("a minute later", err)
+			// past the wait and its jitter the path is asked again
+			now = now.Add(s.held + s.held/10)
+			was := asked
+			_ = call(context.Background(), in, st)
+			if asked != was+1 {
+				t.Errorf("%s: not asked again after the wait", name)
+			}
+			srv.Close()
+		}
+	}
+}
+
+// check that every path of the protocol has a row above, and that only do sends a request, so a new call takes the same statuses
+func TestEveryCallIsCovered(t *testing.T) {
+	var paths int
+	files, err := filepath.Glob("../../pkg/agentprotocol/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^\s*(?:const )?Path\w+ += "([^"]+)"`).FindAllStringSubmatch(string(b), -1) {
+			paths++
+			if ingestCalls[m[1]] == nil {
+				t.Errorf("%s has no row in ingestCalls", m[1])
+			}
+		}
+	}
+	if paths != len(ingestCalls) {
+		t.Fatalf("the protocol has %d paths, the table %d", paths, len(ingestCalls))
+	}
+	sends := regexp.MustCompile(`\.(Do|RoundTrip|Get|Post|PostForm|Head)\(`)
+	files, err = filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if sends.MatchString(line) && !strings.Contains(line, "Header.Get") && !strings.Contains(line, "in.do(") {
+				found = append(found, strings.TrimSpace(line))
+			}
+		}
+	}
+	if len(found) != 1 || found[0] != "res, err := c.Do(req)" {
+		t.Fatalf("requests sent outside do: %q", found)
+	}
+}
+
+// check that a certificate ingest just gave clears an earlier refusal, so a 401 while enrolling doesnt renew the new one
+func TestNewCertificateClearsARefusal(t *testing.T) {
+	leaf := &x509.Certificate{NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	in := &Ingest{Now: time.Now, renewNow: true, refused: true}
+	in.install(&tls.Certificate{Leaf: leaf}, false)
+	if !in.renewNow {
+		t.Fatal("loading the saved certificate dropped the refusal")
+	}
+	in.install(&tls.Certificate{Leaf: leaf}, true)
+	if in.renewNow || in.refused {
+		t.Fatal("a new certificate is renewed or enrolled again")
 	}
 }
 

@@ -1,0 +1,36 @@
+id: lb/eks-scheme-internet-facing
+phase: "1"
+covers:
+  - LB1
+  - LB4
+  - MO1
+  - eks/translate/loadBalancer/annotation
+  - eks/translate/loadBalancer/externalValues
+  - aks/translate/loadBalancer/external
+  - gke/translate/loadBalancer/external
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
+source:
+  cloud: aws
+  needs: [lbc]
+  manifest: source.yaml
+  object: service/shop
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's NLB, aws elbv2 describe-load-balancers (its scheme) and the tags of the controller that made it"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: external, controller: aws-load-balancer-controller}
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/ read 2026-12-29"
+    - "kubernetes/cloud-provider-aws@v1.38.0 pkg/providers/v1/aws_loadbalancer.go:91-96"
+translate:
+  targets: [aks, gke]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

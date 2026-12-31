@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
@@ -84,12 +86,20 @@ func loadTranslation(dir string) (*translationInput, error) {
 	if in.exported, err = snapshot.Parse(raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", snapPath, err)
 	}
+	// invoking redactFile to put every value in it through the redactor, as an older version may have written the export, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Snapshot(context.Background(), in.exported); err != nil {
+		return nil, fmt.Errorf("%s: %w", snapPath, err)
+	}
 	// invoking kustomize.MoveEnvSecrets for the objects as export wrote them, workloads reading their redacted values from a new Secret, its defined in pkg/emit/kustomize/movesecrets.go
 	in.exported = kustomize.MoveEnvSecrets(in.exported)
 	dirAbs := filepath.Join(f.root, filepath.FromSlash(f.rel))
 	// invoking verify.Build to build the translation as kubectl apply -k would, its defined in pkg/verify/dryrun.go
 	if in.built, err = verify.Build(f.root, dirAbs); err != nil {
 		return nil, err
+	}
+	// invoking redactBuilt to put each built object through the redactor too, the translation's files came from the export, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Objects(context.Background(), in.built); err != nil {
+		return nil, fmt.Errorf("%s: %w", dirAbs, err)
 	}
 	// invoking translate.ReadDecisions to read the choices made for the translation, its defined in pkg/translate/write.go
 	ds, err := translate.ReadDecisions(dirAbs)
@@ -138,7 +148,7 @@ func translationsOf(dir string) string {
 }
 
 // exportSnapshot takes a cluster directory and its export info and gives back the path of the snapshot the export took when it was written
-// its found in snapshots/ by the time .setdrift-export records, since that snapshot is the source as it was translated
+// its the one .setdrift-export names in snapshots/, since that snapshot is the source as it was translated
 func exportSnapshot(clusterRoot string, info *kustomize.ExportInfo) (string, error) {
 	// invoking exportRootOf to find the export root above the cluster directory, its defined in folders.go
 	root := exportRootOf(clusterRoot)
@@ -146,18 +156,13 @@ func exportSnapshot(clusterRoot string, info *kustomize.ExportInfo) (string, err
 	if info == nil || info.ExportedAt == "" {
 		return "", fmt.Errorf("%s doesn't record when it was exported, so diff can't find the snapshot the translation came from: export again", clusterRoot)
 	}
-	// reading the export time, the snapshot file is named by it
-	at, err := time.Parse(time.RFC3339, info.ExportedAt)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", kustomize.ExportInfoFile, err)
-	}
-	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
-	m, _ := filepath.Glob(filepath.Join(root, snapshotsDir, at.UTC().Format("2006-01-02T150405Z")+"-*.pb"))
+	// invoking kustomize.ExportSnapshot to find the export's own snapshot, by the name and id the export recorded, its defined in pkg/emit/kustomize/exportinfo.go
+	path, _ := kustomize.ExportSnapshot(root, info)
 	// checking if the snapshot is there, export --no-snapshot leaves it out
-	if len(m) == 0 {
+	if path == "" {
 		return "", fmt.Errorf("the export at %s has no snapshot from when it was taken (%s) in %s/, which diff compares through the translation: export again without --no-snapshot", root, info.ExportedAt, snapshotsDir)
 	}
-	return m[0], nil
+	return path, nil
 }
 
 // direction takes both sides and tells if theyre the other way around, the target given first, by the translation's annotation on their objects, else by their platforms

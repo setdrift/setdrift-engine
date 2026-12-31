@@ -20,6 +20,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // NoIdentityError is a cloud read that has no workload identity to sign in with, or would sign in as the node, which is refused
@@ -100,7 +102,7 @@ func GKEMetadata() Metadata {
 func GoogleTokens(ctx context.Context, project, account string, md Metadata) (oauth2.TokenSource, string, error) {
 	email, err := md(ctx, "instance/service-accounts/default/email")
 	if err != nil {
-		return nil, "", &NoIdentityError{Reason: "the GKE metadata server didn't answer on 169.254.169.254 or 169.254.169.252:988 (" + err.Error() +
+		return nil, "", &NoIdentityError{Reason: "the GKE metadata server didn't answer on 169.254.169.254 or 169.254.169.252:988 (" + redact.Scrub(err) +
 			"); check Workload Identity is on for the node pool and the NetworkPolicy allows it"}
 	}
 	email = strings.TrimSpace(email)

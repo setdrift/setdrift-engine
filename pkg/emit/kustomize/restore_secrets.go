@@ -49,11 +49,17 @@ func (d *restoreData) secrets(p *playbook) {
 			generated = append(generated, w)
 		}
 	}
-	// checking if there are none of the three, if so theres no step
-	if len(redacted)+len(generated)+len(tokens) == 0 {
+	// invoking unlisted for the note on Secrets the cluster refused, its defined below
+	note := d.unlisted()
+	// checking if there are none of the three and no note, if so theres no step
+	if len(redacted)+len(generated)+len(tokens) == 0 && note == "" {
 		return
 	}
 	p.section("Secrets")
+	// checking if the cluster refused Secrets, if so unlistedSteps lists the ones to make again, its defined below
+	if note != "" {
+		d.unlistedSteps(p, note)
+	}
 	// a tool created some of them empty and the controller only fills them in, so they must exist first
 	var fill, nothing []writtenFile
 	// splitting the generated ones into those to create empty and those their controller creates and writes on its own
@@ -87,6 +93,147 @@ func (d *restoreData) secrets(p *playbook) {
 	if len(tokenFiles) > 0 {
 		tokenFillSteps(p, tokenFiles)
 	}
+}
+
+// unlisted gives back the note on Secrets the read didnt list, empty when it has no SECRETS_NOT_LISTED finding, collect.SecretsNotListed
+// the note says where from the scope, as the table below it does, so the two never disagree, a read can have more than one such finding, like one per namespace list and one for the fetch in full
+// the why in parentheses at the end of the findings goes after, when every finding gives the same one
+func (d *restoreData) unlisted() string {
+	var whys []string
+	// going through the snapshot's findings for the ones the read adds, collect.SecretsNotListed, keeping each one's why
+	for _, f := range d.s.GetFindings() {
+		if f.GetCode() != "SECRETS_NOT_LISTED" {
+			continue
+		}
+		why := ""
+		if i := strings.Index(f.GetMessage(), " ("); i >= 0 && strings.HasSuffix(f.GetMessage(), ")") {
+			why = f.GetMessage()[i:]
+		}
+		if !slices.Contains(whys, why) {
+			whys = append(whys, why)
+		}
+	}
+	// checking if the read has none, if so theres no note
+	if len(whys) == 0 {
+		return ""
+	}
+	why := ""
+	// checking if they all give the same why, if so its kept
+	if len(whys) == 1 {
+		why = whys[0]
+	}
+	// invoking unreadSecretNamespaces for where they werent read, its defined below
+	all, unread := d.unreadSecretNamespaces()
+	if all {
+		return "Secrets weren't listed" + why
+	}
+	// invoking sortedMapKeys for the namespaces in order, its defined in restore.go, and codeList for each as code, its defined below
+	return "Secrets weren't listed in " + text.Plural(len(unread), "namespace", "namespaces") + ": " + codeList(sortedMapKeys(unread)) + why
+}
+
+// unlistedSteps writes the note on the Secrets the cluster refused, then each Secret the workloads name, to make again with its keys, from the inventory's references
+// the references come from a walk of every object, inventory.SecretReferences in pkg/inventory/secretrefs.go, names and keys only, the export read no value
+// when only some namespaces refused them, the table holds only the Secrets of those, the others were read and are in the export
+func (d *restoreData) unlistedSteps(p *playbook, note string) {
+	p.printf("%s.\n", note)
+	// invoking unreadSecretNamespaces for where they werent read, its defined below
+	all, unread := d.unreadSecretNamespaces()
+	var refs []*snapshotv1alpha1.SecretReference
+	// keeping the references to Secrets in a namespace that wasnt read
+	for _, r := range d.s.GetInventory().GetSecretReferences() {
+		if all || unread[r.GetNamespace()] {
+			refs = append(refs, r)
+		}
+	}
+	// checking if no object names one, if so theres nothing to list
+	if len(refs) == 0 {
+		p.printf("\nNo exported object names a Secret%s.\n", text.Choose(all, "", " in those namespaces"))
+		return
+	}
+	p.printf("\nCreate these in the new cluster before the workloads that read them start, all but\n" +
+		"those a controller fills in. The table lists only the Secrets the exported objects\n" +
+		"name, with the keys they read. The source cluster may hold others nothing here\n" +
+		"names, like Argo CD's repository credentials or Secrets an operator reads by\n" +
+		"name, so check it for those too:\n\n")
+	p.printf("| Secret | Keys | Named by |\n|---|---|---|\n")
+	// a row for each Secret, every key when a reference takes them all, like envFrom
+	for _, r := range refs {
+		// invoking keysCell for the row's keys, its defined below
+		cellKeys := keysCell(r)
+		name := codeCell(r.GetNamespace() + "/" + r.GetName())
+		// checking if the redactor took the name, if so the row says so rather than show the placeholder
+		if strings.Contains(r.GetName(), redact.Placeholder) {
+			name = "a redacted name in " + codeCell(r.GetNamespace())
+		}
+		p.printf("| %s | %s | %s |\n", name, cellKeys, cell(comment(strings.Join(r.GetReferencedBy(), ", "))))
+	}
+}
+
+// keysCell gives back a table row's keys, each a code span safe in a cell, invoking codeCell, its defined below
+// a Secret a controller writes says so, with the keys other objects name beyond the ones it writes, as those a person still supplies
+// one a controller merges keys into, an ExternalSecret with creationPolicy Merge, says to create it with the keys a person supplies, and which keys the controller merges
+func keysCell(r *snapshotv1alpha1.SecretReference) string {
+	c, m := r.GetFilledBy(), r.GetMergedBy()
+	var keys []string
+	// going through the keys named, leaving out the ones the controller writes, all of them when it writes every key
+	for _, k := range r.GetKeys() {
+		if (c != "" || m != "") && (len(r.GetFilledKeys()) == 0 || slices.Contains(r.GetFilledKeys(), k)) {
+			continue
+		}
+		keys = append(keys, codeCell(k))
+	}
+	// checking if a controller writes it, if so the row says not to make it, invoking textCell for the controller's name, its defined in manifest.go
+	if c != "" {
+		// checking if other objects name keys it doesnt write, if so the row lists them to supply
+		if len(keys) > 0 {
+			return strings.Join(keys, ", ") + "; " + textCell(c) + " fills in the rest"
+		}
+		return "filled in by " + textCell(c) + "; don't create by hand"
+	}
+	// checking if a controller merges keys into it, if so the row says to make it with the keys a person supplies, and names the ones merged
+	if m != "" {
+		merged := "every key it's given"
+		// checking if it names the keys it merges, if so theyre listed
+		if len(r.GetFilledKeys()) > 0 {
+			var fk []string
+			for _, k := range r.GetFilledKeys() {
+				fk = append(fk, codeCell(k))
+			}
+			merged = strings.Join(fk, ", ")
+			// checking if a reference takes every key, if so the other keys are a person's too
+			if r.GetAllKeys() {
+				keys = append(keys, "every other key")
+			}
+		}
+		// checking if a person supplies any key, if not its created empty
+		if len(keys) == 0 {
+			return "create it empty; " + textCell(m) + " merges " + merged
+		}
+		return "create it with " + strings.Join(keys, ", ") + "; " + textCell(m) + " merges " + merged
+	}
+	// checking if a reference takes every key, if so the row says so
+	if r.GetAllKeys() {
+		keys = append(keys, "every key")
+	}
+	return strings.Join(keys, ", ")
+}
+
+// unreadSecretNamespaces gives back where the read left core Secrets unread, all true when its every namespace, otherwise the namespaces, from the snapshot's scope
+func (d *restoreData) unreadSecretNamespaces() (bool, map[string]bool) {
+	ns := map[string]bool{}
+	// going through what the read couldnt read, for core Secrets
+	for _, u := range d.s.GetScope().GetUnread() {
+		if u.GetGroup() != "" || u.GetKind() != "Secret" {
+			continue
+		}
+		// checking if its every namespace, if so theres no need to look further
+		if u.GetNamespace() == "" {
+			return true, nil
+		}
+		ns[u.GetNamespace()] = true
+	}
+	// checking if the scope says nothing of Secrets, if so the note stands for all of them
+	return len(ns) == 0, ns
 }
 
 // tokenFillSteps writes the files of service account token Secrets that hold a redacted value besides the token, to fill in and apply, the token controller writes the token
@@ -197,13 +344,16 @@ func (d *restoreData) redactedSteps(p *playbook, redacted []writtenFile) {
 		"of these ways. In a Secret marked *merge*, a controller writes the other\n"+
 		"keys: only the keys listed are restored, and the controller's are left to\n"+
 		"it.\n\n", "SETDRIFT_REDACTED")
-	// invoking copyFromSource and fillInFiles for ways A and B, theyre defined below
-	copyFromSource(p, redacted, d.moved)
-	fillInFiles(p, redacted)
-	// checking if secrets went to an external store, if so externalSecretsSteps writes way C, its defined below
+	// the ways are lettered in order, the secret manager first, then filling in the files, and copying from the source last, as it moves the values through the shell
+	letter := 'A'
+	next := func() string { l := string(letter); letter++; return l }
+	// checking if secrets went to an external store, if so externalSecretsSteps writes that way first, its defined below
 	if len(d.remotes) > 0 {
-		d.externalSecretsSteps(p)
+		d.externalSecretsSteps(p, next())
 	}
+	// invoking fillInFiles and copyFromSource for the other ways, theyre defined below
+	fillInFiles(p, redacted, next())
+	copyFromSource(p, redacted, d.moved, next())
 	// invoking restartSteps so workloads read the restored values, its defined below
 	restartSteps(p, redacted)
 	// invoking pullSecretNote about the registry, wherever the cluster runs, since ECR tokens expire, its defined below
@@ -216,11 +366,14 @@ func (d *restoreData) redactedSteps(p *playbook, redacted []writtenFile) {
 	}
 }
 
-// copyFromSource writes way A, copying the values from the source cluster straight to the new one, never to disk
+// copyFromSource writes the way under letter, copying the values from the source cluster straight to the new one, never to disk
+// its for a migration only, as it needs the source cluster alive and moves every value through the shell that runs it
 // a Secret the export made from a workload's values isnt in the source cluster, so its built from the workload there, still never written to disk
-func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1alpha1.Resource]*movedSecret) {
-	p.printf("**A. Copy them from the source cluster**, while it still exists. The values\n" +
-		"go straight from one cluster to the other and are never written to disk:\n\n")
+func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1alpha1.Resource]*movedSecret, letter string) {
+	p.printf("**%s. Copy them from the source cluster** (migration only, moves values\n"+
+		"through your shell). It needs the source cluster still running. You run\n"+
+		"these commands, and each value goes from the source cluster through your\n"+
+		"shell to the new one, never to disk:\n\n", letter)
 	var lines []string
 	// building a copy command per file
 	for _, w := range redacted {
@@ -287,11 +440,16 @@ func fromWorkload(r *snapshotv1alpha1.Resource, ms *movedSecret) string {
 		argWord(from.Namespace), kubeObject(strings.ToLower(KindDir(from.ApiVersion, from.Kind)), from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
 }
 
-// fillInFiles writes way B, the files and lines to fill in, and the applies
-func fillInFiles(p *playbook, redacted []writtenFile) {
-	p.printf("**B. Fill in the files** from wherever the values are kept, then apply each\n" +
-		"file. Values under `data:` are base64 (`printf %%s 'value' | base64`). Keys\n" +
-		"a controller writes are not in the files.\n\n")
+// fillInFiles writes the way under letter, the files and lines to fill in, and the applies
+func fillInFiles(p *playbook, redacted []writtenFile, letter string) {
+	p.printf("**%s. Fill in the files** from wherever the values are kept, then apply each\n"+
+		"file. Values under `data:` are base64 (`printf %%s 'value' | base64`). Keys\n"+
+		"a controller writes are not in the files.\n\n", letter)
+	// checking if an object other than a Secret holds a value to supply, if so the step says its hidden whole, invoking countNonSecrets, its defined below
+	if countNonSecrets(redacted) > 0 {
+		p.printf("A value outside a Secret, like a config file in a ConfigMap, is hidden whole\n" +
+			"when anything in it is secret. Supply the whole value under the key listed.\n\n")
+	}
 	// listing each file with the lines to fill in
 	for _, w := range redacted {
 		r := w.resource
@@ -314,14 +472,14 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 	p.code(apply...)
 }
 
-// externalSecretsSteps writes way C, External Secrets Operator, and for a new cluster on aws the remote secrets to create there
-func (d *restoreData) externalSecretsSteps(p *playbook) {
-	p.printf("**C. External Secrets Operator.** external-secrets/ has an ExternalSecret\n" +
-		"for each Secret (see its README); those marked *merge* add their keys to\n" +
-		"the Secret the controller creates (`creationPolicy: Merge`). Put the values\n" +
-		"in your secret manager (the remote secrets the README lists, with their\n" +
-		"keys; SetDrift never copies them for you), install the operator and its\n" +
-		"store, then apply the directory:\n\n")
+// externalSecretsSteps writes the way under letter, External Secrets Operator, and for a new cluster on aws the remote secrets to create there
+func (d *restoreData) externalSecretsSteps(p *playbook, letter string) {
+	p.printf("**%s. External Secrets Operator.** external-secrets/ has an ExternalSecret\n"+
+		"for each Secret (see its README); those marked *merge* add their keys to\n"+
+		"the Secret the controller creates (`creationPolicy: Merge`). Put the values\n"+
+		"in your secret manager (the remote secrets the README lists, with their\n"+
+		"keys; SetDrift never copies them for you), install the operator and its\n"+
+		"store, then apply the directory:\n\n", letter)
 	p.code(`kubectl --context "$DST" apply -k external-secrets/`)
 	// checking if theres an aws playbook and the store is an aws service, if so awsRemoteSecrets writes the commands that create the remote secrets, its defined below
 	if q := d.awsp; q != nil && (d.secretService == serviceSecretsManager || d.secretService == serviceParameterStore) {

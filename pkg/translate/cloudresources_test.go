@@ -384,7 +384,7 @@ func TestWriteAfterStopping(t *testing.T) {
 	dir := filepath.Join(root, "translations", "te2g")
 	r, _ := Translate(nil, platform.EKS, platform.GKE, load(t), nil, Source{})
 	// invoking WriteDecisions to leave only the decisions file, as a stopped translation does, its defined in write.go
-	if err := WriteDecisions(dir, nil); err != nil {
+	if err := WriteDecisions(dir, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// invoking Write and checking if it writes over the stopped translation, its defined in write.go

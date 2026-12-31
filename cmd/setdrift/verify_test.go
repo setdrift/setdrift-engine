@@ -166,7 +166,7 @@ func TestVerifyReportFiles(t *testing.T) {
 	doc := verifyDocument{Cluster: "arn:aws:eks:us-east-2:111122223333:cluster/prod", Report: verify.Report{Total: 2, Clean: 1, Diffs: []verify.Diff{
 		{Ref: "ConfigMap shop/a", Kind: verify.KindChanged, Fields: []verify.Field{{Path: "data.k", Cluster: "x|y", Export: "z"}}}}}}
 	// invoking writeVerifyReport to write both files, its defined in verifyreport.go
-	md, err := writeVerifyReport(dir, doc, at, true)
+	md, err := writeVerifyReport(dir, doc, at, true, func(b []byte) []byte { return b })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,6 +262,17 @@ func TestVerifierAWSAuthNodeRoleARNs(t *testing.T) {
 	}
 	if !slices.Equal(v.AWSAuthNodeRoleARNs, arns) {
 		t.Errorf("verifier AWSAuthNodeRoleARNs = %v, want %v", v.AWSAuthNodeRoleARNs, arns)
+	}
+}
+
+// check that refusals tells a refused patch, RBAC's escalation check and a refused get apart, each with its own fix
+func TestRefusals(t *testing.T) {
+	got := refusals([]verify.Diff{{Refused: verify.RefusedPatch}, {Refused: verify.RefusedEscalate}, {Refused: verify.RefusedGet}})
+	// checking if each part is there with its fix
+	for _, want := range []string{"1 resource may be read but not patched", "1 Role or binding would change", "escalate on roles and clusterroles", "may not be read at all"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("refusals = %q, want %q in it", got, want)
+		}
 	}
 }
 

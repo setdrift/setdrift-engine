@@ -177,6 +177,24 @@ type Result struct {
 	RanOnce []Sorted `json:"ranOnce,omitempty"`
 	// OnSource are the source's own objects that name another platform's features, already true of it before the translation, shown and not counted
 	OnSource []Sorted `json:"onSource,omitempty"`
+	// Images says how images were compared, by the digests the Pods run when both snapshots recorded them, else by the reference each spec names
+	Images ImageComparison `json:"images"`
+}
+
+// the ways images are compared
+const (
+	// ImagesByDigest compares the digests the Pods run as well as the spec's reference, both snapshots recorded them
+	ImagesByDigest = "digest"
+	// ImagesByReference compares only the reference each spec names, a tag or a digest, as a snapshot recorded no running digests
+	ImagesByReference = "reference"
+)
+
+// ImageComparison says how images were compared and why
+type ImageComparison struct {
+	// By is ImagesByDigest or ImagesByReference
+	By string `json:"by"`
+	// Why says what made it so, like the side that recorded no running digests
+	Why string `json:"why"`
 }
 
 // WontWork is a resource on one side that names features its side's platform doesnt have, from the capability map
@@ -339,6 +357,9 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	}
 	fs.hostA[0], fs.hostA[1] = res.A.imageHost()
 	fs.hostB[0], fs.hostB[1] = res.B.imageHost()
+	// invoking compareImagesBy to settle how images are compared and read each side's running digests, its defined in images.go
+	var runA, runB runningImages
+	res.Images, runA, runB = compareImagesBy(a, b, back, res.A.Label, res.B.Label)
 	// going through the first side's resources in sorted order, sortedKeys is defined below
 	for _, k := range sortedKeys(as) {
 		ea := as[k]
@@ -362,8 +383,10 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		if f, why := ids.heldBinding(k, ea, eb); f != nil {
 			vol, identity = append(vol, *f), append(identity, why)
 		}
-		// checking if neither the manifests nor the volumes differ, if so its identical
-		if len(raw) == 0 && len(vol) == 0 {
+		// invoking digestFields for the containers whose running digests differ, when both sides recorded them, its defined in images.go
+		digests := digestFields(k, runA, runB)
+		// checking if neither the manifests, the volumes nor the running digests differ, if so its identical
+		if len(raw) == 0 && len(vol) == 0 && len(digests) == 0 {
 			res.Identical++
 			continue
 		}
@@ -381,13 +404,18 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		if f, why := cc.exposure(); f != nil {
 			c.Fields, exposed = append(c.Fields, *f), []string{why}
 		}
+		// a running digest that differs always counts, the same reference can name two images
+		var ran []string
+		if len(digests) > 0 {
+			c.Fields, ran = append(c.Fields, digests...), []string{"the running image digests differ, so the same reference names different images on each side"}
+		}
 		// checking if the only difference was the mapped namespace, if so its identical
 		if len(c.Fields) == 0 && len(c.EnvFields) == 0 {
 			res.Identical++
 			continue
 		}
 		// invoking reasons to say what the snapshots tell about why it differs, its defined below
-		c.Reasons = slices.Concat(reasons(ea, eb, res.A.Label, res.B.Label), volWhy, bound, identity, cc.reasons(), exposed)
+		c.Reasons = slices.Concat(reasons(ea, eb, res.A.Label, res.B.Label), volWhy, bound, identity, cc.reasons(), exposed, ran)
 		res.Changed = append(res.Changed, c)
 	}
 	// going through the second side's resources in sorted order, for those the first side lacks
@@ -1541,6 +1569,7 @@ func rbacRoot(m map[string]any) bool {
 // compareRules takes two rules lists under path and appends to out how they differ as sets, so one rule added among others is one added field rather than every later rule shifted by one
 // a rule on both sides, its lists in any order, is no difference, the rest pair by shared API groups or resources and compare list by list, an unpaired rule is added or removed whole
 // paths and steps use the second side's index for a paired or added rule and the first side's for a removed one
+// equal rules are found by their canonical form and pairs by the strings they share, so the time grows with the rules and what they share, not with every two rules
 func compareRules(path string, steps []string, a, b any, out []Field) []Field {
 	av, aok := a.([]any)
 	bv, bok := b.([]any)
@@ -1548,47 +1577,20 @@ func compareRules(path string, steps []string, a, b any, out []Field) []Field {
 	if !aok || !bok {
 		return compareKeys(path, steps, a, b, out)
 	}
-	// leftA and leftB hold the indexes of the rules not yet matched on each side
-	var leftA, leftB []int
-	usedB := make([]bool, len(bv))
-	// matching each first side rule with an equal second side rule, invoking sameRule, its defined below
-	for i, r := range av {
-		j := -1
-		// looking for the first equal rule not matched yet
-		for k, x := range bv {
-			if !usedB[k] && sameRule(r, x) {
-				j = k
-				break
-			}
-		}
-		// checking if theres no equal rule left, if so this one is left over
-		if j < 0 {
-			leftA = append(leftA, i)
-			continue
-		}
-		usedB[j] = true
-	}
-	// collecting the second side rules no first side rule matched
-	for j := range bv {
-		if !usedB[j] {
-			leftB = append(leftB, j)
-		}
-	}
+	// invoking matchRules for the rules left over on each side once equal ones are matched, its defined below
+	leftA, leftB := matchRules(av, bv)
 	// one is a field to append, at the index it sorts by
 	type one struct {
 		at     int
 		fields []Field
 	}
 	var found []one
+	// invoking pairRules to pair the left over rules, its defined below
+	pairs := pairRules(av, bv, leftA, leftB)
 	pairedB := map[int]bool{}
-	// pairing each left over first side rule with the left over second side rule sharing most API groups and resources, invoking overlap, its defined below
-	for _, i := range leftA {
-		best, score := -1, 0
-		for _, j := range leftB {
-			if n := overlap(av[i], bv[j]); !pairedB[j] && n > score {
-				best, score = j, n
-			}
-		}
+	// going through the left over first side rules, each paired or removed whole
+	for n, i := range leftA {
+		best := pairs[n]
 		// checking if no rule shares anything with it, if so its removed whole
 		if best < 0 {
 			found = append(found, one{i, []Field{{Path: path + "[" + strconv.Itoa(i) + "]", A: av[i], Keys: step(steps, "i:"+strconv.Itoa(i))}}})
@@ -1607,6 +1609,195 @@ func compareRules(path string, steps []string, a, b any, out []Field) []Field {
 	sort.SliceStable(found, func(x, y int) bool { return found[x].at < found[y].at })
 	for _, f := range found {
 		out = append(out, f.fields...)
+	}
+	return out
+}
+
+// matchRules takes two rules lists and matches each first side rule, in order, with the first second side rule not matched yet that grants the same access, as sameRule tells
+// it gives back the indexes of the rules left over on each side, in order
+// rules that grant the same access have the same canonical form (ruleKey), so each rule is looked up by it rather than compared with every other
+func matchRules(av, bv []any) (leftA, leftB []int) {
+	// byKey holds, for each canonical form, the second side rules with it not matched yet, in order
+	byKey := map[string][]int{}
+	for j, x := range bv {
+		k := ruleKey(x)
+		byKey[k] = append(byKey[k], j)
+	}
+	usedB := make([]bool, len(bv))
+	// going through the first side rules, taking the first second side rule of the same form that sameRule confirms
+	for i, r := range av {
+		k := ruleKey(r)
+		q := byKey[k]
+		j := slices.IndexFunc(q, func(x int) bool { return sameRule(r, bv[x]) })
+		// checking if theres no equal rule left, if so this one is left over
+		if j < 0 {
+			leftA = append(leftA, i)
+			continue
+		}
+		usedB[q[j]] = true
+		byKey[k] = slices.Delete(q, j, j+1)
+	}
+	// collecting the second side rules no first side rule matched
+	for j := range bv {
+		if !usedB[j] {
+			leftB = append(leftB, j)
+		}
+	}
+	return leftA, leftB
+}
+
+// ruleKey takes a rule and gives back its canonical form, the same for two rules sameRule takes as equal
+// the lists in ruleSets that hold only strings are sorted sets, a missing one empty, and anything else is written as canonical writes it
+func ruleKey(r any) string {
+	var b strings.Builder
+	m, ok := r.(map[string]any)
+	// checking if its not a map, if so it compares as any other value
+	if !ok {
+		b.WriteString("v")
+		canonical(&b, r)
+		return b.String()
+	}
+	b.WriteString("r{")
+	// going through the keys in order, the set lists always, missing ones empty
+	keys := slices.Collect(maps.Keys(m))
+	for k := range ruleSets {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range slices.Compact(keys) {
+		// checking if its a list whose order means nothing and holds only strings, if so its written as a sorted set, invoking stringSet, its defined below
+		if set, ok := stringSet(m[k]); ruleSets[k] && ok {
+			b.WriteString(strconv.Quote(k) + ":s[")
+			for _, v := range slices.Sorted(maps.Keys(set)) {
+				b.WriteString(strconv.Quote(v) + ",")
+			}
+			b.WriteString("],")
+			continue
+		}
+		// checking if its missing or null, compareKeys takes those as equal
+		if m[k] == nil {
+			continue
+		}
+		b.WriteString(strconv.Quote(k) + ":")
+		canonical(&b, m[k])
+		b.WriteString(",")
+	}
+	b.WriteString("}")
+	return b.String()
+}
+
+// canonical writes v to b so that two values compareKeys finds no field in are written the same
+// a map's keys go in order, a missing or null one left out, a list of named items goes by name as byName pairs it, any other list by index, and anything else with its type
+func canonical(b *strings.Builder, v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		b.WriteString("{")
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			// checking if its null, compareKeys takes it as missing
+			if x[k] == nil {
+				continue
+			}
+			b.WriteString(strconv.Quote(k) + ":")
+			canonical(b, x[k])
+			b.WriteString(",")
+		}
+		b.WriteString("}")
+	case []any:
+		// invoking byName to check if its a list of named items, if so its written by name, its defined below
+		if named := byName(x); named != nil {
+			b.WriteString("n{")
+			for _, n := range slices.Sorted(maps.Keys(named)) {
+				b.WriteString(strconv.Quote(n) + ":")
+				canonical(b, named[n])
+				b.WriteString(",")
+			}
+			b.WriteString("}")
+			return
+		}
+		b.WriteString("[")
+		for _, it := range x {
+			canonical(b, it)
+			b.WriteString(",")
+		}
+		b.WriteString("]")
+	case string:
+		b.WriteString(strconv.Quote(x))
+	default:
+		fmt.Fprintf(b, "%T:%#v", v, v)
+	}
+}
+
+// pairLists are a rule's lists that say what its about, the strings two rules share in them are how alike they are (overlap)
+var pairLists = []string{"apiGroups", "resources", "nonResourceURLs"}
+
+// maxPairWork is the most times pairRules counts a shared string, about 30 ms of work, every rule of 4,000 on each side sharing one API group stays under it
+// a list past it, only a hostile one, has its rules left over after that added and removed whole, still the right set of differences, so a diff never stalls
+const maxPairWork = 1 << 24
+
+// pairRules takes the rules left over on each side and gives back, for each first side one in order, the second side rule it pairs with, or -1 for none
+// each pairs with the second side rule not paired yet sharing the most API groups, resources and URLs with it, the first of them on a tie, and none when none shares any
+// thats what comparing it with each such rule would give, but each rule only meets the rules sharing a string with it, through an index of the strings, up to maxPairWork
+func pairRules(av, bv []any, leftA, leftB []int) []int {
+	// holders lists, for each list and string, the places in leftB of the rules holding it, in order
+	holders := map[[2]string][]int{}
+	for p, j := range leftB {
+		// invoking aboutStrings, its defined below
+		for _, s := range aboutStrings(bv[j]) {
+			holders[s] = append(holders[s], p)
+		}
+	}
+	paired := make([]bool, len(leftB))
+	counts := make([]int, len(leftB))
+	var touched []int
+	out := make([]int, len(leftA))
+	work := 0
+	// going through the first side rules in order, counting the strings each shares with every unpaired rule that holds one
+	for n, i := range leftA {
+		out[n] = -1
+		// checking if the work is past its bound, if so this rule and the rest pair with none
+		if work > maxPairWork {
+			continue
+		}
+		touched = touched[:0]
+		for _, s := range aboutStrings(av[i]) {
+			work += len(holders[s])
+			for _, p := range holders[s] {
+				// checking if its paired already
+				if paired[p] {
+					continue
+				}
+				// checking if its the first string this rule shares with it
+				if counts[p] == 0 {
+					touched = append(touched, p)
+				}
+				counts[p]++
+			}
+		}
+		best, score := -1, 0
+		// going through the rules it shares a string with, taking the one sharing the most, the first on a tie, and clearing the counts
+		for _, p := range touched {
+			if c := counts[p]; c > score || c == score && p < best {
+				best, score = p, c
+			}
+			counts[p] = 0
+		}
+		if best >= 0 {
+			paired[best] = true
+			out[n] = leftB[best]
+		}
+	}
+	return out
+}
+
+// aboutStrings takes a rule and gives back the strings of its pairLists, each with its list, once each, as overlap counts them
+func aboutStrings(r any) [][2]string {
+	m, _ := r.(map[string]any)
+	var out [][2]string
+	for _, k := range pairLists {
+		set, _ := stringSet(m[k])
+		for v := range set {
+			out = append(out, [2]string{k, v})
+		}
 	}
 	return out
 }
@@ -1706,24 +1897,6 @@ func stringSet(v any) (map[string]bool, bool) {
 // sameRule takes two rules and tells if they grant the same access, the lists in ruleSets compared as sets
 func sameRule(a, b any) bool {
 	return len(compareRule("", nil, a, b, nil)) == 0
-}
-
-// overlap takes two rules and counts the API groups and resources they share, how alike they are for pairing
-func overlap(a, b any) int {
-	am, _ := a.(map[string]any)
-	bm, _ := b.(map[string]any)
-	n := 0
-	// counting the shared strings of each list that says what a rule is about
-	for _, k := range []string{"apiGroups", "resources", "nonResourceURLs"} {
-		as, _ := stringSet(am[k])
-		bs, _ := stringSet(bm[k])
-		for v := range as {
-			if bs[v] {
-				n++
-			}
-		}
-	}
-	return n
 }
 
 // step gives back keys with k appended, without sharing keys' backing array, so sibling paths dont overwrite each other's steps

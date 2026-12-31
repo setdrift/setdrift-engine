@@ -5,6 +5,7 @@
 {{- fail "topology split needs gatekeeper.image.digest (or gatekeeper.image.tag): the gatekeeper is released apart from the agent" }}
 {{- end }}
 {{- include "setdrift-agent.gatekeeperRetired" . }}
+{{- include "setdrift-agent.gatekeeperNeeds" . }}
 {{- /* the cluster's public signing keys, the gatekeeper tells the collector's token by them; Helm can't read /openid/v1/jwks itself, so they come as a value */}}
 {{- $keys := dig "serviceAccountKeys" "" $gk }}
 {{- if not $keys }}
@@ -152,6 +153,12 @@ spec:
             timeoutSeconds: 5
             failureThreshold: 1
           terminationMessagePolicy: FallbackToLogsOnError
+          env:
+            # the container's memory limit in bytes, the gatekeeper holds its Go heap to 90% of it; with no memory limit this is the node's allocatable memory, so the soft limit is 90% of the node's
+            - name: MEMORY_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

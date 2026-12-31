@@ -16,6 +16,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
 	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -36,6 +37,11 @@ type ExportInfo struct {
 	KubernetesVersion string `json:"kubernetesVersion,omitempty"`
 	// ExportedAt is when the snapshot was taken, in rfc 3339
 	ExportedAt string `json:"exportedAt,omitempty"`
+	// Snapshot is the name of the snapshot file the export wrote to the export's snapshots/, empty when it went elsewhere, there was none, or the export is from an earlier version
+	// translate and diff read that file, so they never take another cluster's snapshot taken in the same second
+	Snapshot string `json:"snapshot,omitempty"`
+	// SnapshotID is the id of the snapshot the export was written from, ExportSnapshot checks the file it reads holds that one
+	SnapshotID string `json:"snapshotId,omitempty"`
 	// PlatformDir is the platform set, e.g. platform/aws/eks, empty when the platform was not identified
 	PlatformDir string `json:"platformDir,omitempty"`
 	// SetDriftVersion is the setdrift version that took the snapshot
@@ -75,6 +81,7 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 		ProviderID:        s.GetCluster().GetProviderId(),
 		KubernetesVersion: s.GetCluster().GetKubernetesVersion(),
 		SetDriftVersion:   s.GetProducer().GetVersion(),
+		SnapshotID:        s.GetId(),
 		// an empty list rather than nil, so its written as [] and not left as null
 		MovedSecrets: []string{},
 	}
@@ -167,10 +174,11 @@ func sourceNetworkPolicy(s *snapshotv1alpha1.Snapshot) (string, map[string]strin
 	return netpolicy.Detect(objs), versions, settings
 }
 
-// writeExportInfo writes ExportInfoFile into the export's directory
-func writeExportInfo(out *outDir, s *snapshotv1alpha1.Snapshot) error {
+// writeExportInfo writes ExportInfoFile into the export's directory, with the name of the snapshot file in the export's snapshots/, empty for none
+func writeExportInfo(out *outDir, s *snapshotv1alpha1.Snapshot, snapshotFile string) error {
 	// invoking exportInfo to build what goes in the file, its defined above
 	info := exportInfo(s)
+	info.Snapshot = snapshotFile
 	// invoking regionOf and checking if the snapshot shows the aws region, if so its kept, its defined in externalsecrets.go
 	if r, ok := regionOf(s); ok {
 		info.Region = r
@@ -179,8 +187,9 @@ func writeExportInfo(out *outDir, s *snapshotv1alpha1.Snapshot) error {
 	if err != nil {
 		return err
 	}
-	// invoking out.write to write the header and the yaml, its defined in kustomize.go
-	return out.write(ExportInfoFile, append([]byte(exportInfoHeader), b...))
+	// invoking out.writeObject to write the header and the yaml as they are, its defined in kustomize.go
+	// verify and translate read it back, and it holds no object's keys, so a hider would only rewrite an id that matched one, like the kube-system uid the salt is made from
+	return out.writeObject(ExportInfoFile, append([]byte(exportInfoHeader), b...))
 }
 
 // ReadExportInfo reads ExportInfoFile from a cluster's directory, for setdrift verify
@@ -202,6 +211,73 @@ func ReadExportInfo(root string) (*ExportInfo, error) {
 		return nil, fmt.Errorf("%s: %w", ExportInfoFile, redact.ParseError(err))
 	}
 	return &info, nil
+}
+
+// SnapshotsDir is the folder in an export's root where export writes its snapshots by default
+const SnapshotsDir = "snapshots"
+
+// ExportSnapshot takes an export's root and its info, and finds the snapshot the export was written from in its snapshots/, giving back its path and the snapshot
+// it reads the file the info names, and checks it holds the snapshot id the info records
+// for an export from before the name was recorded, it reads each snapshot named for when the export was taken and keeps the one of the export's cluster, so another cluster's snapshot taken in the same second is never taken for it
+// it gives back an empty path and nil when theres none, as export --no-snapshot leaves out, or it cant tell which one
+func ExportSnapshot(root string, info *ExportInfo) (string, *snapshotv1alpha1.Snapshot) {
+	// checking if theres no info, if so the snapshot cant be found
+	if info == nil {
+		return "", nil
+	}
+	dir := filepath.Join(root, SnapshotsDir)
+	// checking if the info names the file, if so its that one or none
+	if info.Snapshot != "" {
+		path := filepath.Join(dir, filepath.Base(info.Snapshot))
+		// invoking readSnapshotFile to read it, its defined below
+		s := readSnapshotFile(path)
+		// checking if it holds another snapshot than the one recorded, if so its not this export's
+		if s == nil || (info.SnapshotID != "" && s.GetId() != info.SnapshotID) {
+			return "", nil
+		}
+		return path, s
+	}
+	// checking if the export recorded when it was taken, an earlier export's snapshot is named by it
+	at, err := time.Parse(time.RFC3339, info.ExportedAt)
+	if err != nil {
+		return "", nil
+	}
+	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
+	m, _ := filepath.Glob(filepath.Join(dir, at.UTC().Format("2006-01-02T150405Z")+"-*.pb"))
+	var path string
+	var found *snapshotv1alpha1.Snapshot
+	// going through each snapshot taken in that second, keeping the export cluster's
+	for _, p := range m {
+		s := readSnapshotFile(p)
+		// checking if its another cluster's, or another snapshot than the one recorded, if so its skipped
+		if s == nil || s.GetCluster().GetName() != info.Cluster || (info.SnapshotID != "" && s.GetId() != info.SnapshotID) {
+			continue
+		}
+		// checking if one was found already, if so two of the same cluster were taken in that second and its unclear which, so neither is taken
+		if found != nil {
+			return "", nil
+		}
+		path, found = p, s
+	}
+	return path, found
+}
+
+// readSnapshotFile reads and parses the snapshot at path, nil when its missing, not a regular file, or not a snapshot
+func readSnapshotFile(path string) *snapshotv1alpha1.Snapshot {
+	// checking if its a regular file, a link could point outside the export
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	raw, err := os.ReadFile(path) //#nosec G304 -- the export's own snapshot, a regular file in its snapshots/
+	if err != nil {
+		return nil
+	}
+	// invoking snapshot.Parse to decode it, its defined in pkg/snapshot/snapshot.go
+	s, err := snapshot.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	return s
 }
 
 // Copyright The SetDrift Authors

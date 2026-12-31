@@ -4,7 +4,7 @@ What `setdrift export` writes. For a walkthrough of one export and what to take 
 
 ```
 .gitignore                  keeps snapshots/ out of Git
-snapshots/<time>-<cluster>.pb, .json   what each export read (not in Git)
+snapshots/<time>-<cluster>-<suffix>.pb, .json   what each export read (not in Git)
 verify/<time>-<cluster>-report.md, .json   each setdrift verify run
 clusters/<cluster>/
   README.md                 what the export found, and how to apply it
@@ -23,6 +23,24 @@ clusters/<cluster>/
   platform/<cloud>/<distribution>/   e.g. platform/aws/eks, platform/local/kind
   .setdrift-export          where and when the export was taken, what enforced NetworkPolicies there, and the ARNs of the node roles it left out of aws-auth
 ```
+
+## What export leaves out
+
+An export holds the resources you and your tools created. It leaves out the rest, and the summary and the export's README count what went.
+
+| Left out | Why | Where it's listed |
+|---|---|---|
+| What the platform makes in every cluster, like EKS's, AKS's, GKE's or kind's own objects | The new platform makes its own | [Platform identification](#platform-identification) |
+| Nodes, and runtime state like Events, Leases, CSINodes, VolumeAttachments and metrics | It's state, not configuration. Runtime types are never listed, and Nodes are read only for the platform and the node summary | [Kubernetes permissions](permissions/kubernetes.md) |
+| Any object whose controller owner was collected, like the Pods, ReplicaSets, ControllerRevisions, Jobs and EndpointSlices of the objects exported | The owner's controller makes them again | [How it works](how-it-works.md) |
+| Objects the cluster makes itself, like `kube-root-ca.crt`, default RBAC and dynamically provisioned volumes | The new cluster makes its own | [How it works](how-it-works.md) |
+| Terminated Pods, finished Jobs, the hooks that run (Pods, Jobs and Workflows with a Helm or Argo CD hook annotation), and objects being deleted | Applying them would run them again or bring back what's going away. RESTORE.md lists finished Jobs. A hook's other objects, like its ConfigMaps and RBAC, are kept, with a `HOOK_RESOURCE` note, since the hook makes them again on each sync | [How it works](how-it-works.md) |
+| Server defaults, status and controller state on each object | The API server and controllers set them again | [How it works](how-it-works.md) |
+| What some webhooks add to a bare Pod | The webhook adds it again | [What export leaves out of Pods](how-it-works.md#what-export-leaves-out-of-pods) |
+| Secret values, and values that look like credentials | They're replaced in memory as they're read. Secrets are written with placeholders under `redacted/` | [Handle secrets](secrets.md) |
+| The data in volumes | Export reads the API, not the disks. RESTORE.md has the commands to copy each volume, or points to Velero or the app's own tools | [Storage](#storage) |
+| Cloud settings outside Kubernetes, like node pools and IAM | Kubernetes doesn't hold them. With `--cloud`, RESTORE.md lists them, to set up by hand | [How it works](how-it-works.md) |
+| Types your credentials can't list | Skipped, and named in the summary | [Kubernetes permissions](permissions/kubernetes.md) |
 
 ## Platform identification
 
@@ -94,7 +112,7 @@ Helm does not record which repository a chart came from. RESTORE.md takes it fro
 
 ## Storage
 
-`--keep-source-defaults` keeps the storage class a claim got from this cluster's default class (normally left out), so claims ask for the same class by name in any cluster. RESTORE.md creates each class the claims use when the target lacks it, from this cluster's definition, and says how to point it at another platform's provisioner. Volumes another cluster can reach (EBS, and other CSI volumes) get a PersistentVolume in `restore/volumes/`, bound in advance to its claim; volumes on a node's own disk (local, hostPath, kind's local-path) are reported as not portable. For EBS volumes, Azure managed disks and Compute Engine persistent disks, RESTORE.md also writes the commands that snapshot each one and create a copy from the snapshot, in another region too. On another platform, it points to Velero (with Kopia) or the app's own tools to copy the data.
+`--keep-source-defaults` keeps the storage class a claim got from this cluster's default class (normally left out), so claims ask for the same class by name in any cluster. RESTORE.md creates each class the claims use when the target lacks it, from this cluster's definition, and says how to point it at another platform's provisioner. Volumes another cluster can reach (EBS, and other CSI volumes) get a PersistentVolume in `restore/volumes/`, bound in advance to its claim, an Azure Files share with its class's parameters as its `volumeAttributes`, as dynamic provisioning gives them, so the driver mounts it as the source did, as NFS for an NFS class and with its `encryptInTransit` and `mountPermissions`. The parameters naming the account are left out, since the volume's handle names it; volumes on a node's own disk (local, hostPath, kind's local-path) are reported as not portable. For EBS volumes, Azure managed disks and Compute Engine persistent disks, RESTORE.md also writes the commands that snapshot each one and create a copy from the snapshot, in another region too. An Azure disk or Azure Files share in the cluster's node resource group (`MC_...`), where the drivers make them when the class names no group, is always copied, never reused, since AKS deletes that group with the cluster whatever the reclaim policy. For a share, RESTORE.md writes the `azcopy` commands that copy it to a storage account of your own, sized as the volume, NFS for an NFS class, and gives the target cluster's kubelet identity Reader and Data Access on the account, so the Azure Files driver reads its key itself and no key is printed. A copied share's volume leaves out its class's settings that name the source's account, its key's Secret, endpoint or managed identity, and RESTORE.md lists them to set by hand. Without `--cloud`, which reads the node resource group's name, RESTORE.md prints it with `az aks show`, so disks and shares in a group of a custom name are copied too. On another platform, it points to Velero (with Kopia) or the app's own tools to copy the data.
 
 ## Exporting again
 

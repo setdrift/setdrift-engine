@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -34,8 +35,8 @@ import (
 
 const testFingerprint = "3f8a2b1c-9d4e-4f6a-8b7c-0d1e2f3a4b5c"
 
-// fakeKey is AWS's documented example access key id, put together here so no file holds it whole
-var fakeKey = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+// fakeKey has an AWS access key ID's shape and is no one's, put together here so no file holds it whole, AWS's documented example isnt a credential
+var fakeKey = "AKIA" + "SHOPDEMO7KEY2345"
 
 // rig is one gatekeeper with its fake ingest, its directory and everything it logged
 type rig struct {
@@ -71,7 +72,7 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 		Version: "v0.1.0-test", Log: log}
 	g.Uplink = &uplink.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		Version: "v0.1.0-test", Log: log, Buffered: g.Pending,
-		HasCredential: func(s string) bool { return contract.Detect(s) != "" }}
+		HasCredential: func(s string) bool { return contract.Detect(s) != "" }, Now: g.Now}
 	if err := g.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -188,6 +189,54 @@ func (r *rig) received() []*snapshotv1alpha1.Snapshot {
 		out = append(out, s)
 	}
 	return out
+}
+
+// check that a snapshot posted without a Content-Length, chunked, is read whole and forwarded, the buffer is sized from the length only when theres one
+func TestChunkedSubmit(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, body := shot(t, nil)
+	req, err := http.NewRequest(http.MethodPost, r.server.URL+PathSnapshots, io.MultiReader(bytes.NewReader(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+collectorToken(t))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if req.ContentLength != 0 || res.StatusCode != http.StatusOK || len(r.received()) != 1 {
+		t.Fatalf("chunked snapshot: %d, length %d\n%s", res.StatusCode, req.ContentLength, r.log)
+	}
+}
+
+// check that a Content-Length of a terabyte with a short body sizes nothing from it, and the body is read whole
+func TestContentLengthHeldToLimit(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, PathSnapshots, strings.NewReader("acme"))
+	req.ContentLength = 1 << 40
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	body, err := readBody(req)
+	runtime.ReadMemStats(&after)
+	if err != nil || string(body) != "acme" {
+		t.Fatalf("got %q, %v", body, err)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > contract.MaxCompressed {
+		t.Fatalf("a 4-byte body allocated %d MiB", got>>20)
+	}
+}
+
+// check that a body of one byte past the compressed limit is read to that byte and locks down as too large, not as a cut-off snapshot
+func TestBodyOnePastLimit(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	if code, _ := r.post(make([]byte, contract.MaxCompressed+1)); code != http.StatusLocked {
+		t.Fatalf("got %d\n%s", code, r.log)
+	}
+	if l := r.gate.Locked(); l == nil || l.Rule != "body-too-large" {
+		t.Fatalf("lockdown %+v", l)
+	}
 }
 
 // check that clean snapshots are forwarded, signed with the gatekeeper's key and chained by the gatekeeper, not the collector
@@ -354,6 +403,108 @@ func TestDeviationsLockDown(t *testing.T) {
 	}
 }
 
+// check that a snapshot whose check reads all it may is answered with try again later and never locks down, and the next snapshot that fits is forwarded
+func TestCheckReadNotLockdown(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, big := shot(t, func(s *snapshotv1alpha1.Snapshot) {
+		s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + strings.Repeat("the shop's settings, region us-east-1 ", 200) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+	})
+	restore := contract.SetCheckRead(1000)
+	code, id := r.post(big)
+	restore()
+	if code != http.StatusServiceUnavailable || id != "" {
+		t.Fatalf("got %d, lockdown %q, want 503 and none", code, id)
+	}
+	if code, _ := r.status(); code != http.StatusOK {
+		t.Fatalf("the gatekeeper isnt ready after it: %d", code)
+	}
+	if code, _ := r.post(big); code != http.StatusOK || len(r.received()) != 1 {
+		t.Fatalf("the same snapshot with the full budget: %d", code)
+	}
+}
+
+// check that a check that reads all it may answers with a Retry-After and says why in the health the gatekeeper reports, so SetDrift shows why no snapshot arrives
+func TestCheckReadSaysWhy(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, big := shot(t, func(s *snapshotv1alpha1.Snapshot) {
+		s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + strings.Repeat("the shop's settings, region us-east-1 ", 200) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+	})
+	restore := contract.SetCheckRead(1000)
+	code, secs := r.retryAfter(big)
+	restore()
+	if code != http.StatusServiceUnavailable || secs < int(slowWait/time.Second) {
+		t.Fatalf("got %d with Retry-After %d, want 503 with %d", code, secs, int(slowWait/time.Second))
+	}
+	if got := r.gate.Health().LastError; !strings.Contains(got, contract.RuleSlow) || strings.Contains(got, "shop") {
+		t.Fatalf("health %q", got)
+	}
+}
+
+// check that a body that passed its check and is waiting for ingest is sent on the collector's next try without being checked again, and that a try after it was delivered is answered delivered and never sent twice
+func TestPassedNotCheckedAgain(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	// a first snapshot enrolls
+	_, first := shot(t, nil)
+	if code, _ := r.post(first); code != http.StatusOK {
+		t.Fatalf("first: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status = http.StatusServiceUnavailable
+	fake.Mu.Unlock()
+	_, b := shot(t, nil)
+	if code, _ := r.post(b); code != http.StatusServiceUnavailable {
+		t.Fatalf("ingest down: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status = 0
+	fake.Mu.Unlock()
+	// a check now would read past what it may and answer 503, so a 200 says it wasnt checked again
+	restore := contract.SetCheckRead(1)
+	defer restore()
+	r.ahead(time.Hour)
+	if code, _ := r.post(b); code != http.StatusOK {
+		t.Fatalf("the try after ingest came back: %d\n%s", code, r.log)
+	}
+	if code, _ := r.post(b); code != http.StatusOK || len(r.received()) != 2 {
+		t.Fatalf("the try after it was delivered: %d, ingest has %d", code, len(r.received()))
+	}
+	if !strings.Contains(r.log.String(), "without checking it again") {
+		t.Fatal("the log doesnt say it wasnt checked again")
+	}
+}
+
+// check that a snapshot the prescan finds too costly to check is refused for good, never locks down, says why in health without the place, and the next snapshot goes through
+func TestCostlyRefusedNotLockdown(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, costly := shot(t, func(s *snapshotv1alpha1.Snapshot) {
+		s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + strings.Repeat("the shop's settings, region us-east-1 ", 200) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+	})
+	restore := contract.SetPrescanBudget(1000)
+	res := r.send(costly, "Bearer "+collectorToken(t))
+	restore()
+	if res.StatusCode != http.StatusUnprocessableEntity || res.Header.Get(HeaderLockdown) != "" || res.Header.Get("Retry-After") != "" {
+		t.Fatalf("got %d, lockdown %q, Retry-After %q, want 422 and neither", res.StatusCode, res.Header.Get(HeaderLockdown), res.Header.Get("Retry-After"))
+	}
+	if code, _ := r.status(); code != http.StatusOK {
+		t.Fatalf("the gatekeeper isnt ready after it: %d", code)
+	}
+	h := r.gate.Health()
+	if !strings.Contains(h.LastError, contract.RuleCostly) || !strings.Contains(h.LastError, "MiB of reading") || strings.Contains(h.LastError, "shop") || h.DroppedSnapshots != 1 {
+		t.Fatalf("health %+v", h)
+	}
+	if !strings.Contains(r.log.String(), "ConfigMap shop/web: data.notes") {
+		t.Fatalf("the log doesnt name the place:\n%s", r.log)
+	}
+	_, clean := shot(t, nil)
+	if code, _ := r.post(clean); code != http.StatusOK || len(r.received()) != 1 {
+		t.Fatalf("the next snapshot: %d", code)
+	}
+}
+
 // check that a snapshot naming another cluster than the first one locks down
 func TestFingerprintPinned(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)
@@ -377,6 +528,66 @@ func TestFingerprintPinned(t *testing.T) {
 	}
 	if l := r.gate.Locked(); l == nil || l.Rule != "bad-fingerprint" {
 		t.Fatalf("%+v", l)
+	}
+}
+
+// check that after a restart nothing is sealed or sent until ingest has answered this run, so a cluster back from zero nodes sends only once its link is proven
+func TestSealsNothingUntilIngestAnswers(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("first snapshot: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.HealthStatus = http.StatusServiceUnavailable
+	fake.Mu.Unlock()
+	r = start(t, fake, dir, "")
+	_, b2 := shot(t, nil)
+	if code, _ := r.post(b2); code != http.StatusServiceUnavailable {
+		t.Fatalf("ingest unreached: %d", code)
+	}
+	if r.gate.Pending() != 0 {
+		t.Fatal("a snapshot was sealed before ingest answered")
+	}
+	fake.Mu.Lock()
+	fake.HealthStatus = 0
+	fake.Mu.Unlock()
+	r.ahead(maxBackoff)
+	if code, _ := r.post(b2); code != http.StatusOK {
+		t.Fatalf("ingest back: %d\n%s", code, r.log)
+	}
+	got := r.received()
+	if len(got) != 2 || got[1].GetSequence() != 2 {
+		t.Fatalf("ingest stored %d snapshots", len(got))
+	}
+}
+
+// check that a restarted gatekeeper's first tick, which run makes once its listening, reports to ingest, so the cluster shows as back at once
+func TestReportsHealthOnStart(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("first snapshot: %d", code)
+	}
+	fake.Mu.Lock()
+	before := len(fake.Health)
+	fake.Mu.Unlock()
+	r = start(t, fake, dir, "")
+	// Init asks ingest nothing, it runs before the gatekeeper listens
+	fake.Mu.Lock()
+	if len(fake.Health) != before {
+		t.Fatalf("health reports from Init: %d", len(fake.Health)-before)
+	}
+	fake.Mu.Unlock()
+	r.gate.Tick(context.Background())
+	fake.Mu.Lock()
+	defer fake.Mu.Unlock()
+	if len(fake.Health) != before+1 {
+		t.Fatalf("health reports on start: %d", len(fake.Health)-before)
 	}
 }
 
@@ -586,6 +797,8 @@ func TestLoadLockAfterUpgrade(t *testing.T) {
 		{"newer extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":` + newer + `}`, false},
 		{"v0.1.1 credential", `{"id":"0a1b2c3d","rule":"credential:aws-key","where":"ConfigMap shop/web",` + at + `}`, false},
 		{"older credential", `{"id":"0a1b2c3d","rule":"credential:aws-key",` + at + `,"contract":` + older + `}`, false},
+		{"contract 12 extra-field, main's and this contract's before it moved to 13", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":12}`, true},
+		{"contract 12 inflate-limit", `{"id":"0a1b2c3d","rule":"inflate-limit",` + at + `,"contract":12}`, false},
 		{"older oversized object", `{"id":"0a1b2c3d","rule":"object-too-large",` + at + `,"contract":` + older + `}`, false},
 		{"negative contract", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":-1}`, false},
 		{"contract not a number", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":"1"}`, false},
@@ -652,6 +865,11 @@ func TestClearedLockdownInHealth(t *testing.T) {
 	if got := r.gate.Health().LastError; !strings.Contains(got, "lockdown 0a1b2c3d cleared") || strings.Contains(got, "spec.x") {
 		t.Fatalf("health before the report %q", got)
 	}
+	// a tick before enrollment reports nothing, so the note stays
+	r.gate.Tick(context.Background())
+	if got := r.gate.Health().LastError; !strings.Contains(got, "lockdown 0a1b2c3d cleared") {
+		t.Fatalf("health after a tick that reported nothing %q", got)
+	}
 	// a snapshot forwarded first, which enrolls, doesn't take the note away
 	_, clean := shot(t, nil)
 	if code, _ := r.post(clean); code != http.StatusOK {
@@ -666,6 +884,98 @@ func TestClearedLockdownInHealth(t *testing.T) {
 	}
 	if got := r.gate.Health().LastError; got != "" {
 		t.Fatalf("health after the report %q, want it said once", got)
+	}
+}
+
+// check that after a restart an identity refusal on any route is renewed at the collector's next try, with no tick
+func TestRefusedCertificateRenews(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		for _, route := range []struct{ health, snapshots bool }{{true, false}, {false, true}, {true, true}} {
+			fake := agentconformance.New(t, "acme-token", time.Hour)
+			dir := t.TempDir()
+			r := start(t, fake, dir, "")
+			_, b1 := shot(t, nil)
+			if got, _ := r.post(b1); got != http.StatusOK {
+				t.Fatalf("first snapshot: %d", got)
+			}
+			fake.Mu.Lock()
+			if route.health {
+				fake.HealthStatus = code
+			}
+			if route.snapshots {
+				fake.Status = code
+			}
+			fake.Mu.Unlock()
+			r = start(t, fake, dir, "")
+			_, b2 := shot(t, nil)
+			if got, _ := r.post(b2); got != http.StatusServiceUnavailable {
+				t.Fatalf("%d %+v: %d", code, route, got)
+			}
+			fake.Mu.Lock()
+			fake.HealthStatus, fake.Status = 0, 0
+			before := fake.Renewals
+			fake.Mu.Unlock()
+			r.ahead(maxBackoff)
+			got, _ := r.post(b2)
+			fake.Mu.Lock()
+			if got != http.StatusOK || fake.Renewals != before+1 {
+				t.Errorf("%d %+v: then %d with %d renewals", code, route, got, fake.Renewals-before)
+			}
+			fake.Mu.Unlock()
+		}
+	}
+}
+
+// check that a renewal that fails while the certificate still works is logged and the snapshot still goes out
+func TestSendsWhileRenewalFails(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if got, _ := r.post(b1); got != http.StatusOK {
+		t.Fatalf("first snapshot: %d", got)
+	}
+	fake.Mu.Lock()
+	fake.RenewStatus = http.StatusInternalServerError
+	fake.Mu.Unlock()
+	r = start(t, fake, dir, "")
+	r.ahead(40 * time.Minute)
+	_, b2 := shot(t, nil)
+	if got, _ := r.post(b2); got != http.StatusOK || !strings.Contains(r.log.String(), "renewal: ingest answered 500") {
+		t.Fatalf("while renewal fails: %d\n%s", got, r.log)
+	}
+}
+
+// check that a report ingest doesnt take before the first send holds the gatekeeper off, for as long as ingest asked and at least its own backoff
+func TestHealthRefusalHoldsOffIngest(t *testing.T) {
+	for _, c := range []struct {
+		code       int
+		retryAfter string
+		least      int
+	}{
+		{http.StatusTooManyRequests, "600", 600},
+		{http.StatusServiceUnavailable, "600", 600},
+		{http.StatusTooManyRequests, "", 3},
+		{http.StatusInternalServerError, "", 3},
+		{http.StatusBadGateway, "", 3},
+		{http.StatusForbidden, "", 3},
+	} {
+		fake := agentconformance.New(t, "acme-token", time.Hour)
+		dir := t.TempDir()
+		r := start(t, fake, dir, "")
+		_, b1 := shot(t, nil)
+		if got, _ := r.post(b1); got != http.StatusOK {
+			t.Fatalf("first snapshot: %d", got)
+		}
+		fake.Mu.Lock()
+		fake.HealthStatus, fake.RetryAfter = c.code, c.retryAfter
+		fake.Mu.Unlock()
+		r = start(t, fake, dir, "")
+		_, b2 := shot(t, nil)
+		code, secs := r.retryAfter(b2)
+		if code != http.StatusServiceUnavailable || secs < c.least || r.gate.Pending() != 0 {
+			t.Errorf("%d Retry-After %q: %d, Retry-After %d, %d sealed", c.code, c.retryAfter, code, secs, r.gate.Pending())
+		}
 	}
 }
 

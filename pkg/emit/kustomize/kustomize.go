@@ -46,6 +46,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/provenance"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -149,6 +150,8 @@ type Emitter struct {
 	SourceContext string
 	// Region is the aws region for RESTORE.md when the snapshot doesnt show it (no --aws, and a context that isnt the cluster arn)
 	Region string
+	// SnapshotFile is the name of the snapshot export writes to the export's snapshots/, recorded in ExportInfoFile so translate and diff read that one, empty when it goes elsewhere or theres none
+	SnapshotFile string
 }
 
 // Unmanaged tells if no gitops tool or helm manages r, counting a low-confidence or missing manager as none
@@ -283,6 +286,8 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	}
 	// invoking fluxReleases to work out the Helm release of each Flux HelmRelease, its defined in helmownership.go
 	out.fluxReleases = fluxReleases(s.GetResources())
+	// invoking SnapshotSalt and SnapshotHider for the keys and their stand-ins, theyre defined in hidekeys.go
+	out.hide = SnapshotHider(s, SnapshotSalt(s))
 	// invoking write to write the export into the temporary directory, its defined below
 	err = e.write(s, out, name)
 	// invoking close to release the directory, its defined below
@@ -435,7 +440,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 		return err
 	}
 	// invoking writeExportInfo to record the source cluster for setdrift verify, its defined in exportinfo.go
-	if err := writeExportInfo(out, s); err != nil {
+	if err := writeExportInfo(out, s, e.SnapshotFile); err != nil {
 		return err
 	}
 	// invoking writeProfile to write cluster_profile/, the cluster described as infrastructure, its defined in profile.go
@@ -547,10 +552,14 @@ func (e Emitter) readme(s *snapshotv1alpha1.Snapshot, name string, hasCRDs bool,
 	if held {
 		readme += cloudResourcesDir + "/ is not included either: its objects manage real cloud resources, and\nRESTORE.md says how to move each one.\n"
 	}
-	// invoking NewOverview and markdown for what the export found, both defined in overview.go, it goes before how to apply it
+	// invoking NewOverview for what the export found, its defined in overview.go
+	ov := NewOverview(s, e.UnmanagedOnly)
+	// invoking incompleteMarkdown for what the export lacks, first, so its the first thing read, its defined in overview.go
+	readme += ov.incompleteMarkdown()
+	// invoking markdown for the rest, its defined in overview.go, it goes before how to apply it
 	// checking if the overview has anything to say, if not only a blank line goes in
-	if ov := NewOverview(s, e.UnmanagedOnly).markdown(); ov != "" {
-		readme += ov
+	if md := ov.markdown(); md != "" {
+		readme += md
 	} else {
 		readme += "\n"
 	}
@@ -641,8 +650,8 @@ func (out *outDir) writeManifest(path string, r *snapshotv1alpha1.Resource) ([]b
 	if err != nil {
 		return nil, fmt.Errorf("%s %s/%s: %w", r.Kind, r.Namespace, r.Name, err)
 	}
-	// invoking out.write to write it, its defined below
-	return b, out.write(path, b)
+	// invoking out.writeObject to write it, its defined below
+	return b, out.writeObject(path, b)
 }
 
 // writtenFile is a resource as Emit wrote it, for RESTORE.md
@@ -864,8 +873,8 @@ func (out *outDir) writeKustomization(dir string, resources []string) error {
 	if err != nil {
 		return err
 	}
-	// invoking out.write to write it, its defined below
-	return out.write(filepath.Join(dir, "kustomization.yaml"), b)
+	// invoking out.writeObject to write it, its defined below
+	return out.writeObject(filepath.Join(dir, "kustomization.yaml"), b)
 }
 
 // outDir is a directory an export or its ExternalSecrets are written to
@@ -874,6 +883,8 @@ func (out *outDir) writeKustomization(dir string, resources []string) error {
 type outDir struct {
 	// the os.Root every write goes through
 	root *os.Root
+	// hide hides every key that looks like a secret in each file write writes, writeObject writes a manifest as it is
+	hide *redact.KeyHider
 	// fluxReleases holds the Helm release of each Flux HelmRelease, for helmOwnership in helmownership.go
 	fluxReleases map[string]string
 }
@@ -895,9 +906,23 @@ func openOutDir(dir string) (*outDir, error) {
 // close releases the directory
 func (out *outDir) close() error { return out.root.Close() }
 
-// write writes path, relative to the directory, creating its directories
+// write writes a file for people or tools, path relative to the directory, creating its directories, with every key that looks like a secret as its stand-in
 // the export is a repository to commit, with placeholders for every secret value, so its files are readable like any checkout's
+// a manifest, which carries its keys to the cluster, is written by writeObject
 func (out *outDir) write(path string, data []byte) error {
+	// invoking HideBytes to hide the keys, its defined in pkg/redact/keyhider.go
+	return out.writeObject(path, out.hide.HideBytes(data))
+}
+
+// writePlaybook writes a Markdown playbook, like RESTORE.md, path relative to the directory, with every key that looks like a secret in its prose as its stand-in
+// its commands and paths, its fenced blocks and code spans, are written as they are, so each names the file, the object and the key on disk
+func (out *outDir) writePlaybook(path string, data []byte) error {
+	// invoking HideMarkdown to hide the keys in the prose, its defined in pkg/redact/keyhider.go
+	return out.writeObject(path, []byte(out.hide.HideMarkdown(string(data))))
+}
+
+// writeObject writes a manifest or a kustomization, path relative to the directory, as it is, its keys are the cluster's
+func (out *outDir) writeObject(path string, data []byte) error {
 	path = filepath.Clean(path)
 	// creating the file's directories inside the root
 	if err := out.root.MkdirAll(filepath.Dir(path), 0o755); err != nil { //#nosec G301 -- see write's doc

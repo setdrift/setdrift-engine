@@ -1,0 +1,23 @@
+# GKE's default is external, and target-defaults, a request and never proof, keeps an internal load balancer internal with nothing asked
+id: lb/aks-internal-target-defaults
+phase: "1"
+covers: [LB11, MO2, gke/variants/autopilot]
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's frontend a<uid> on the kubernetes or kubernetes-internal load balancer, az network lb show (its private or public address)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: internal, controller: cloud-provider-azure}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332"
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer read 2026-12-29"
+translate:
+  targets: [gke]
+  args: ["--mode", target-defaults]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

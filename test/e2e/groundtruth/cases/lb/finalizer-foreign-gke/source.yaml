@@ -1,0 +1,12 @@
+# the manifest case lb/finalizer-foreign-gke applies on the source, in its own namespace
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop
+  finalizers:
+    - networking.gke.io/shop
+data:
+  app: shop
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

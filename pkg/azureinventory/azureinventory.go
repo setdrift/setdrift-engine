@@ -17,6 +17,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -258,7 +259,7 @@ func FindByNodeGroup(ctx context.Context, arm ARM, subscription, nodeGroup strin
 	}
 	// checking if exactly one does, anything else is an error rather than a guess
 	if len(found) != 1 {
-		return Cluster{}, "", fmt.Errorf("%d AKS clusters your credentials can read in subscription %s keep their nodes in resource group %s", len(found), subscription, nodeGroup)
+		return Cluster{}, "", fmt.Errorf("%d AKS clusters you can read in subscription %s keep their nodes in resource group %s", len(found), subscription, nodeGroup)
 	}
 	mc := found[0]
 	c := Cluster{Subscription: subscription, Name: mc.Name, NodeResourceGroup: mc.Properties.NodeResourceGroup}
@@ -548,14 +549,10 @@ func resourceGroupOf(id string) string {
 // lastSegment takes an ARM id and gives back its last part, for a role definition the guid
 func lastSegment(id string) string { return id[strings.LastIndex(id, "/")+1:] }
 
-// short gives back an ARM error's code and message, or the error as is, so the inventory's errors stay one line
+// short gives back the error as its structure alone, a cloud's error as its HTTP status and the service's code, never the message the service sent, which can quote what was asked for
+// invoking redact.Scrub, its defined in pkg/redact/errtext.go
 func short(err error) string {
-	var e *Error
-	// checking if its an ARM error, if so its code and message are enough
-	if errors.As(err, &e) {
-		return e.Code + ", " + e.Message
-	}
-	return err.Error()
+	return redact.Scrub(err)
 }
 
 // Copyright The SetDrift Authors

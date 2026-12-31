@@ -29,6 +29,8 @@ export KUBECONFIG=$work/kubeconfig
 # sourcing cloud-run.sh for say, check, e2e_build and the library
 # shellcheck source=../cloud-run.sh
 source "$here/../cloud-run.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 # shellcheck source=apps.sh
 source "$here/apps.sh"
 # shellcheck source=drift.sh

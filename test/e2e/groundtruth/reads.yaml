@@ -1,0 +1,204 @@
+# generated, the families each case's translation reads, of the ones it covers
+# go test ./pkg/translate -run TestGroundTruthReads -groundtruth.reads
+reads:
+  ingress/eks-alb-default:
+  - decision/https-only
+  - decision/ingress-access
+  - decision/ingress-group
+  - eks/markers/ingressAnnotationPrefixes
+  - eks/markers/ingressClassAnnotations
+  - eks/translate/ingress/controllers/0
+  - gke/translate/ingress/classAnnotation
+  - gke/translate/ingress/httpsNeeds
+  - gke/translate/ingress/httpsOnly
+  - gke/translate/ingress/internalClass
+  - keys/eks/annotation/alb.ingress.kubernetes.io/
+  - keys/eks/ingress-class/alb
+  ingress/eks-alb-internet-facing:
+  - eks/translate/ingress/exposureAnnotation
+  - gke/translate/ingress/externalClass
+  ingress/gke-class-on-eks:
+  - decision/ingress-exposure
+  - eks/translate/ingress/always
+  - eks/translate/ingress/external
+  - gke/markers/ingressClassAnnotations
+  - gke/markers/nodeLabelPrefixes
+  - gke/translate/ingress/controllers/0
+  - keys/gke/annotation/google.com
+  - keys/gke/ingress-class/gce
+  ingress/gke-foreign-alb-key:
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce
+  ingress/gke-gce-external:
+  - eks/translate/ingress/className
+  - gke/markers/ingressClassAnnotations
+  - handler/networking.k8s.io/Ingress
+  - keys/gke/ingress-class/gce
+  ingress/gke-gce-internal:
+  - eks/translate/ingress/internal
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce-internal
+  lb/aks-bare:
+  - aks/translate/loadBalancer/default
+  - aks/translate/loadBalancer/idleTimeout/default
+  - eks/translate/loadBalancer/classKeys
+  - eks/translate/loadBalancer/external
+  - eks/translate/loadBalancer/idleTimeout/default
+  - eks/translate/loadBalancer/idleTimeout/set
+  - gke/variants/autopilot
+  - gke/variants/standard
+  lb/aks-bare-target-defaults:
+  - gke/translate/loadBalancer/default
+  - gke/variants/autopilot
+  lb/aks-foreign-gke-key:
+  - gke/variants/autopilot
+  lb/aks-health-probe-setting:
+  - aks/markers/serviceAnnotationPrefixes
+  - aks/translate/loadBalancer/settings
+  - gke/variants/autopilot
+  lb/aks-idle-ten-minutes:
+  - aks/translate/loadBalancer/idleTimeout/controllers/load balancer
+  - aks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
+  - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
+  lb/aks-internal:
+  - aks/translate/loadBalancer/annotation
+  - aks/translate/loadBalancer/internalValues
+  - eks/translate/loadBalancer/internal
+  - gke/variants/autopilot
+  - keys/aks/annotation/service.beta.kubernetes.io/azure-
+  lb/aks-internal-capital-true:
+  - aks/translate/loadBalancer/exact
+  - decision/exposure
+  - gke/variants/autopilot
+  lb/aks-internal-target-defaults:
+  - gke/variants/autopilot
+  lb/aks-private-link:
+  - aks/translate/loadBalancer/privateLink/prefix
+  - gke/variants/autopilot
+  lb/aks-unknown-value-decision:
+  - decision/exposure
+  - gke/variants/autopilot
+  lb/eks-classic-idle-key-on-nlb:
+  - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout
+  lb/eks-classless-default:
+  - aks/variants/azure-cni
+  - aks/variants/azure-cni-overlay
+  - aks/variants/kubenet
+  - eks/translate/loadBalancer/mutators/service.k8s.aws/nlb
+  - gke/variants/autopilot
+  - handler//Service
+  - keys/eks/load-balancer-class/k8s.aws
+  lb/eks-foreign-azure-key:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - eks/translate/loadBalancer/settings
+  - eks/translate/loadBalancer/types/annotation
+  lb/eks-foreign-gke-key:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/markers/ingressAnnotationPrefixes
+  - gke/markers/serviceAnnotationPrefixes
+  - gke/variants/autopilot
+  - keys/gke/annotation/gke.io
+  lb/eks-idle-rounds-up:
+  - aks/translate/loadBalancer/idleTimeout/set
+  lb/eks-idle-to-aks:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - eks/translate/loadBalancer/idleTimeout/controllers/NLB
+  lb/eks-nlb-class-conflict:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - eks/markers/loadBalancerClasses
+  - eks/translate/loadBalancer/classDefaults
+  - gke/variants/autopilot
+  lb/eks-scheme-internal:
+  - aks/translate/loadBalancer/internal
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - eks/translate/loadBalancer/internalValues
+  - gke/translate/loadBalancer/internal
+  - gke/variants/autopilot
+  lb/eks-scheme-internet-facing:
+  - aks/translate/loadBalancer/external
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - eks/translate/loadBalancer/annotation
+  - eks/translate/loadBalancer/externalValues
+  - gke/translate/loadBalancer/external
+  - gke/variants/autopilot
+  lb/eks-to-auto-mode:
+  - eks/translate/loadBalancer/class
+  - eks/variants/auto-mode
+  - eks/variants/standard
+  lb/eks-type-external-default:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
+  lb/eks-type-nlb-webhook:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
+  lb/finalizer-foreign:
+  - eks/markers/finalizerPrefixes
+  lb/finalizer-foreign-azure:
+  - aks/markers/finalizerPrefixes
+  lb/finalizer-foreign-gke:
+  - gke/markers/finalizerPrefixes
+  lb/gke-backendconfig-kind:
+  - decision/object
+  - gke/markers/apiGroupSuffixes
+  - keys/gke/api-group/cloud.google.com
+  lb/gke-bare:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/translate/loadBalancer/default
+  lb/gke-class-asked:
+  - decision/load-balancer-class
+  lb/gke-class-regional-internal:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/markers/gatewayControllerPrefixes
+  - gke/markers/loadBalancerClasses
+  - gke/translate/loadBalancer/classDefaults
+  - keys/gke/load-balancer-class/gke.io
+  lb/gke-foreign-aws-key:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - eks/markers/serviceAnnotationPrefixes
+  - keys/eks/annotation/service.beta.kubernetes.io/aws-
+  lb/gke-foreign-azure-port-key:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - keys/aks/annotation/service.beta.kubernetes.io/port_
+  lb/gke-internal:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/translate/loadBalancer/annotation
+  - gke/translate/loadBalancer/internalValues
+  lb/gke-internal-uppercase:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/translate/loadBalancer/exact
+  lb/gke-legacy-key:
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/translate/loadBalancer/older/cloud.google.com/load-balancer-type
+  storage/aks-default-class-to-eks:
+  - aks/translate/builtinClasses/default
+  - aks/translate/defaultClass/marked
+  - aks/translate/storage/general-ssd
+  - decision/default-class
+  - decision/zone-redundancy
+  storage/aks-premium-v2-claim:
+  - aks/translate/builtinClasses/managed-csi-premium-v2
+  - aks/translate/storage/general-ssd
+  - keys/aks/storage-class/managed-csi-premium-v2
+  storage/eks-gp3-to-aks:
+  - aks/translate/storage/general-ssd
+  - decision/storage-floor
+  - eks/translate/builtinClasses/gp3
+  - eks/translate/storage/general-ssd
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

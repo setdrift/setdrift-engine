@@ -86,6 +86,9 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 		return nil, errors.New("pipeline: redactor is required")
 	}
 
+	// invoking redact.BeginRun so the collector's redaction as pages arrive and the redact stage share one run's cache of judged words, dropped when the snapshot is done,
+	// its defined in pkg/redact/runcache.go
+	defer redact.BeginRun()()
 	// invoking resource.WithCaptureTime to carry the capture time to the stages through ctx, its defined in pkg/resource/resource.go
 	ctx = resource.WithCaptureTime(ctx, meta.CapturedAt)
 	// invoking the collector's Collect to read the objects, the Collector interface is defined in pkg/collect/collect.go
@@ -130,8 +133,9 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	dnsConfigMaps := profile.CloudDNSConfigMaps(objs)
 	// invoking profile.LoadBalancerServices to keep the LoadBalancer Services for profile.AddLoadBalancers below, which needs the platform, its defined in pkg/profile/loadbalancers.go
 	lbServices := profile.LoadBalancerServices(objs)
-	// checking if the Secrets the objects name are wanted, if so inventory.SecretReferences finds them, its defined in pkg/inventory/secretrefs.go
-	if p.SecretReferences {
+	// checking if the Secrets the objects name are wanted, or the cluster refused Secrets, if so inventory.SecretReferences finds them, its defined in pkg/inventory/secretrefs.go
+	// RESTORE.md then lists the Secrets to make again from them, invoking secretsUnread, its defined below
+	if p.SecretReferences || secretsUnread(meta.Scope) {
 		meta.Inventory.SecretReferences = inventory.SecretReferences(objs)
 	}
 	// the stages after the inventory and the profile, in order
@@ -221,6 +225,11 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	meta.Cluster = cluster
 	// invoking snapshot.Build to put the snapshot together from the metadata and the objects, its defined in pkg/snapshot/snapshot.go
 	return snapshot.Build(meta, objs)
+}
+
+// secretsUnread tells if the read scope records core Secrets as unread, in a namespace or across the cluster, as for a view-only role
+func secretsUnread(scope *snapshotv1alpha1.ReadScope) bool {
+	return slices.ContainsFunc(scope.GetUnread(), func(u *snapshotv1alpha1.Unread) bool { return u.GetGroup() == "" && u.GetKind() == "Secret" })
 }
 
 // ownedDropped takes the objects before and after the ownership stage and counts, per type, the ones it left out that have a controller owner, empty when it left out none

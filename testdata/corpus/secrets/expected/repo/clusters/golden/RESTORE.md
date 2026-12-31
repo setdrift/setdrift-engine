@@ -39,22 +39,23 @@ of these ways. In a Secret marked *merge*, a controller writes the other
 keys: only the keys listed are restored, and the controller's are left to
 it.
 
-**A. Copy them from the source cluster**, while it still exists. The values
-go straight from one cluster to the other and are never written to disk:
+**A. External Secrets Operator.** external-secrets/ has an ExternalSecret
+for each Secret (see its README); those marked *merge* add their keys to
+the Secret the controller creates (`creationPolicy: Merge`). Put the values
+in your secret manager (the remote secrets the README lists, with their
+keys; SetDrift never copies them for you), install the operator and its
+store, then apply the directory:
 
 ```sh
-kubectl --context "$SRC" -n shop get configmap app-config -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
-kubectl --context "$SRC" -n argocd get secret repo-platform -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
-kubectl --context "$SRC" -n shop get secret db-creds -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
-kubectl --context "$SRC" -n shop get secret ecr-pull -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
-kubectl --context "$SRC" -n shop get deployment.apps api -o json | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "api-deployment-secrets", namespace: .metadata.namespace}, stringData: {"DB_PASSWORD": (.spec.template.spec.containers[] | select(.name == "api") | .env[] | select(.name == "DB_PASSWORD") | .value)}}' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from Deployment api
-kubectl --context "$SRC" -n shop get deployment.apps orders -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
-kubectl --context "$SRC" -n shop get statefulset.apps documentdb -o json | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "documentdb-statefulset-secrets", namespace: .metadata.namespace}, stringData: {"documentdb.args.3": (.spec.template.spec.containers[] | select(.name == "documentdb") | .args[3])}}' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from StatefulSet documentdb
+kubectl --context "$DST" apply -k external-secrets/
 ```
 
 **B. Fill in the files** from wherever the values are kept, then apply each
 file. Values under `data:` are base64 (`printf %s 'value' | base64`). Keys
 a controller writes are not in the files.
+
+A value outside a Secret, like a config file in a ConfigMap, is hidden whole
+when anything in it is secret. Supply the whole value under the key listed.
 
 - `redacted/namespaces/shop/configmap/app-config.yaml.redacted` (ConfigMap `shop/app-config`)
   - line 3: `data.application.properties`
@@ -83,15 +84,19 @@ kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f
 kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/secret/documentdb-statefulset-secrets.yaml.redacted
 ```
 
-**C. External Secrets Operator.** external-secrets/ has an ExternalSecret
-for each Secret (see its README); those marked *merge* add their keys to
-the Secret the controller creates (`creationPolicy: Merge`). Put the values
-in your secret manager (the remote secrets the README lists, with their
-keys; SetDrift never copies them for you), install the operator and its
-store, then apply the directory:
+**C. Copy them from the source cluster** (migration only, moves values
+through your shell). It needs the source cluster still running. You run
+these commands, and each value goes from the source cluster through your
+shell to the new one, never to disk:
 
 ```sh
-kubectl --context "$DST" apply -k external-secrets/
+kubectl --context "$SRC" -n shop get configmap app-config -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
+kubectl --context "$SRC" -n argocd get secret repo-platform -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
+kubectl --context "$SRC" -n shop get secret db-creds -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
+kubectl --context "$SRC" -n shop get secret ecr-pull -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
+kubectl --context "$SRC" -n shop get deployment.apps api -o json | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "api-deployment-secrets", namespace: .metadata.namespace}, stringData: {"DB_PASSWORD": (.spec.template.spec.containers[] | select(.name == "api") | .env[] | select(.name == "DB_PASSWORD") | .value)}}' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from Deployment api
+kubectl --context "$SRC" -n shop get deployment.apps orders -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
+kubectl --context "$SRC" -n shop get statefulset.apps documentdb -o json | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "documentdb-statefulset-secrets", namespace: .metadata.namespace}, stringData: {"documentdb.args.3": (.spec.template.spec.containers[] | select(.name == "documentdb") | .args[3])}}' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from StatefulSet documentdb
 ```
 
 Workloads read these values when they start. Restart the workloads in

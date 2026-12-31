@@ -201,8 +201,8 @@ func TestDryRunVerifierAbortsOnCredentials(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error on an expired credential")
 	}
-	// the first one stops the run, one error and not fifty
-	if n := strings.Count(err.Error(), "expired"); n != 1 {
+	// the first one stops the run, one error and not fifty, in its class and status, never the API server's text
+	if n := strings.Count(err.Error(), "unauthorized (HTTP 401 Unauthorized)"); n != 1 || strings.Contains(err.Error(), "expired") {
 		t.Errorf("%d errors reported:\n%v", n, err)
 	}
 }
@@ -578,6 +578,50 @@ func TestNotCheckedAndNamespaces(t *testing.T) {
 	}
 }
 
+// check that RBAC's escalation check on the dry-run is told apart from a refused patch, as the API server words it
+func TestNotCheckedEscalation(t *testing.T) {
+	repo := writeRepo(t, map[string]string{
+		"kustomization.yaml": kustomization("a.yaml", "b.yaml"),
+		"a.yaml":             manifest("ConfigMap", "a"),
+		"b.yaml":             manifest("ConfigMap", "b"),
+	})
+	// the dry-run of a is refused by the escalation check, b's by a plain refused patch
+	escalation := apierrors.NewForbidden(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "roles"}, "a",
+		errors.New(`user "acme" (groups=["system:authenticated"]) is attempting to grant RBAC permissions not currently held`))
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "b", errors.New("cannot patch"))
+	cluster := fakeCluster{
+		live: map[string]*unstructured.Unstructured{"a": cm("a", "k", "v"), "b": cm("b", "k", "v")},
+		errs: map[string]error{"a": escalation, "b": forbidden},
+	}
+	// invoking Verify, its defined in dryrun.go
+	report, err := DryRunVerifier{Cluster: cluster, Mapper: mapper()}.Verify(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]string{}
+	// going through what wasnt checked, keeping what each was refused
+	for _, d := range report.NotChecked {
+		refused[d.Ref] = d.Refused
+		// checking if the escalation one names escalate and bind
+		if d.Refused == RefusedEscalate && (!strings.Contains(d.Paths[0], "escalate") || !strings.Contains(d.Paths[0], "bind")) {
+			t.Errorf("escalation paths = %v", d.Paths)
+		}
+	}
+	// checking if a counts as the escalation check and b as a refused patch
+	if len(refused) != 2 || refused[report.NotChecked[0].Ref] == refused[report.NotChecked[1].Ref] {
+		t.Errorf("refused = %v", refused)
+	}
+	escalates := 0
+	for _, r := range refused {
+		if r == RefusedEscalate {
+			escalates++
+		}
+	}
+	if escalates != 1 {
+		t.Errorf("refused = %v, want one escalate", refused)
+	}
+}
+
 // check that an export listing remote resources is refused before kustomize would clone them
 func TestLocalOnly(t *testing.T) {
 	// each kustomization body, and whether verify must refuse it, remote references in every field that names files, and URLs in fields that never name files
@@ -905,6 +949,81 @@ func TestLocalOnlyRefusesOpenAPI(t *testing.T) {
 	// invoking localOnly, its defined in dryrun.go
 	if err := localOnly(root); err == nil || !strings.Contains(err.Error(), "openapi") {
 		t.Errorf("got %v, want openapi refused", err)
+	}
+}
+
+// check that a Service the export leaves without a type, so ClusterIP, fails against a live ExternalName Service, though the dry-run keeps the live type, the chaos hunt's CH-6
+// and that a live type of ClusterIP, the default, and replicas a scaler set, stay clean
+func TestOmittedDefaultDiffers(t *testing.T) {
+	repo := writeRepo(t, map[string]string{
+		"kustomization.yaml": kustomization("web.yaml", "api.yaml"),
+		"web.yaml":           "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {ports: [{port: 80}], selector: {app: web}}\n",
+		"api.yaml":           "apiVersion: v1\nkind: Service\nmetadata: {name: api, namespace: shop}\nspec: {ports: [{port: 80}], selector: {app: api}}\n",
+	})
+	svc := func(name, typ string) *unstructured.Unstructured {
+		spec := map[string]any{"ports": []any{map[string]any{"port": int64(80)}}, "selector": map[string]any{"app": name}, "type": typ}
+		// checking if its ExternalName, if so it points outside the cluster, as kubectl create service externalname makes it
+		if typ == "ExternalName" {
+			spec["externalName"] = "example.com"
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service",
+			"metadata": map[string]any{"name": name, "namespace": "shop", "managedFields": []any{map[string]any{"manager": "kubectl-create"}}}, "spec": spec}}
+	}
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Version: "v1", Kind: "Service"}, meta.RESTScopeNamespace)
+	// the dry-run gives back the live object, a server-side apply keeps a type it isnt sent
+	cluster := fakeCluster{live: map[string]*unstructured.Unstructured{"web": svc("web", "ExternalName"), "api": svc("api", "ClusterIP")}}
+	report, err := DryRunVerifier{Cluster: cluster, Mapper: m}.Verify(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking the ExternalName Service is the only difference, on its type, with the live value and the default
+	if len(report.Diffs) != 1 {
+		t.Fatalf("diffs %+v, want web's type only", report.Diffs)
+	}
+	d := report.Diffs[0]
+	if d.Ref != "Service shop/web" || d.Kind != KindChanged || len(d.Fields) != 1 || d.Fields[0].Path != "spec.type" ||
+		d.Fields[0].Cluster != "ExternalName" || d.Fields[0].Export != "ClusterIP" || d.Explanation != "" {
+		t.Errorf("web: %+v", d)
+	}
+	// checking the run fails, it passed before
+	if report.Passed() {
+		t.Error("passed with a Service whose type the export would change")
+	}
+	// checking replicas a scaler set arent counted, the export leaves them out for it
+	dep := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"selector": map[string]any{}}}}
+	live := dep.DeepCopy()
+	live.Object["spec"].(map[string]any)["replicas"] = int64(5)
+	if got := defaultsDiffer(dep, live); len(got) != 0 {
+		t.Errorf("replicas a scaler set: %+v", got)
+	}
+}
+
+// TestStatefulSetStrategyForms checks a StatefulSet whose update strategy is in any form a Kubernetes version defaults it to passes, as the CI round trip on 1.37 failed
+// and one with another strategy differs once
+func TestStatefulSetStrategyForms(t *testing.T) {
+	sts := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"name": "db", "namespace": "shop"}, "spec": map[string]any{"serviceName": "db", "selector": map[string]any{}}}}
+	withStrategy := func(s map[string]any) *unstructured.Unstructured {
+		live := sts.DeepCopy()
+		live.Object["spec"].(map[string]any)["updateStrategy"] = s
+		return live
+	}
+	// going through each form the default takes, 1.37's first
+	for _, s := range []map[string]any{
+		{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(0), "maxUnavailable": int64(1)}},
+		{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(0)}},
+		{"type": "RollingUpdate"},
+	} {
+		if got := defaultsDiffer(sts, withStrategy(s)); len(got) != 0 {
+			t.Errorf("default strategy %v: %+v", s, got)
+		}
+	}
+	// checking OnDelete differs, on one field
+	got := defaultsDiffer(sts, withStrategy(map[string]any{"type": "OnDelete"}))
+	if len(got) != 1 || got[0].Path != "spec.updateStrategy" {
+		t.Errorf("OnDelete: %+v", got)
 	}
 }
 

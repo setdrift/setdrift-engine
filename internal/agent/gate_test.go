@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/uplink"
 )
 
@@ -188,6 +189,26 @@ func TestNewGate(t *testing.T) {
 	}
 	if got := nameservers(conf); len(got) != 2 || got[0] != "10.96.0.10:53" || got[1] != "[fd00::a]:53" {
 		t.Fatalf("%v", got)
+	}
+}
+
+// check that a collector whose destination is the gatekeeper doesnt buffer or send a snapshot the gatekeeper's prescan would refuse, says why in its health, and buffers the next one that fits
+func TestCollectorPrescans(t *testing.T) {
+	a, _ := newTestAgent(t, &Gate{Address: closed(t)})
+	ctx := context.Background()
+	restore := contract.SetPrescanBudget(1)
+	a.Snapshot(ctx, true)
+	restore()
+	if n, _, _ := a.Buffer.Stats(); n != 0 {
+		t.Fatalf("%d snapshots buffered, want none", n)
+	}
+	h := a.Health()
+	if !strings.Contains(h.LastError, contract.RuleCostly) || !strings.Contains(h.LastError, "MiB of reading") || h.DroppedSnapshots != 1 {
+		t.Fatalf("health %+v", h)
+	}
+	a.Snapshot(ctx, true)
+	if n, _, _ := a.Buffer.Stats(); n != 1 {
+		t.Fatalf("%d snapshots buffered after it, want 1", n)
 	}
 }
 

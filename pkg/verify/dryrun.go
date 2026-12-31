@@ -31,6 +31,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/shellmd"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
@@ -169,9 +170,12 @@ func (c DynamicCluster) DryRunApply(ctx context.Context, gvr schema.GroupVersion
 // force is set, the question is what the export would do, not whether another field manager owns a field
 // only what the cluster's root kustomization.yaml builds is checked, as kubectl kustomize would build it, resources written for reference only under redacted/ are counted in Report.Skipped, and external-secrets/, which isnt applied, is left out
 // a server-side apply only changes the fields it sends, so a field missing from the export doesnt show up as a difference, lost fields are caught only when a resource lost all of its spec or data, see lostFields
+// and a default the export leaves out where the live object has another value, see defaultsDiffer
 type DryRunVerifier struct {
 	// Cluster is the cluster the export is checked against
 	Cluster Cluster
+	// Hide is given the keys of each live object read, so the text verify writes shows the ones that look like secrets as their stand-ins too, nil is given none
+	Hide *redact.KeyHider
 	// Mapper maps each kind in the export to the API resource the cluster serves it as
 	Mapper meta.RESTMapper
 	// Concurrency is how many resources are checked at once, zero means 8
@@ -361,6 +365,10 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 	// invoking buildSealed to get what the chosen set's kustomization builds, its defined below
 	objs, err := buildSealed(root, filepath.Join(root, filepath.FromSlash(v.Set)))
 	if err != nil {
+		return nil, err
+	}
+	// invoking untrusted.Refuse so an older export holding a value that looks like a credential is never sent to the cluster, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Refuse(ctx, objs); err != nil {
 		return nil, err
 	}
 	// checking if namespaces were asked for, if so only their resources and their Namespace objects are kept, cluster-scoped resources go
@@ -764,7 +772,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		if crd, ok := missingCRDs[gvk.GroupKind()]; ok {
 			return diff(KindNotServed, "", "type not served by the cluster: its CustomResourceDefinition "+crd+" is in crds/ but not in the cluster yet")
 		}
-		return diff(KindNotServed, "", "type not served by the cluster: "+err.Error())
+		return diff(KindNotServed, "", "type not served by the cluster: "+gvk.String())
 	}
 	// invoking Get to read the live object, its defined above
 	live, err := v.Cluster.Get(ctx, mapping.Resource, obj.GetNamespace(), obj.GetName())
@@ -773,15 +781,17 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	// any other error ends the run
 	switch {
 	case apierrors.IsForbidden(err):
-		return notChecked(RefusedGet, "these credentials may not get it: "+err.Error())
+		return notChecked(RefusedGet, "these credentials may not get it: "+redact.ErrorText(err))
 	case apierrors.IsNotFound(err):
 		return diff(KindNotInCluster, "", "not in the cluster: applying would create it")
 	case err != nil && kube.IsObjectError(err):
-		return diff(KindRejected, "", err.Error())
+		return diff(KindRejected, "", redact.ErrorText(err))
 	case err != nil:
-		return nil, fmt.Errorf("%s: %w", ref, err)
+		return nil, fmt.Errorf("%s: %w", ref, redact.Described(err))
 	}
 	*seen = live
+	// the live object's keys are hidden in what verify writes, as the export's are
+	v.Hide.AddObject(live.Object)
 	// invoking lostFields and checking if the export lost the live object's entire spec or data, which the apply wouldnt notice, its defined below
 	if lost := lostFields(obj, live); len(lost) > 0 {
 		d, _ := diff(KindLost, "", lost...)
@@ -795,15 +805,23 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
 	switch {
+	// invoking isEscalation to tell RBAC's escalation check from a refused patch, its defined below
+	case apierrors.IsForbidden(err) && isEscalation(err):
+		return notChecked(RefusedEscalate, "it would change, and the change grants RBAC permissions these credentials don't hold, "+
+			"which Kubernetes refuses even in a dry run. To check it, verify needs escalate (for a Role or ClusterRole) or bind (for a binding), "+
+			"or credentials that hold what it grants: "+redact.ErrorText(err))
 	case apierrors.IsForbidden(err):
-		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+err.Error())
+		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+redact.ErrorText(err))
 	case err != nil && kube.IsObjectError(err):
-		return diff(KindRejected, explainApplyError(gvk, err), err.Error())
+		return diff(KindRejected, explainApplyError(gvk, err), redact.ErrorText(err))
 	case err != nil:
-		return nil, fmt.Errorf("%s: %w", ref, err)
+		return nil, fmt.Errorf("%s: %w", ref, redact.Described(err))
 	}
 	// invoking applyComparable on both sides and sdiff.Fields to list the fields that differ, theyre defined below and in pkg/diff/diff.go
 	fields := sdiff.Fields(applyComparable(live.Object), applyComparable(result.Object))
+	// invoking defaultsDiffer for the defaults the export leaves out that the live object doesnt have, which the apply keeps unseen, its defined below
+	defaults := defaultsDiffer(obj, live)
+	fields = append(fields, defaults...)
 	// checking if no field differs, if so the resource is clean
 	if len(fields) == 0 {
 		return nil, nil
@@ -836,6 +854,10 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 			// the live value never went through the redactor, so redact.FieldValue replaces a secret in it before it reaches the terminal or the report, its defined in pkg/redact/embedded.go
 			// owners says who set the live value, its defined below
 			a, b := show.values(f)
+			// checking if its a default the export leaves out, if so the live value and the default are shown as they are, they dont differ in the dry-run
+			if slices.ContainsFunc(defaults, func(df sdiff.Field) bool { return df.Path == f.Path }) {
+				a, b = f.A, f.B
+			}
 			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, a), Export: redact.FieldValue(f.Path, b),
 				SetBy: owned.owners(f.Keys)})
 		}
@@ -868,7 +890,41 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Hint = movedHint(obj, live, result, v.MovedSecrets)
 	}
+	// checking if a default the export leaves out differs, if so nothing above explains it, they read only what the dry-run changed
+	if len(defaults) > 0 {
+		d.Explanation, d.Hint = "", ""
+	}
 	return d, nil
+}
+
+// scaledPaths are the defaults defaultsDiffer leaves alone, as something scales them on the cluster, a HorizontalPodAutoscaler, KEDA or kubectl scale, and the export leaves them out for that too
+var scaledPaths = map[string]bool{"spec.replicas": true}
+
+// defaultsDiffer takes the exported object and the live one, and gives back each field the export leaves out as a default where the live object has another value
+// a server-side apply keeps a field it isnt sent, so applying the export here leaves the live value, but a new cluster gets the default, like a Service the cluster has as ExternalName and the export, without a type, makes ClusterIP
+// each is a field with the live value as A and the default's first form as B, invoking normalize.OmittedDefaults for the defaults, its defined in pkg/normalize/omitted.go
+func defaultsDiffer(exported, live *unstructured.Unstructured) []sdiff.Field {
+	var out []sdiff.Field
+	// going through each default the export leaves out
+	for _, d := range normalize.OmittedDefaults(exported) {
+		path := strings.Join(d.Path, ".")
+		// checking if its scaled on the cluster, if so its left alone
+		if scaledPaths[path] {
+			continue
+		}
+		v, found, _ := unstructured.NestedFieldNoCopy(live.Object, d.Path...)
+		// checking if the live object has the field with a value matching none of the default's forms, if so it differs, invoking normalize.Equal to compare as the rules do
+		if !found || slices.ContainsFunc(d.Values, func(def any) bool { return normalize.Equal(v, def) }) {
+			continue
+		}
+		keys := make([]string, len(d.Path))
+		// naming each step as managedFields does, for who set the live value
+		for i, k := range d.Path {
+			keys[i] = "f:" + k
+		}
+		out = append(out, sdiff.Field{Path: path, A: v, B: d.Values[0], Keys: keys})
+	}
+	return out
 }
 
 // controllerField is a top-level field a controller writes for its own bookkeeping, not what anyone asked for, with the managers that write it
@@ -1261,6 +1317,14 @@ func countRedacted(dir string) (int, error) {
 		return err
 	})
 	return n, err
+}
+
+// isEscalation tells if a Forbidden error is RBAC's escalation check, which refuses a Role, ClusterRole or binding that would grant what the requester doesnt hold
+// the API server says so only in the message, and only when the object would change
+// the words are kubernetes' own, pkg/registry/rbac/validation/rule.go, read from the status message, not printed
+func isEscalation(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status) && strings.Contains(status.Status().Message, "attempting to grant RBAC permissions not currently held")
 }
 
 // Copyright The SetDrift Authors

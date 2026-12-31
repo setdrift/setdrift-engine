@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -50,7 +51,7 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	p.printf("\n")
 
 	// invoking writeVolumes to write restore/volumes/ and sort the volumes by what they need, its defined below
-	ebs, local, wrote, err := writeVolumes(out, vols)
+	ebs, local, wrote, err := writeVolumes(out, vols, d.volumeAttributes)
 	if err != nil {
 		return false, err
 	}
@@ -70,6 +71,12 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	if len(azure) > 0 {
 		d.azureDiskSteps(p, azure)
 	}
+	// invoking ownedShares for the Azure Files shares in the source cluster's node resource group, and azureFileSteps to copy them out, theyre defined in restore_disks.go
+	if shares := d.ownedShares(vols); len(shares) > 0 {
+		d.azureFileSteps(p, shares)
+	}
+	// invoking nodeGroupCheck for the command that names the source's node resource group when the export doesn't, its defined in restore_disks.go
+	d.nodeGroupCheck(p, vols)
 	// checking if there are persistent disks, if so gceDiskSteps writes their snapshot and copy commands
 	if len(gce) > 0 {
 		d.gceDiskSteps(p, gce)
@@ -86,7 +93,7 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 
 // writeVolumes writes restore/volumes/, a volume and its claim for each volume another cluster can reach
 // it gives back the EBS volumes, the claims whose data stays on a node, and how many it wrote
-func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume) (ebs []*snapshotv1alpha1.Volume, local []string, wrote int, err error) {
+func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume, attrs func(*snapshotv1alpha1.Volume) map[string]string) (ebs []*snapshotv1alpha1.Volume, local []string, wrote int, err error) {
 	// going through the volumes, local collects the claims whose volume isnt a csi volume (hostPath, local), so its data stays on a node
 	for _, v := range vols {
 		// checking if its not a csi volume, if so theres no file to write for it
@@ -98,12 +105,12 @@ func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume) (ebs []*snapshot
 			continue
 		}
 		// invoking restoreVolume for the volume and claim yaml, its defined below
-		pv, err := restoreVolume(v)
+		pv, err := restoreVolume(v, attrs(v))
 		if err != nil {
 			return nil, nil, 0, err
 		}
 		// invoking out.write to save it under restore/volumes/<namespace>/<claim>.yaml, its defined in kustomize.go, volumeFile in restore_disks.go
-		if err := out.write(filepath.FromSlash(volumeFile(v)), pv); err != nil {
+		if err := out.writeObject(filepath.FromSlash(volumeFile(v)), pv); err != nil {
 			return nil, nil, 0, err
 		}
 		wrote++
@@ -444,8 +451,8 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 			return err
 		}
 		file := filepath.ToSlash(filepath.Join(restoreDir, "storageclasses", SafeName(name)+".yaml"))
-		// invoking out.write to save the class, its defined in kustomize.go
-		if err := out.write(filepath.FromSlash(file), b); err != nil {
+		// invoking out.writeObject to save the class, a manifest, its defined in kustomize.go
+		if err := out.writeObject(filepath.FromSlash(file), b); err != nil {
 			return err
 		}
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get %s >/dev/null 2>&1 || kubectl --context "$DST" apply -f %s   # provisioner %s`,
@@ -507,8 +514,60 @@ func accessModes(v *snapshotv1alpha1.Volume) []string {
 	return v.AccessModes
 }
 
-// restoreVolume gives back the yaml for a PersistentVolume for v, bound in advance to its claim, and the claim itself
-func restoreVolume(v *snapshotv1alpha1.Volume) ([]byte, error) {
+// volumeAttributes gives back the volumeAttributes a restored volume needs for its driver to mount it as the source did, nil for none, invoking fileAttributes, its defined below
+func (d *restoreData) volumeAttributes(v *snapshotv1alpha1.Volume) map[string]string {
+	attrs, _, _ := d.fileAttributes(v)
+	return attrs
+}
+
+// fileAccountKeys are the Azure Files volume context keys naming the account and share, which the handle names, and which win over it when set, so they're never written
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:100-121 and 900-924
+var fileAccountKeys = []string{"storageaccount", "resourcegroup", "subscriptionid", "sharename", "diskname"}
+
+// fileSourceKeys are those naming what's the source account's or cluster's, its key's Secret, its endpoint and the managed identity mounting it, kept for a share used in place,
+// and held for one copied to a new account, said in RESTORE.md, the driver then reading the key with the target's kubelet identity, which the copy steps give a role, azurefile.go:1046-1070
+var fileSourceKeys = []string{"secretname", "secretnamespace", "server", "clientid", "tenantid"}
+
+// fileIdentityKeys are those having the driver mount with something only the source's account was set up for, held for a share copied to a new account, said in RESTORE.md,
+// getaccountkeyfromsecret reads the key only from a Secret, which the new account has none of, and stops the driver reading it with the kubelet identity,
+// mountwithmanagedidentity mounts with the kubelet identity over SMB OAuth and mountwithworkloadidentitytoken with the pod's workload identity, neither turned on nor given a role on the new account,
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:909-912, 931-942, 978-981, 1003-1009 and 1065
+var fileIdentityKeys = []string{"getaccountkeyfromsecret", "mountwithmanagedidentity", "mountwithworkloadidentitytoken"}
+
+// fileAttributes gives back an Azure Files volume's volumeAttributes, its class's parameters, as dynamic provisioning gives them, azurefile-csi-driver@v1.35.11 pkg/azurefile/controllerserver.go:901,
+// so the node plugin mounts it as the source did, its protocol, encryptInTransit, mountPermissions, folderName, mountWithManagedIdentity, nodeserver.go:373-378, 492-494 and 528-530
+// the account keys aren't written, the handle names the account, and for a share copied to a new account the source's own keys are held, given back for RESTORE.md, nil for another driver
+// a csi.storage.k8s.io/ key is the external provisioner's own, which it takes off the class's parameters before CreateVolume, so it's never in a volume's context,
+// kubernetes-csi/external-provisioner@v6.4.1 pkg/controller/controller.go:788 and 1145-1175
+// held gives back the source's keys left out of a copied share's, and identity those of them that set how it signs in, fileIdentityKeys
+func (d *restoreData) fileAttributes(v *snapshotv1alpha1.Volume) (attrs map[string]string, held, identity []string) {
+	if v.Driver != "file.csi.azure.com" {
+		return nil, nil, nil
+	}
+	parts := strings.Split(v.VolumeHandle, "#")
+	copied := len(parts) >= 3 && d.ownedGroup(parts[0])
+	params := d.classParams(v)
+	attrs = map[string]string{}
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		lk := strings.ToLower(k)
+		switch {
+		case strings.HasPrefix(lk, "csi.storage.k8s.io/") || slices.Contains(fileAccountKeys, lk) || params[k] == "":
+		case copied && slices.Contains(fileSourceKeys, lk):
+			held = append(held, k)
+		case copied && slices.Contains(fileIdentityKeys, lk):
+			held, identity = append(held, k), append(identity, k)
+		default:
+			attrs[k] = params[k]
+		}
+	}
+	if len(attrs) == 0 {
+		attrs = nil
+	}
+	return attrs, held, identity
+}
+
+// restoreVolume gives back the yaml for a PersistentVolume for v, with the volumeAttributes attrs, bound in advance to its claim, and the claim itself
+func restoreVolume(v *snapshotv1alpha1.Volume, attrs map[string]string) ([]byte, error) {
 	driver := v.Driver
 	// checking if its the old in-tree EBS driver, if so the csi driver takes its place
 	if driver == "kubernetes.io/aws-ebs" {
@@ -518,6 +577,10 @@ func restoreVolume(v *snapshotv1alpha1.Volume) ([]byte, error) {
 	// checking if the volume recorded a filesystem type, if so the new one keeps it
 	if v.FsType != "" {
 		csi["fsType"] = v.FsType
+	}
+	// checking if the driver needs attributes to mount it as the source did, like an NFS share's protocol
+	if len(attrs) > 0 {
+		csi["volumeAttributes"] = attrs
 	}
 	// the volume keeps its data when released (Retain) and is reserved for its claim through claimRef
 	spec := map[string]any{

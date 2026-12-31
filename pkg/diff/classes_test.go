@@ -306,10 +306,14 @@ func TestLoadBalancerSettings(t *testing.T) {
 	}
 }
 
-// check that setting apart an internal scheme against a public default counts the exposure
+// check that setting apart an internal load balancer against a public default counts the exposure
+// a live EKS Service naming no class was built by the legacy provider, which reads aws-load-balancer-internal and not the scheme, so the scheme alone is as public as GKE's default
 func TestLoadBalancerExposureDiffers(t *testing.T) {
 	m := featureMap(t)
-	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-scheme":"internal"}`, ""))
+	if r := mustCompare(t, identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-scheme":"internal"}`, "")), identitySnap("gke-prod", "gke", service("", "")), Options{Capability: m}); hasReason(changeOf(t, r, "Service", "web"), "load balancer exposure differs: ") {
+		t.Errorf("the scheme alone against GKE's default: %+v", r.Changed)
+	}
+	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-internal":"true"}`, ""))
 	gke := identitySnap("gke-prod", "gke", service("", ""))
 	for _, pair := range [][2]*snapshotv1alpha1.Snapshot{{eks, gke}, {gke, eks}} {
 		r := mustCompare(t, pair[0], pair[1], Options{Capability: m})
@@ -322,6 +326,21 @@ func TestLoadBalancerExposureDiffers(t *testing.T) {
 	gke = identitySnap("gke-prod", "gke", service(`{"networking.gke.io/load-balancer-type":"Internal"}`, ""))
 	if r := mustCompare(t, eks, gke, Options{Capability: m}); !r.Same() {
 		t.Errorf("both internal: %+v", r.Changed)
+	}
+}
+
+// check that a load balancer annotation SetDrift doesn't know, whose key looks like a secret, shows as its stand-in in the exposure reason, as it does in the field path
+func TestLoadBalancerExposureHidesKey(t *testing.T) {
+	m := featureMap(t)
+	// a random-looking, made-up key in the source's load balancer family
+	tok := randomName
+	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type":"ip","service.beta.kubernetes.io/aws-load-balancer-`+tok+`":"x"}`, ""))
+	c := changeOf(t, mustCompare(t, eks, identitySnap("gke-prod", "gke", service("", "")), Options{Capability: m}), "Service", "web")
+	shown := slices.ContainsFunc(c.Reasons, func(s string) bool {
+		return strings.HasPrefix(s, "load balancer exposure differs: ") && strings.Contains(s, "redacted-key")
+	})
+	if !shown || slices.ContainsFunc(c.Reasons, func(s string) bool { return strings.Contains(s, tok) }) {
+		t.Errorf("fields %+v, reasons %q", c.Fields, c.Reasons)
 	}
 }
 

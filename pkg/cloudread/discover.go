@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/azureinventory"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // Cluster is the cluster as its cloud knows it
@@ -129,7 +130,7 @@ func FindAKS(ctx context.Context, arm azureinventory.ARM, cl Cluster, nodeGroup,
 		// checking if Azure named the cluster, and whether it agrees with the settings
 		switch {
 		case err != nil:
-			hint = ", " + err.Error()
+			hint = ", " + redact.Scrub(err)
 		case cl.ResourceGroup != "" && !strings.EqualFold(cl.ResourceGroup, found.ResourceGroup), cl.Name != "" && !strings.EqualFold(cl.Name, found.Name):
 			return cl, fmt.Errorf("%s: the nodes are in resource group %s, which AKS cluster %s in resource group %s keeps, not the cluster %s and %s name",
 				n.Prefix, nodeGroup, found.Name, found.ResourceGroup, n.Cluster, n.ResourceGroup)

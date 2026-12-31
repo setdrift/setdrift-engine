@@ -21,10 +21,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
@@ -62,12 +64,12 @@ type Ingest struct {
 	// when the certificate's life started for renewal and when it expires
 	// the start is when the agent received it, ingest may backdate NotBefore for clock skew, which would make half its life pass at once
 	start, notAfter time.Time
-	// set by a 403, so the next Prepare renews at once
+	// set by a 401 or 403 to any request, so the next Prepare renews at once
 	renewNow bool
 	// set when renewal is refused, revoked or unknown, so the next Prepare enrolls again with the token file
 	refused bool
-	// set by a 429 or 503 with Retry-After, Prepare asks ingest nothing before then
-	notBefore time.Time
+	// set by a 429 or 503 with Retry-After, by path, nothing is sent there before then, another path's limit doesnt hold it
+	held map[string]time.Time
 	// a state ingest answered with that couldnt be saved yet, its saved and put to use at the next Prepare
 	// the token is burned and the certificate issued once ingest answers, so the answer is kept rather than asked for again
 	unsaved *State
@@ -124,13 +126,6 @@ func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 		if err := in.saveAndUse(ctx, st, unsaved); err != nil {
 			return err
 		}
-	}
-	// checking if ingest asked for a pause, if so nothing is sent until its over
-	in.mu.Lock()
-	notBefore := in.notBefore
-	in.mu.Unlock()
-	if now := in.Now(); now.Before(notBefore) {
-		return fmt.Errorf("ingest asked the agent to wait, trying again after %s", notBefore.UTC().Format(time.RFC3339))
 	}
 	// checking if the agent was ever enrolled
 	if len(st.Cert) == 0 || st.ClusterID == "" {
@@ -215,7 +210,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	if err != nil && code == http.StatusOK {
 		var read *readError
 		if errors.As(err, &read) {
-			return in.spend(tokenHash, "its answer couldn't be read: "+err.Error())
+			return in.spend(tokenHash, "its answer couldn't be read: "+errclass.Replace(err, errclass.Network))
 		}
 		return in.spend(tokenHash, "its answer is not the enrollment JSON, something other than ingest may be answering, check --ingest-url")
 	}
@@ -235,13 +230,14 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		return in.spend(tokenHash, "its answer has no cluster_id")
 	}
 	if _, err := parseCert(&next); err != nil {
-		return in.spend(tokenHash, err.Error())
+		return in.spend(tokenHash, errclass.Replace(err, errclass.Network))
 	}
 	// saving before the certificate goes live, so a failed save is retried at the next check rather than lost on a restart
 	if err := in.saveAndUse(ctx, st, &next); err != nil {
 		return err
 	}
-	in.Log.Info("enrolled", "cluster_id", st.ClusterID, "org_id", st.OrgID)
+	// invoking shownID, so only ids shaped as ingest gives them are logged, its defined below
+	in.Log.Info("enrolled", "cluster_id", shownID(st.ClusterID), "org_id", shownID(st.OrgID))
 	return nil
 }
 
@@ -300,7 +296,6 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 		return err
 	}
 	in.mu.Lock()
-	in.renewNow = false
 	notAfter := in.notAfter
 	in.mu.Unlock()
 	in.Log.Info("certificate renewed", "expires", notAfter.UTC().Format(time.RFC3339))
@@ -352,7 +347,7 @@ func (in *Ingest) recoverWith(ctx context.Context, st *State, key ed25519.Privat
 	if err := in.saveAndUse(ctx, st, &next); err != nil {
 		return err
 	}
-	in.Log.Info("recovered with the agent's key", "cluster_id", st.ClusterID)
+	in.Log.Info("recovered with the agent's key", "cluster_id", shownID(st.ClusterID))
 	return nil
 }
 
@@ -369,16 +364,13 @@ func (in *Ingest) recoverAnswer(code int, wait time.Duration, err error) error {
 	return in.busy("recovery", code, wait)
 }
 
-// busy gives the error for an answer the agent tries again, holding off while ingest asked it to wait
+// busy gives the error for an answer the agent tries again, carrying how long ingest asked it to wait
 func (in *Ingest) busy(step string, code int, wait time.Duration) error {
 	if wait <= 0 {
 		return fmt.Errorf("%s: ingest answered %d", step, code)
 	}
-	until := in.Now().Add(asked(wait))
-	in.mu.Lock()
-	in.notBefore = until
-	in.mu.Unlock()
-	return fmt.Errorf("%s: ingest answered %d and asked the agent to wait until %s", step, code, until.UTC().Format(time.RFC3339))
+	until := in.clock().Add(wait)
+	return &waitError{err: fmt.Errorf("%s: ingest answered %d and asked the agent to wait until %s", step, code, until.UTC().Format(time.RFC3339)), wait: wait}
 }
 
 // rotate has ingest certify a new key, saved as pending before ingest sees it, so a crash or failed save never loses a key ingest certified
@@ -439,8 +431,9 @@ func (in *Ingest) install(cert *tls.Certificate, fresh bool) {
 	if now := in.Now(); fresh && now.After(in.start) {
 		in.start = now
 	}
+	// a certificate ingest just gave answers any refusal before it
 	if fresh {
-		in.refused = false
+		in.refused, in.renewNow = false, false
 	}
 	mutual := in.mutual
 	in.mu.Unlock()
@@ -462,12 +455,12 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	req.Header.Set("Content-Encoding", agentprotocol.ContentEncoding)
 	req.Header.Set(agentprotocol.HeaderSnapshotID, e.ID)
 	req.Header.Set(agentprotocol.HeaderSignature, e.Signature.Signature)
-	res, err := in.client(true).Do(req)
+	res, err := in.do(in.client(true), req)
 	if err != nil {
 		return Retry, err
 	}
 	defer func() { _ = res.Body.Close() }()
-	msg := in.message(res.Body)
+	msg := message(agentprotocol.PathSnapshots, res.StatusCode, res.Body)
 	// a redirect is never followed, so a proxy's login page cant count as delivered and nothing leaves TLS
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		return Retry, fmt.Errorf("ingest answered with a redirect (%d), which the agent never follows, check --ingest-url", res.StatusCode)
@@ -481,11 +474,8 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, fmt.Errorf("ingest reads an older snapshot schema than this agent writes, snapshots stay buffered until ingest is upgraded: %s", msg)
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return Drop, fmt.Errorf("ingest refused it (%d): %s", res.StatusCode, msg)
-	case http.StatusForbidden:
-		in.mu.Lock()
-		in.renewNow = true
-		in.mu.Unlock()
-		return Retry, fmt.Errorf("ingest refused this agent's identity (403): %s", msg)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return Retry, fmt.Errorf("ingest refused this agent's identity (%d): %s", res.StatusCode, msg)
 	}
 	err = fmt.Errorf("ingest answered %d: %s", res.StatusCode, msg)
 	// a 429 or 503 may say how long to wait, the agent waits at least that long
@@ -501,7 +491,7 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 	if !in.Ready() {
 		return reply, nil
 	}
-	code, msg, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
+	code, msg, wait, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
 	// checking if its a 200 whose body didnt decode, the decoder gives io.EOF for an empty or blank one
 	if err != nil && code == http.StatusOK {
 		var syntax *json.SyntaxError
@@ -522,7 +512,12 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 		return agentprotocol.HealthReply{}, err
 	}
 	if code != http.StatusNoContent && code != http.StatusOK {
-		return agentprotocol.HealthReply{}, fmt.Errorf("ingest answered %d: %s", code, msg)
+		err = fmt.Errorf("ingest answered %d: %s", code, msg)
+		// carrying the wait, so the caller holds off as long as ingest asked
+		if wait > 0 {
+			err = &waitError{err: err, wait: wait}
+		}
+		return agentprotocol.HealthReply{}, err
 	}
 	return reply, nil
 }
@@ -574,6 +569,36 @@ func proxyAnswer(_ context.Context, _ *url.URL, _ *http.Request, res *http.Respo
 	return fmt.Errorf("the proxy answered CONNECT with %d", res.StatusCode)
 }
 
+// do sends one request to ingest, every request goes through it, so an answer's status does the same whatever was asked
+// a 401 or 403 has the next Prepare renew the certificate, and the Retry-After of a 429 or 503 holds that path until its over
+func (in *Ingest) do(c *http.Client, req *http.Request) (*http.Response, error) {
+	path := req.URL.Path
+	now := in.clock()
+	in.mu.Lock()
+	until := in.held[path]
+	in.mu.Unlock()
+	// checking if ingest asked for a pause here, if so nothing is sent until its over
+	if now.Before(until) {
+		return nil, &waitError{err: fmt.Errorf("ingest asked the agent to wait, trying again after %s", until.UTC().Format(time.RFC3339)), wait: until.Sub(now)}
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		in.renewNow = true
+	}
+	if wait := retryAfter(res, now); wait > 0 {
+		if in.held == nil {
+			in.held = map[string]time.Time{}
+		}
+		in.held[path] = now.Add(asked(wait))
+	}
+	return res, nil
+}
+
 // post sends body as JSON and decodes a 200 answer into out, giving back the status, the answer's message and any Retry-After
 func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, out any) (int, string, time.Duration, error) {
 	b, err := json.Marshal(body)
@@ -587,7 +612,7 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 		return 0, "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := c.Do(req)
+	res, err := in.do(c, req)
 	if err != nil {
 		return 0, "", 0, err
 	}
@@ -605,7 +630,7 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 		}
 		return res.StatusCode, "", 0, err
 	}
-	return res.StatusCode, in.message(res.Body), retryAfter(res, in.clock()), nil
+	return res.StatusCode, message(path, res.StatusCode, res.Body), retryAfter(res, in.clock()), nil
 }
 
 // recordReader reads r and keeps its first error other than io.EOF, the transport's, never the decoder's
@@ -638,29 +663,27 @@ func notJSON(call string, code int, err error) error {
 	return fmt.Errorf("ingest answered the %s 200 with a body that isn't the expected JSON, something other than ingest may be answering, check --ingest-url", call)
 }
 
-// message reads the start of an answer for a log line, never its raw text
-// only a JSON answer's error field is kept, in printable characters, at most 200 of them, and one HasCredential knows as a credential is left out whole
-func (in *Ingest) message(r io.Reader) string {
-	b, _ := io.ReadAll(io.LimitReader(r, 4096))
-	var ans agentprotocol.ErrorBody
-	if json.Unmarshal(b, &ans) != nil || ans.Error == "" {
-		return "(no error message)"
+// message gives back the fixed reason for an answer that isnt a success, its status and the call it answered, and never a byte of what ingest or a proxy sent
+// an answer's text can quote anything, a token sent back or a shape no credential check knows, so its read to the end of what may be read and dropped
+func message(call string, code int, r io.Reader) string {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, 4096))
+	reason := http.StatusText(code)
+	if reason == "" {
+		reason = "an unknown status"
 	}
-	msg := strings.Map(func(r rune) rune {
-		if r < 0x20 || r > 0x7e {
-			return -1
-		}
-		return r
-	}, ans.Error)
-	// checking the whole field before its cut, so a credential across the cut is never kept in part
-	if in.HasCredential == nil || in.HasCredential(ans.Error) || in.HasCredential(msg) {
-		return "(an error message that looked like it held a credential, left out)"
-	}
-	if len(msg) > 200 {
-		msg = msg[:200]
-	}
-	return msg
+	return fmt.Sprintf("%s to %s, ingest's own text isn't kept", reason, call)
 }
+
+// shownID gives back an id ingest gave, a cluster's or an org's, for a log line, when its a UUID as ingest's ids are, else a sentence that says it was left out
+func shownID(id string) string {
+	if uuidID.MatchString(id) {
+		return id
+	}
+	return "(not a UUID, left out)"
+}
+
+// uuidID matches a UUID as ingest writes one
+var uuidID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // publicKey gives back the base64 of a key's raw 32-byte public key, the form enroll and renew take
 func publicKey(k ed25519.PrivateKey) string {

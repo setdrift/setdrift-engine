@@ -1,0 +1,19 @@
+# families that cant be observed live, each with pinned evidence, a docs URL with its read date or a controller's repo@tag path:line
+# a waiver whose read date is more than 90 days old fails the gate, so the docs are read again
+waivers:
+  - covers: [gke/translate/loadBalancer/privateLink/set]
+    why: GKE's ServiceAttachment needs a Private Service Connect NAT subnet outside the cluster, which the fixture project doesnt have
+    evidence:
+      - https://docs.cloud.google.com/vpc/docs/configure-private-service-connect-services read 2026-12-29
+  - covers: [eks/translate/loadBalancer/privateLink/set]
+    why: an EKS endpoint service is a VPC resource made outside the cluster, in front of an NLB
+    evidence:
+      - https://docs.aws.amazon.com/vpc/latest/privatelink/create-endpoint-service.html read 2026-12-29
+  - covers: ["eks/translate/loadBalancer/idleTimeout/controllers/Classic Load Balancer"]
+    why: the EKS fixtures run the Load Balancer Controller, whose webhook gives every new Service naming no class its NLB, so no Classic Load Balancer is built there
+    evidence:
+      - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 webhooks/core/service_mutator.go:42-51
+      - https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-idle-timeout.html read 2026-12-30
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

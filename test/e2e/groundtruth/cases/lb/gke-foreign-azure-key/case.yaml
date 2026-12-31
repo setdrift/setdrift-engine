@@ -1,0 +1,24 @@
+# Azure's internal key on a GKE Service, GKE ignores it, so a translation to AKS or EKS must not make it internal
+id: lb/gke-foreign-azure-key
+phase: "1"
+covers: [LB8, PK3]
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's forwarding rule, gcloud compute forwarding-rules list (its load balancing scheme, EXTERNAL or INTERNAL)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: external, controller: gke}
+  evidence:
+    - "kubernetes/cloud-provider-gcp@v37.3.18 providers/gce/gce_annotations.go:115-139"
+translate:
+  targets: [aks, eks/standard]
+  targetNeeds:
+    eks/standard: [lbc]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

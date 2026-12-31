@@ -14,13 +14,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/spf13/cobra"
 	yamlv3 "go.yaml.in/yaml/v3"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -30,9 +34,11 @@ import (
 	yamlv2 "sigs.k8s.io/yaml/goyaml.v2"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -42,7 +48,7 @@ type scanHit struct {
 }
 
 // newSnapshotScanCmd builds snapshot scan, it walks the files and directories given and lists the hits by rule
-// it ends with exit status 1 when it finds any, so a script can stop on it, and with --strict when it skipped a file too
+// it ends with exit status 1 when it finds any, so a script can stop on it, and with --strict when it skipped a file or didnt parse one too
 func newSnapshotScanCmd() *cobra.Command {
 	var strict bool
 	cmd := &cobra.Command{
@@ -52,9 +58,10 @@ func newSnapshotScanCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// invoking scanPaths to walk each path and scan each file in it, its defined below
 			sc := scanPaths(args)
-			hits, errs, files := sc.hits, sc.errs, sc.files
+			hits, errs, files := sc.out.hits, sc.errs, sc.files
+			found := len(hits) + sc.out.more
 			// invoking writeScan to list the hits, its defined below
-			writeScan(cmd.OutOrStdout(), hits)
+			writeScan(cmd.OutOrStdout(), hits, sc.out.more, slices.Sorted(maps.Keys(sc.out.moreIn)))
 			// checking if any file under a directory wasnt a kind scan reads, if so each is named, so none is skipped without saying so
 			notRead := ""
 			if len(sc.skipped) > 0 {
@@ -62,40 +69,126 @@ func newSnapshotScanCmd() *cobra.Command {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", skipped, strings.Join(sc.skipped, ", "))
 				notRead = ". " + skipped + ", listed above"
 			}
+			// checking if any file or part of one was too big to parse, if so each is named too, its lines were read as text only
+			if len(sc.textOnly) > 0 {
+				textOnly := text.Plural(len(sc.textOnly), "path not read whole", "paths not read whole")
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", textOnly, strings.Join(sc.textOnly, ", "))
+				notRead += ". " + textOnly + ", listed above"
+			}
 			// checking if no file was scanned and nothing else went wrong, if so its an error, as nothing was read to call clean
-			if files == 0 && len(errs) == 0 {
-				errs = append(errs, errors.New("no file under the paths given is one scan reads, so nothing was scanned"))
+			if files == 0 && len(errs) == 0 && len(hits) == 0 {
+				why := "no file under the paths given is one scan reads, so nothing was scanned"
+				if len(sc.textOnly) > 0 {
+					why = "no file under the paths given was small enough to parse, so nothing was scanned whole"
+				}
+				errs = append(errs, errors.New(why))
 			}
 			// checking if any file couldnt be scanned, if so its never called clean, and each error is given back
 			if len(errs) > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s, %s%s\n", text.Plural(files, "file", "files"),
-					text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"), notRead)
+					text.Plural(found, "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"), notRead)
 				return errors.Join(errs...)
 			}
 			// checking if nothing was found
 			if len(hits) == 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, no value looks like a credential%s\n", text.Plural(files, "file", "files"), notRead)
-				// checking if --strict is set and a file was skipped, if so its exit status 1, as what was skipped wasnt called clean
-				if strict && len(sc.skipped) > 0 {
+				// checking if anything was skipped, if so it isnt called clean, only what was read is spoken for
+				clean := "no value looks like a credential"
+				if notRead != "" {
+					clean = "nothing found in what was read"
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s%s\n", text.Plural(files, "file", "files"), clean, notRead)
+				// checking if --strict is set and a file was skipped, if so its exit status 1
+				if strict && notRead != "" {
 					return &exitError{code: 1}
 				}
 				return nil
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s. %s in the files in clear: rotate it, then export again%s\n",
-				text.Plural(files, "file", "files"), text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Word(len(hits), "It is", "Each is"), notRead)
+				text.Plural(files, "file", "files"), text.Plural(found, "value looks like a credential", "values look like credentials"), text.Word(found, "It is", "Each is"), notRead)
 			return &exitError{code: 1}
 		},
 	}
-	cmd.Flags().BoolVar(&strict, "strict", false, "End with exit status 1 when a file under a directory was skipped, not only when a value looks like a credential")
+	cmd.Flags().BoolVar(&strict, "strict", false, "End with exit status 1 when a file under a directory was skipped or not read whole, not only when a value looks like a credential")
 	return cmd
 }
 
+// maxHits is the most hits a run lists, the rest are counted, so a file of millions of values doesnt fill the memory
+var maxHits = 10_000
+
+// scanOut takes what reading a file finds, the hits, up to maxHits of them, a count of the rest and the files theyre in, and what the detector's limits left unread
+type scanOut struct {
+	hits   []scanHit
+	more   int
+	moreIn map[string]bool
+	unread map[string]bool
+	// read is what the text being read may inflate, one Reading for each block of text, as for one object, see reading below
+	read *redact.Reading
+	// deadline is when the file being read runs out of its budget, untrusted.Budget, its defined in internal/untrusted/untrusted.go, and spentAt tells it did
+	deadline time.Time
+	spentAt  bool
+}
+
+// spent tells if the file being read ran past its budget, once it has, nothing more in the file is judged and the file is said not to be checked whole
+// its checked before each object and line, so a file crafted to be slow to judge ends as one that couldnt be checked, never as clean
+func (o *scanOut) spent() bool {
+	if !o.spentAt && !o.deadline.IsZero() && time.Now().After(o.deadline) {
+		o.spentAt = true
+	}
+	return o.spentAt
+}
+
+// reading gives the text read from here a Reading of its own, as an object gets, and gives back what puts the one before back
+func (o *scanOut) reading() func() {
+	prev := o.read
+	o.read = redact.NewReading()
+	return func() { o.read = prev }
+}
+
+// text gives back the Reading of the text being read, a fresh one for a line read on its own
+func (o *scanOut) text() *redact.Reading {
+	if o.read == nil {
+		return redact.NewReading()
+	}
+	return o.read
+}
+
+// add takes a hit and lists it, or counts it once the list is full
+func (o *scanOut) add(h scanHit) {
+	if len(o.hits) < maxHits {
+		o.hits = append(o.hits, h)
+		return
+	}
+	o.more++
+	if o.moreIn == nil {
+		o.moreIn = map[string]bool{}
+	}
+	o.moreIn[h.file] = true
+}
+
+// cut takes reasons part of a file wasnt read and keeps each once
+func (o *scanOut) cut(reasons ...string) {
+	for _, r := range reasons {
+		if o.unread == nil {
+			o.unread = map[string]bool{}
+		}
+		o.unread[r] = true
+	}
+}
+
+// back takes a file and how many hits were listed and counted before it, and drops every hit since, for a file read again another way
+func (o *scanOut) back(file string, listed, more int) {
+	o.hits, o.more = o.hits[:listed], more
+	delete(o.moreIn, file)
+}
+
 // scanRun is what a scan found, the hits, the paths that couldnt be scanned, the files under a directory of a kind it doesnt read, each with why, and the count of files scanned
+// textOnly is each file, or part of one, under a directory that was too big to parse, its lines were read as text
 type scanRun struct {
-	hits    []scanHit
-	errs    []error
-	skipped []string
-	files   int
+	out      scanOut
+	errs     []error
+	skipped  []string
+	textOnly []string
+	files    int
 	// walked is each directory walked, by its path with links resolved, so a loop of links ends and a directory is read once
 	walked map[string]bool
 }
@@ -117,10 +210,46 @@ func scanPaths(paths []string) *scanRun {
 		case fi.Mode().IsRegular():
 			sc.file(root, true)
 		default:
-			sc.errs = append(sc.errs, fmt.Errorf("%s: isn't a file or directory, so it wasn't scanned", root))
+			sc.errs = append(sc.errs, fmt.Errorf("%s: isn't a file or directory, so it wasn't scanned", shownPath(root)))
 		}
 	}
+	// invoking hidePaths so a path an error from the file system quotes is shown as SafePath gives it, its defined below
+	for i, err := range sc.errs {
+		sc.errs[i] = hidePaths(err)
+	}
 	return sc
+}
+
+// shownPath takes a path and gives it back for showing, each file or directory name in it that holds a credential replaced by redact.Placeholder
+// each name is judged on its own by redact.HasCredential, its defined in pkg/redact/embedded.go, unmistakable credentials only, so a temporary directory's random name is still shown
+func shownPath(p string) string {
+	parts := strings.Split(p, string(filepath.Separator))
+	for i, part := range parts {
+		if redact.HasCredential(part) {
+			parts[i] = redact.Placeholder
+		}
+	}
+	return strings.Join(parts, string(filepath.Separator))
+}
+
+// hidePaths takes an error and gives it back with each name that looks like a credential hidden in every path its text quotes, as a file's name can hold one
+// every path error and link error in the chain is covered, as the whole text is judged a word at a time, not one error's fields
+func hidePaths(err error) error {
+	// invoking redact.ScrubHiding for the text printError prints with each path's names hidden before its made safe, and the whole hidden again for what Scrub gives in its own form, its defined in pkg/redact/errtext.go
+	msg := hideNames(redact.ScrubHiding(err, hideNames))
+	// checking if no name was hidden, if so the error stays as it is, with all it unwraps to
+	if msg == redact.Scrub(err) {
+		return err
+	}
+	return &keyHiddenError{msg: msg}
+}
+
+// word is a run of text without spaces, each judged as a path by shownPath
+var word = regexp.MustCompile(`\S+`)
+
+// hideNames takes text and gives it back with each name in a path that holds a credential replaced by redact.Placeholder, invoking shownPath on each word, its defined above
+func hideNames(s string) string {
+	return word.ReplaceAllStringFunc(s, shownPath)
 }
 
 // walk takes a directory and scans everything under it, a link to a directory is followed unless that directory was walked already, which ends a loop
@@ -132,7 +261,7 @@ func (sc *scanRun) walk(dir string) {
 		resolved, err = filepath.Abs(resolved)
 	}
 	if err != nil {
-		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", dir, err))
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", shownPath(dir), err))
 		return
 	}
 	// checking if its been walked already, through a link or as another path given, if so its files were scanned there
@@ -150,7 +279,7 @@ func (sc *scanRun) walk(dir string) {
 		// checking what the entry is, a link is followed to what it points at, a link to nothing is an error
 		fi, err := os.Stat(p)
 		if err != nil {
-			sc.errs = append(sc.errs, fmt.Errorf("%s: can't be read, so it wasn't scanned: %w", p, errors.Unwrap(err)))
+			sc.errs = append(sc.errs, fmt.Errorf("%s: can't be read, so it wasn't scanned: %w", shownPath(p), errors.Unwrap(err)))
 			continue
 		}
 		switch {
@@ -162,14 +291,14 @@ func (sc *scanRun) walk(dir string) {
 			sc.file(p, false)
 		default:
 			// a socket, device or pipe isnt read, as reading one could block
-			sc.skip(p, "a special file, like a pipe, socket or device")
+			sc.skip(p, specialFile)
 		}
 	}
 }
 
 // skip takes a path under a directory that isnt read and why, and lists it as not scanned
 func (sc *scanRun) skip(p, why string) {
-	sc.skipped = append(sc.skipped, p+" ("+why+")")
+	sc.skipped = append(sc.skipped, shownPath(p)+" ("+why+")")
 }
 
 // file takes a file and whether it was named on its own, and scans it
@@ -177,16 +306,41 @@ func (sc *scanRun) skip(p, why string) {
 func (sc *scanRun) file(p string, named bool) {
 	// invoking scanFile to read the objects in the file and scan each, its defined below
 	// a file that doesnt parse is an error, and the hits its lines gave as text are listed too
-	found, why, err := scanFile(p)
+	// a file, document or manifest too big to parse is read as text and listed as not read whole under a directory, an error named on its own
+	sc.out.unread = nil
+	// starting the file's budget, its defined in internal/untrusted/untrusted.go
+	sc.out.deadline, sc.out.spentAt = time.Now().Add(untrusted.Budget), false
+	why, bigDocs, err := scanFile(&sc.out, p)
+	// sp is the path as its shown, a run of it that looks like a credential hidden, invoking redact.SafePath, its defined in pkg/redact/label.go
+	sp := shownPath(p)
+	// checking if the budget ran out, if so its an error whether the file was named or under a directory, so the run never calls it clean
+	if sc.out.spentAt {
+		sc.errs = append(sc.errs, fmt.Errorf("%s: checking it took longer than %s, so what came after wasn't checked and could hold a credential (it may be crafted to be slow to read)", sp, untrusted.Budget))
+	}
+	// each way the detector's limits cut the file is listed as a part too big to parse is
+	for _, r := range slices.Sorted(maps.Keys(sc.out.unread)) {
+		bigDocs = append(bigDocs, "holds "+r+", so it wasn't read whole")
+	}
+	for _, d := range bigDocs {
+		if named {
+			sc.errs = append(sc.errs, fmt.Errorf("%s: %s", sp, d))
+		} else {
+			sc.textOnly = append(sc.textOnly, sp+" ("+d+")")
+		}
+	}
 	switch {
 	case err != nil:
-		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", p, err))
-		sc.hits = append(sc.hits, found...)
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", sp, err))
 	case why == "":
 		sc.files++
-		sc.hits = append(sc.hits, found...)
+	case named && strings.Contains(why, notParsed):
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %s", sp, why))
+	case strings.Contains(why, notParsed):
+		sc.textOnly = append(sc.textOnly, sp+" ("+why+")")
+	case named && strings.HasPrefix(why, "over "):
+		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads a file up to %s, and only text over %s", sp, why, mib(snapshotCap), mib(textCap)))
 	case named:
-		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads manifests, snapshots and other text files", p, why))
+		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads manifests, snapshots and other text files", sp, why))
 	default:
 		sc.skip(p, why)
 	}
@@ -216,20 +370,29 @@ func textOf(b []byte) ([]byte, string) {
 		if len(b)%2 != 0 {
 			return nil, "not UTF-8 or UTF-16 text"
 		}
-		u := make([]uint16, 0, len(b)/2-1)
-		for i := 2; i+1 < len(b); i += 2 {
+		// unit reads the code unit at i in the byte order the mark gives
+		unit := func(i int) rune {
 			if b[0] == 0xff {
-				u = append(u, uint16(b[i])|uint16(b[i+1])<<8)
-			} else {
-				u = append(u, uint16(b[i])<<8|uint16(b[i+1]))
+				return rune(b[i]) | rune(b[i+1])<<8
 			}
+			return rune(b[i])<<8 | rune(b[i+1])
 		}
-		rs := utf16.Decode(u)
-		// checking if it decoded whole, a lone surrogate decodes as the replacement character, and a NUL means its binary
-		if slices.Contains(rs, utf8.RuneError) || slices.Contains(rs, 0) {
-			return nil, "not UTF-8 or UTF-16 text"
+		// decoding straight into UTF-8, so the file is held once more at most, not as code units and runes too
+		out := make([]byte, 0, len(b))
+		for i := 2; i+1 < len(b); i += 2 {
+			r := unit(i)
+			// checking if its the first half of a pair, if so the next unit is the second half
+			if utf16.IsSurrogate(r) && i+3 < len(b) {
+				r = utf16.DecodeRune(r, unit(i+2))
+				i += 2
+			}
+			// checking if it decoded whole, a lone surrogate decodes as the replacement character, and a NUL means its binary
+			if r == utf8.RuneError || r == 0 || utf16.IsSurrogate(r) {
+				return nil, "not UTF-8 or UTF-16 text"
+			}
+			out = utf8.AppendRune(out, r)
 		}
-		return []byte(string(rs)), ""
+		return out, ""
 	}
 	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 	// checking if it starts with UTF-7's byte order mark, if so its not read, as read as ASCII its encoded text would look clean
@@ -256,112 +419,459 @@ func textOf(b []byte) ([]byte, string) {
 // it reads manifests in YAML or JSON (.yaml, .yml, .json and the .redacted copies an export writes), and snapshots (.pb, .pb.zst and the readable .json), the extension in any case
 // any other file thats text, like a .txt, a .md or a .yaml.bak, is read one line at a time as text, the README.md and RESTORE.md at an export's root arent
 // a link is judged by the file it links to, its name and where it is, not the link's own
-func scanFile(p string) ([]scanHit, string, error) {
+// bigDocs names each document or manifest too big to parse, its lines are read as text, the file's others are parsed
+// why holds notParsed when the whole file was too big to parse, its hits then come from its lines
+func scanFile(out *scanOut, p string) (why string, bigDocs []string, err error) {
 	// invoking filepath.EvalSymlinks to find the file a link resolves to
 	target, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return nil, "", err
+		return "", nil, err
 	}
+	// invoking scanTarget to read the file it resolves to, its defined below
+	return scanTarget(out, p, target)
+}
+
+// scanTarget is scanFile for the file p resolves to, target
+func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(target)), ".redacted")
 	ext := filepath.Ext(name)
 	// checking if its a snapshot, a manifest, or neither
 	switch {
 	case strings.HasSuffix(name, ".pb") || strings.HasSuffix(name, ".pb.zst"):
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return nil, "", err
+		// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
+		b, why, err := readCapped(target, snapshotCap)
+		if err != nil || why != "" {
+			return why, nil, err
 		}
-		// invoking snapshot.Parse to read the snapshot, its defined in pkg/snapshot/snapshot.go
-		// its error is left out, as the JSON decoder's text can quote a key or value
-		s, err := snapshot.Parse(b)
+		// checking if it decompresses past the cap, before any of it is held decompressed, invoking inflatesPast, its defined below
+		if snapshot.IsCompressed(b) && inflatesPast(b, snapshotCap) {
+			return "over " + mib(snapshotCap) + " once decompressed", nil, nil
+		}
+		// checking if its the readable JSON and too big to parse, if so its lines are read as text only, its defined below
+		if t := bytes.TrimSpace(b); !snapshot.IsCompressed(b) && len(t) > 0 && t[0] == '{' {
+			if over := tooBig(b); over != "" {
+				commentHits(out, p, b)
+				textLines(out, p, b)
+				return "the snapshot's readable JSON is " + over + notParsed, nil, nil
+			}
+		}
+		// raw is the protobuf, decompressed once here, so the parse and the check for hidden values read the same bytes
+		// invoking snapshot.Decompress and snapshot.Unmarshal, or snapshot.Parse for the rest, theyre defined in pkg/snapshot
+		// the error is left out, as the JSON decoder's text can quote a key or value
+		raw := b
+		var s *snapshotv1alpha1.Snapshot
+		if snapshot.IsCompressed(b) {
+			if raw, err = snapshot.Decompress(b); err == nil {
+				s, err = snapshot.Unmarshal(raw)
+			}
+		} else {
+			s, err = snapshot.Parse(b)
+		}
 		if err != nil {
-			return nil, "", errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+			return "", nil, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 		// invoking protobufHidden to refuse a value the parse hid, its defined below
-		if err := protobufHidden(b, s); err != nil {
-			return nil, "", err
+		if err := protobufHidden(b, raw, s); err != nil {
+			return "", nil, err
 		}
-		var hits []scanHit
+		// checking if a large protobuf was decompressed, if so its collected now, as its not used past here, invoking runtime.GC
+		// the heap may grow to twice what it held at the last collection, which was the protobuf and its parse together, so without this a large snapshot peaks near four times its size
+		if len(raw) > bigDecompressed && snapshot.IsCompressed(b) {
+			runtime.GC()
+		}
 		// invoking snapshotRest to scan the values outside the manifests, its defined below
-		rest, err := snapshotRest(b, s)
+		rest, unparsed, err := snapshotRest(b, s)
 		if err != nil {
-			return nil, "", err
+			return "", nil, err
 		}
-		for _, h := range redact.ScanValues(rest) {
-			hits = append(hits, scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
+		// bigDocs names each part of the snapshot too big to parse
+		var bigDocs []string
+		// asText reads a part too big to parse line by line, object names it in each hit
+		asText := func(object string, part []byte) {
+			mark := len(out.hits)
+			textLines(out, p, part)
+			for i := mark; i < len(out.hits); i++ {
+				out.hits[i].object = object + ", " + out.hits[i].object
+			}
 		}
-		// going through each resource's manifest
+		if unparsed != nil {
+			bigDocs = append(bigDocs, "the values outside its manifests are over "+mib(textCap)+notParsed)
+			asText("the snapshot, outside its manifests", unparsed)
+		}
+		// one Reading for the values outside the manifests, what Unread and ScanValues inflate is taken from it, its defined in pkg/redact/reading.go
+		read := redact.NewReading()
+		out.cut(read.Unread(rest)...)
+		for _, h := range read.ScanValues(rest) {
+			out.add(scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
+		}
+		// invoking messageHits for the error text an older version kept in a finding, its defined below
+		for _, h := range messageHits(rest) {
+			out.add(scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
+		}
+		// going through each resource's manifest, parsed counts the bytes parsed, past manifestsCap the rest are read as text
+		var parsed int64
+		full := false
+		// broken is the first manifest that doesnt parse, its error is given back after every manifest is read
+		var broken error
 		for i, r := range s.GetResources() {
 			doc := []byte(r.GetManifestJson())
+			object := fmt.Sprintf("resource %d's manifest", i+1)
+			// invoking tooBig, its defined below, a manifest too big to parse is read as text
+			if over := tooBig(doc); over != "" {
+				bigDocs = append(bigDocs, object+" is "+over+notParsed)
+				asText(object, doc)
+				continue
+			}
+			if !full && parsed+int64(len(doc)) > manifestsCap {
+				full = true
+				bigDocs = append(bigDocs, fmt.Sprintf("the manifests from resource %d on are past %s together%s", i+1, mib(manifestsCap), notParsed))
+			}
+			if full {
+				asText(object, doc)
+				continue
+			}
+			parsed += int64(len(doc))
 			var m map[string]any
 			// checking if the manifest parses, one that doesnt is an error, never skipped as clean, and its text is left out
 			// invoking hiddenValue to find a value json.Unmarshal would drop, like a key given twice, as JSON is YAML, its defined below
-			h, err := hiddenValue(doc)
+			h, _, err := hiddenValue(doc)
 			if err != nil || json.Unmarshal(doc, &m) != nil {
-				return nil, "", fmt.Errorf("resource %d's manifest doesn't parse as JSON, so the snapshot wasn't scanned (content left out of this error, as it may hold secrets)", i+1)
+				if broken == nil {
+					broken = fmt.Errorf("resource %d's manifest doesn't parse as JSON, so the snapshot wasn't scanned (content left out of this error, as it may hold secrets)", i+1)
+				}
+				asText(object, doc)
+				continue
 			}
-			if err := hiddenError(h, fmt.Sprintf("resource %d's manifest", i+1)); err != nil {
-				return nil, "", err
+			if err := hiddenError(h, object); err != nil {
+				if broken == nil {
+					broken = err
+				}
+				asText(object, doc)
+				continue
 			}
 			// invoking scanObject, its defined below
-			hits = append(hits, scanObject(p, m)...)
+			scanObject(out, p, m)
 		}
-		return hits, "", nil
+		return "", bigDocs, broken
 	case ext == ".yaml" || ext == ".yml" || ext == ".json":
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, "", err
+		// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
+		raw, why, err := readCapped(target, snapshotCap)
+		if err != nil || why != "" {
+			return why, nil, err
+		}
+		// checking if its over textCap, if so its not parsed, invoking overText, its defined below
+		if int64(len(raw)) > textCap {
+			return overText(out, p, raw, true), nil, nil
 		}
 		// invoking textOf to decode UTF-16, a file thats not text is an error, as a manifest is text, its defined above
 		b, why := textOf(raw)
 		if why != "" {
-			return nil, "", fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: it's %s", why)
-		}
-		// invoking documents to split the file into objects and the values around them, its defined below
-		parts, err := documents(b)
-		// checking if the file doesnt parse, if so its an error, not a clean file
-		// invoking textLines to still find a value in its lines read as text, its defined below
-		if err != nil {
-			return textLines(p, b), "", err
+			return "", nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: it's %s", why)
 		}
 		// invoking commentHits to read every comment in the file as text, as a credential can be left in one, its defined below
 		// its the file's own lines, so a comment the parser drops, like one on a --- line or after a ..., is read too
-		hits := commentHits(p, b)
-		for _, pt := range parts {
+		// where the hits stood, so a file that doesnt parse is read again as lines alone
+		listed, more := len(out.hits), out.more
+		// scanPart scans one part as eachDocument gives it, so only one document's parse is held at a time
+		scanPart := func(pt docPart) {
+			// checking if its a document too big to parse, if so its lines are read as text
+			if pt.text != nil {
+				mark := len(out.hits)
+				textLines(out, p, pt.text)
+				for i := mark; i < len(out.hits); i++ {
+					out.hits[i].object = fmt.Sprintf("document %d, %s", pt.doc, out.hits[i].object)
+				}
+				return
+			}
 			// checking if its a document's anchor names and tags, if so each is scanned as a value
 			if pt.names != nil {
-				for _, h := range redact.ScanValues(pt.names) {
-					hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, an anchor or tag", pt.doc), path: "read as a value", why: h.Why})
+				read := redact.NewReading()
+				out.cut(read.Unread(pt.names)...)
+				for _, h := range read.ScanValues(pt.names) {
+					out.add(scanHit{file: p, object: fmt.Sprintf("document %d, an anchor or tag", pt.doc), path: "read as a value", why: h.Why})
 				}
-				continue
+				return
 			}
 			// checking if its an object, if so its scanned as one, the values around the objects are scanned as plain values
 			if pt.object != nil {
-				hits = append(hits, scanObject(p, pt.object)...)
-				continue
+				scanObject(out, p, pt.object)
+				return
 			}
 			// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
-			for _, h := range redact.ScanValues(pt.rest) {
-				hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
+			read := redact.NewReading()
+			out.cut(read.Unread(pt.rest)...)
+			for _, h := range read.ScanValues(pt.rest) {
+				out.add(scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
+			}
+			// invoking messageHits for the error text an older version kept in a snapshot's finding, its defined below
+			for _, h := range messageHits(pt.rest) {
+				out.add(scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
 			}
 		}
-		return hits, "", nil
+		// invoking eachDocument to parse and scan the file one document at a time, its defined below
+		big, docs, err := eachDocument(b, scanPart)
+		// checking if the file doesnt parse, if so its an error, not a clean file
+		// invoking textLines to still find a value in its lines read as text, its defined below
+		if err != nil {
+			out.back(p, listed, more)
+			textLines(out, p, b)
+			return "", nil, err
+		}
+		commentHits(out, p, b)
+		// checking if every document was too big to parse, if so the file wasnt parsed at all
+		whole := 0
+		for _, d := range big {
+			if d.name == "" {
+				whole++
+			}
+		}
+		if whole > 0 && whole == docs {
+			// invoking bigDocument to say why, pointing a snapshot's readable JSON to its .pb.zst, its defined below
+			return bigDocument(big[0], 0), nil, nil
+		}
+		var bigDocs []string
+		for _, d := range big {
+			if d.name != "" {
+				bigDocs = append(bigDocs, d.name+" is "+d.over+notParsed)
+				continue
+			}
+			bigDocs = append(bigDocs, bigDocument(d, d.n))
+		}
+		return "", bigDocs, nil
 	}
 	// checking if its the README.md or RESTORE.md an export writes, if so its not read, as the commands in them name secret-like keys and would be listed as values
 	if exportDoc(target) {
-		return nil, "the " + filepath.Base(target) + " export writes, its commands name secret-like keys", nil
+		return "the " + filepath.Base(target) + " export writes, its commands name secret-like keys", nil, nil
 	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return nil, "", err
+	// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
+	raw, why, err := readCapped(target, snapshotCap)
+	if err != nil || why != "" {
+		return why, nil, err
+	}
+	if int64(len(raw)) > textCap {
+		return overText(out, p, raw, false), nil, nil
 	}
 	// invoking textOf to decode UTF-16 and tell a file thats not text, its defined above
 	b, why := textOf(raw)
 	if why != "" {
-		return nil, why, nil
+		return why, nil, nil
+	}
+	// checking if its the .setdrift-export export writes, if so the fields SetDrift fills in itself are left out, invoking ownFields, its defined below
+	if filepath.Base(target) == kustomize.ExportInfoFile {
+		b = ownFields(b)
 	}
 	// invoking textLines to read its lines as text, its defined below
-	return textLines(p, b), "", nil
+	textLines(out, p, b)
+	return "", nil, nil
+}
+
+// ownField matches a top-level line of .setdrift-export, its key and its value, quoted or not
+var ownField = regexp.MustCompile(`^([A-Za-z]+): "?([^"]*)"?$`)
+
+// ownShapes are the fields of .setdrift-export SetDrift fills in itself, each with the one shape it writes, see kustomize.ExportInfo
+// a snapshot's id is random hex, so a random-looking value, and its file name ends in the id's first 4, the name's own check is in ownFields
+var ownShapes = map[string]*regexp.Regexp{
+	"snapshotId":      regexp.MustCompile(`^[0-9a-f]{32}$`),
+	"snapshot":        regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{6}Z-([A-Za-z0-9._-]+)-\d{3}-([0-9a-f]{4})\.pb(?:\.zst)?$`),
+	"kubeSystemUID":   regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
+	"exportedAt":      regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$`),
+	"setdriftVersion": regexp.MustCompile(`^(?:dev|v\d+\.\d+\.\d+(?:-rc\.\d+|-0\.\d{14}-[0-9a-f]{12})?(?:\+dirty)?)$`),
+}
+
+// ownFields takes the text of a .setdrift-export and gives it back with each line of a field SetDrift fills in itself blanked, when the value has the shape SetDrift writes
+// the snapshot's file name must also name the export's cluster and end in its id's first 4, so a value put there by hand is still read
+// every other line, and one whose value isnt the shape, is read as before, line numbers kept
+func ownFields(b []byte) []byte {
+	lines := strings.Split(string(b), "\n")
+	fields := map[string]string{}
+	for _, l := range lines {
+		if m := ownField.FindStringSubmatch(strings.TrimRight(l, "\r")); m != nil {
+			fields[m[1]] = m[2]
+		}
+	}
+	for i, l := range lines {
+		m := ownField.FindStringSubmatch(strings.TrimRight(l, "\r"))
+		if m == nil || ownShapes[m[1]] == nil {
+			continue
+		}
+		g := ownShapes[m[1]].FindStringSubmatch(m[2])
+		if g == nil {
+			continue
+		}
+		// checking if its the snapshot's file name, if so it names this export's cluster and id, as export writes it, invoking fileName, its defined in verifyreport.go
+		if m[1] == "snapshot" && (g[1] != fileName(fields["cluster"]) || !strings.HasPrefix(fields["snapshotId"], g[2]) || ownShapes["snapshotId"].FindString(fields["snapshotId"]) == "") {
+			continue
+		}
+		lines[i] = ""
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
+// overText takes a file over textCap, too big to parse, and gives back the hits in its lines and why it wasnt parsed
+// one thats not text isnt read, manifest says its a YAML or JSON file, so a snapshot's readable JSON is pointed to its .pb.zst
+func overText(out *scanOut, p string, raw []byte, manifest bool) string {
+	b, why := textOf(raw)
+	if why != "" {
+		return "over " + mib(textCap)
+	}
+	reason := "the file is over " + mib(textCap) + notParsed
+	if manifest && isSnapshot(b) {
+		reason += useZst
+	}
+	// a manifest's inline comments are read as for one thats parsed, invoking commentHits
+	if manifest {
+		commentHits(out, p, b)
+	}
+	textLines(out, p, b)
+	return reason
+}
+
+// inflatesPast tells if the zstd bytes b decompress to more than limit, counting them as they come and keeping none
+// one that doesnt decompress is left for snapshot.Parse to report
+func inflatesPast(b []byte, limit int64) bool {
+	dec, err := zstd.NewReader(bytes.NewReader(b), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxMemory(uint64(snapshot.MaxDecompressed)))
+	if err != nil {
+		return false
+	}
+	defer dec.Close()
+	n, err := io.CopyN(io.Discard, dec, limit+1)
+	return n > limit || errors.Is(err, zstd.ErrDecoderSizeExceeded)
+}
+
+// snapshotCap is the most scan reads of a .pb or .pb.zst, seal.MaxDecompressed, a variable for tests
+var snapshotCap int64 = seal.MaxDecompressed
+
+// textCap is the largest other file scan parses, parsing YAML or JSON takes many times its size, one over it up to snapshotCap is read as text
+var textCap int64 = 64 << 20
+
+// docCap is the largest YAML or JSON document scan parses, a Kubernetes object is at most about 1.5 MiB, etcd's limit
+var docCap int64 = 16 << 20
+
+// nodeCap is the most values a document scan parses may hold, each takes hundreds of bytes parsed, however short it is written
+var nodeCap = 1_000_000
+
+// manifestsCap is the most manifest bytes scan parses of one snapshot, past it they're read as text
+var manifestsCap int64 = 256 << 20
+
+// tooBig takes a YAML or JSON document and says why it isnt parsed, over docCap or nodeCap, empty when it is
+// the values are counted before parsing, as the parser builds them all before any can be counted
+// each needs a line break, a comma, an opening bracket, a colon, or a dash or ? before a space, so the count of those, a mapping's opening counted three times, is never far under
+// ones inside a string are counted too, which can only read a document as text that could have been parsed
+func tooBig(doc []byte) string {
+	if int64(len(doc)) > docCap {
+		return "over " + mib(docCap)
+	}
+	n, commas, colons := 0, 0, 0
+	for i, c := range doc {
+		switch c {
+		case ',':
+			n++
+			commas++
+		case ':':
+			n++
+			colons++
+		case '\n', '[':
+			n++
+		case '{':
+			// a mapping is itself, a key and a value, and costs the most parsed
+			n += 3
+		case '\r':
+			// a carriage return before a newline is one break, counted at the newline
+			if i+1 >= len(doc) || doc[i+1] != '\n' {
+				n++
+			}
+		case '-':
+			if i+1 < len(doc) && (doc[i+1] == ' ' || doc[i+1] == '\t') {
+				n++
+			}
+		case '?':
+			// a ? key opens a mapping too
+			if i+1 < len(doc) && (doc[i+1] == ' ' || doc[i+1] == '\t') {
+				n += 3
+			}
+		case 0x85:
+			// U+0085, a line break YAML reads
+			if i > 0 && doc[i-1] == 0xc2 {
+				n++
+			}
+		case 0xa8, 0xa9:
+			// U+2028 and U+2029, line breaks too
+			if i > 1 && doc[i-1] == 0x80 && doc[i-2] == 0xe2 {
+				n++
+			}
+		}
+	}
+	// a flow mapping's entry with no value, like {a,b}, is two values at one comma, so commas past the colons count twice
+	if n+max(commas-colons, 0) > nodeCap {
+		return fmt.Sprintf("over %d values", nodeCap)
+	}
+	return ""
+}
+
+// mib takes a cap and says it in MiB, like 64 MiB
+func mib(n int64) string { return strconv.FormatInt(n>>20, 10) + " MiB" }
+
+// bigDecompressed is the size of decompressed protobuf past which scan collects it the moment its parsed
+const bigDecompressed = 16 << 20
+
+// specialFile is why a pipe, socket or device isnt scanned
+const specialFile = "a special file, like a pipe, socket or device"
+
+// openScanned opens a file readCapped reads, a test swaps it to see what was opened
+var openScanned = os.OpenFile
+
+// readCapped takes a file and a cap and reads it whole, giving back why when its not read, a special file or one over the cap
+// the file a path resolves to is looked at first without opening it, so a device or pipe is never opened
+// then its opened once without following a link and without blocking, so a link swapped in between fails to open, and a pipe is never waited on
+// and its judged again by its open handle, so a device or pipe swapped in between is refused too
+func readCapped(p string, max int64) ([]byte, string, error) {
+	// checking if its a regular file before opening it, invoking os.Lstat so a link is judged as a link, scanFile gives the path links resolve to
+	if fi, err := os.Lstat(p); err != nil {
+		return nil, "", err
+	} else if !fi.Mode().IsRegular() {
+		return nil, specialFile, nil
+	}
+	f, err := openScanned(p, os.O_RDONLY|syscall.O_NONBLOCK|noFollow, 0)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	// checking if its not a regular file, if so its not read, as reading one could block or never end
+	if !fi.Mode().IsRegular() {
+		return nil, specialFile, nil
+	}
+	// invoking cappedRead to read it within the cap, its defined below
+	return cappedRead(f, fi.Size(), max)
+}
+
+// cappedRead takes an open file, the size it had, and a cap, and reads it, giving back why when its over the cap
+// one whose size is over the cap isnt read at all, and the read stops one byte past the cap, so a file that grows while its read still cant fill the memory
+func cappedRead(r io.Reader, size, max int64) ([]byte, string, error) {
+	if size > max {
+		return nil, "over " + mib(max), nil
+	}
+	// invoking readUpTo to read no more than one byte past the cap, its defined below
+	b, over, err := readUpTo(r, max)
+	if err != nil {
+		return nil, "", err
+	}
+	if over {
+		return nil, "over " + mib(max), nil
+	}
+	return b, "", nil
+}
+
+// readUpTo takes a reader and a cap and reads it to its end, giving back whether it held more than the cap, reading at most one byte past it
+func readUpTo(r io.Reader, max int64) ([]byte, bool, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, false, err
+	}
+	return b, int64(len(b)) > max, nil
 }
 
 // lineKey matches a line of a key and its value, key: value as YAML writes it or "key": value as JSON does, the key a plain name so its safe to show
@@ -418,76 +928,161 @@ func linePairs(t string) (any, bool) {
 // a comment is read too, the text after its #
 // a line of key: value is scanned under its key, a line of JSON with many keys key by key, a value: line under the name: line before it as an env var is, any other line as a plain value
 // a hit gives its line and rule, never the value, and an env var's name only when its a plain name
-func textLines(file string, b []byte) []scanHit {
-	var hits []scanHit
+func textLines(out *scanOut, file string, b []byte) {
+	// the lines are read as one object is, from one Reading
+	defer out.reading()()
 	prevName := ""
-	// invoking lineBreak to split on a carriage return too, as YAML does, its defined below
-	for i, line := range lineBreak.Split(string(b), -1) {
-		// taking off the indent, a comment's #, a list's dash and a trailing comma, so YAML and JSON lines read alike
-		// a comment is read as any other line, so an env var commented out keeps its name with its value
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "#") {
-			t = strings.TrimSpace(strings.TrimLeft(t, "#"))
+	// invoking eachLine to read one line at a time, on a carriage return too, as YAML does, its defined below
+	eachLine(b, "\r\n", func(i int, line []byte) {
+		// checking if the file's budget ran out, if so the line isnt judged and the file is said not to be checked whole
+		if out.spent() {
+			return
 		}
-		for strings.HasPrefix(t, "- ") || t == "-" {
-			t = strings.TrimSpace(strings.TrimPrefix(t, "-"))
-		}
-		t = strings.TrimSpace(strings.TrimSuffix(t, ","))
-		// checking if its blank, if so theres nothing to scan
-		if t == "" {
-			prevName = ""
-			continue
-		}
-		// invoking lineValue to read a flow mapping or list, or a quoted value, its defined below
-		v := lineValue(t)
-		// checking if its an env var as a flow mapping, if so its scanned as the list item
-		if m, ok := v.(map[string]any); ok && m["name"] != nil && m["value"] != nil {
-			v = []any{m}
-		}
-		name := ""
-		// checking if its a key and its value, if so the value is scanned under the key, a JSON object's opening brace before it is taken off
-		// invoking linePairs to read a line of JSON with many keys, as a minifier writes it, key by key, its defined above
-		var m []string
-		if _, text := v.(string); text {
-			if pv, ok := linePairs(t); ok {
-				v = pv
-			} else {
-				m = lineKey.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(t, "{")))
-			}
-		}
-		if m != nil {
-			key := m[1] + m[3]
-			val := lineValue(m[2] + m[4])
-			v = map[string]any{key: val}
-			// checking if its an env var's value after its name, if so its scanned as the list item
-			if key == "value" && prevName != "" {
-				v = []any{map[string]any{"name": prevName, "value": val}}
-			}
-			if s, ok := val.(string); ok && key == "name" && plainString.MatchString(s) {
-				name = s
-			}
-		}
-		prevName = name
-		// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
-		// the hit gives the line only, not the key, as a line of a file that doesnt parse may not be what it looks like
-		for _, h := range redact.ScanValues(v) {
-			hits = append(hits, scanHit{file: file, object: fmt.Sprintf("line %d", i+1), path: "read as text", why: h.Why})
-		}
-	}
-	return hits
+		// add lists a hit at this line, it gives the line only, not the key, as a line of a file that doesnt parse may not be what it looks like
+		prevName = textLine(out, line, prevName, func(why string) {
+			out.add(scanHit{file: file, object: fmt.Sprintf("line %d", i), path: "read as text", why: why})
+		})
+	})
 }
 
-// lineBreak matches a line break, a newline, a carriage return or both
-var lineBreak = regexp.MustCompile(`\r\n|\r|\n`)
+// textLine takes one line of any length and the env var name the line before gave, gives add each rule it hits, and gives back the name for the next
+func textLine(out *scanOut, line []byte, prevName string, add func(why string)) string {
+	// checking if the line is longer than longLine, like minified JSON, if so its read a window at a time, which is said, invoking longLineHits, its defined below
+	if len(line) > longLine {
+		out.cut("a line over " + strconv.Itoa(longLine>>10) + " KiB, read in pieces")
+		for _, why := range longLineHits(out, line) {
+			add(why)
+		}
+		return ""
+	}
+	// invoking redact.Unread for what the detector's limits leave of the line, and lineHits, its defined below
+	read := out.text()
+	out.cut(read.Unread(string(line))...)
+	found, name := lineHits(read, string(line), prevName)
+	for _, h := range found {
+		add(h.Why)
+	}
+	return name
+}
 
-// lineValue takes the value on a line of key: value and gives back what to scan, a flow mapping or list whose keys are all plain names as it parses, else the text without its quotes
+// eachLine takes a file and the bytes that end a line and gives fn each line and its number, one at a time
+// so a file of many short lines is never held split, a carriage return and newline together are one break
+func eachLine(b []byte, breaks string, fn func(n int, line []byte)) {
+	for n, rest := 1, b; ; n++ {
+		end := bytes.IndexAny(rest, breaks)
+		if end < 0 {
+			fn(n, rest)
+			return
+		}
+		fn(n, rest[:end])
+		next := end + 1
+		if rest[end] == '\r' && next < len(rest) && rest[next] == '\n' {
+			next++
+		}
+		rest = rest[next:]
+	}
+}
+
+// longLine is the longest line textLines parses whole, a longer one is read in windows of this size, each overlapping the one before by lineOverlap
+const (
+	longLine    = 64 << 10
+	lineOverlap = 4 << 10
+)
+
+// longLineHits takes a line too long to parse whole and gives back each rule a window of it hits, once each
+// a window is read as a line, as keys and values, and as one plain value
+func longLineHits(out *scanOut, line []byte) []string {
+	var whys []string
+	seen := map[string]bool{}
+	for at := 0; ; at += longLine - lineOverlap {
+		w := string(line[at:min(at+longLine, len(line))])
+		read := out.text()
+		out.cut(read.Unread(w)...)
+		found, _ := lineHits(read, w, "")
+		// a window can start mid-object, so its keys are read as if it opened one
+		if pairs, ok := linePairs("{" + w); ok {
+			found = append(found, read.ScanValues(pairs)...)
+		}
+		// a window of no keys and values was read as one plain value by lineHits already
+		if jsonPair.MatchString(w) {
+			found = append(found, read.ScanValues(w)...)
+		}
+		for _, h := range found {
+			// a window starts and ends mid-value, so it never parses as JSON, the keys and values in it are what tell
+			if h.Why == redact.UnparsedWhy {
+				continue
+			}
+			if !seen[h.Why] {
+				seen[h.Why] = true
+				whys = append(whys, h.Why)
+			}
+		}
+		if at+longLine >= len(line) {
+			return whys
+		}
+	}
+}
+
+// lineHits takes the Reading the line is read from, a line and the env var name the line before gave, and gives back the line's hits and the name it gives the next
+func lineHits(read *redact.Reading, line, prevName string) ([]redact.Hit, string) {
+	// taking off the indent, a comment's #, a list's dash and a trailing comma, so YAML and JSON lines read alike
+	// a comment is read as any other line, so an env var commented out keeps its name with its value
+	t := strings.TrimSpace(line)
+	if strings.HasPrefix(t, "#") {
+		t = strings.TrimSpace(strings.TrimLeft(t, "#"))
+	}
+	for strings.HasPrefix(t, "- ") || t == "-" {
+		t = strings.TrimSpace(strings.TrimPrefix(t, "-"))
+	}
+	t = strings.TrimSpace(strings.TrimSuffix(t, ","))
+	// checking if its blank, if so theres nothing to scan
+	if t == "" {
+		return nil, ""
+	}
+	// invoking lineValue to read a flow mapping or list, or a quoted value, its defined below
+	v := lineValue(t)
+	// checking if its an env var as a flow mapping, if so its scanned as the list item
+	if m, ok := v.(map[string]any); ok && m["name"] != nil && m["value"] != nil {
+		v = []any{m}
+	}
+	name := ""
+	// checking if its a key and its value, if so the value is scanned under the key, a JSON object's opening brace before it is taken off
+	// invoking linePairs to read a line of JSON with many keys, as a minifier writes it, key by key, its defined above
+	var m []string
+	if _, text := v.(string); text {
+		if pv, ok := linePairs(t); ok {
+			v = pv
+		} else {
+			m = lineKey.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(t, "{")))
+		}
+	}
+	if m != nil {
+		key := m[1] + m[3]
+		val := lineValue(m[2] + m[4])
+		v = map[string]any{key: val}
+		// checking if its an env var's value after its name, if so its scanned as the list item
+		if key == "value" && prevName != "" {
+			v = []any{map[string]any{"name": prevName, "value": val}}
+		}
+		if s, ok := val.(string); ok && key == "name" && plainString.MatchString(s) {
+			name = s
+		}
+	}
+	// invoking ScanValues, its defined in pkg/redact/reading.go
+	return read.ScanValues(v), name
+}
+
+// lineValue takes the value on a line of key: value and gives back what to scan, a flow mapping or list whose keys are all plain names and whose parse drops no value, as it parses, else the text without its quotes
 func lineValue(s string) any {
 	s = strings.TrimSpace(s)
 	// checking if its a flow mapping or list, if so its parsed, a key that isnt a plain name could be the value, so then its scanned as text
 	if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
 		var v any
 		if yaml.Unmarshal([]byte(s), &v) == nil && plainKeys(v) {
-			return v
+			// checking if the parse dropped a value, like a key given twice, invoking hiddenValue, its defined below, if so its read as text, which keeps both
+			if h, _, err := hiddenValue([]byte(s)); err == nil && h.why == 0 {
+				return v
+			}
 		}
 	}
 	// checking if its quoted, if so the quotes are taken off
@@ -520,18 +1115,74 @@ func plainKeys(v any) bool {
 // an anchor defined outside the objects, or a key of a list beside its items, is in a document's rest
 // comments arent in a part, commentHits reads them from the file's lines
 // names are a document's anchor names and tags, which the parse drops, given in a part of their own
+// text is a document too big to parse, its bytes, to be read line by line
 type docPart struct {
 	object map[string]any
 	rest   any
 	names  []any
+	text   []byte
 	doc    int
 }
 
-// documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests, and each document's values around them
-// it gives back an error when a document doesnt parse, like one with a duplicate key or a tab in its indentation, so its never counted as clean
-// the error says the document and line only, as the parser's own text can quote a value
+// documents takes a file of YAML or JSON and gives back its parts as eachDocument does, an error when a document is too big to parse
 func documents(b []byte) ([]docPart, error) {
 	var out []docPart
+	// invoking eachDocument, its defined below
+	big, _, err := eachDocument(b, func(pt docPart) { out = append(out, pt) })
+	if err != nil {
+		return nil, err
+	}
+	// checking for a document too big to parse, a manifest inside one is scanned from the parsed snapshot, which holds it to the same bound
+	if len(big) > 0 && big[0].name == "" {
+		return nil, fmt.Errorf("can't be read as JSON, so it wasn't scanned: document %d is %s", big[0].n, big[0].over)
+	}
+	return out, nil
+}
+
+// bigDoc is a document too big to parse, its number, why, and whether it reads as a SetDrift snapshot
+type bigDoc struct {
+	n    int
+	over string
+	// name is the manifest inside a document thats too big, empty when its the document
+	name     string
+	snapshot bool
+}
+
+// notParsed ends each reason something too big to parse gives, so a file named on its own says it as it is
+const notParsed = ", not parsed, only read line by line as text"
+
+// useZst points a snapshot's readable JSON to the compressed snapshot, which holds the same
+const useZst = ", scan its .pb.zst instead"
+
+// snapshotSchema matches the schema version a SetDrift snapshot names, in JSON or YAML
+var snapshotSchema = regexp.MustCompile(`schemaVersion["']?\s*:\s*["']?setdrift\.snapshot\.v1`)
+
+// isSnapshot takes a document and tells if it names a SetDrift snapshot's schema in its first or last 4 KiB, sorted keys put it last
+func isSnapshot(doc []byte) bool {
+	const span = 4 << 10
+	return snapshotSchema.Match(doc[:min(len(doc), span)]) || snapshotSchema.Match(doc[max(len(doc)-span, 0):])
+}
+
+// bigDocument takes a document too big to parse and its number, 0 when its the file's only document, and gives the reason
+// a snapshot's readable JSON, by its schema, is pointed to the .pb.zst
+func bigDocument(d bigDoc, n int) string {
+	doc := "the document"
+	if n > 0 {
+		doc = fmt.Sprintf("document %d", n)
+	}
+	reason := doc + " is " + d.over + notParsed
+	if d.snapshot {
+		reason += useZst
+	}
+	return reason
+}
+
+// eachDocument takes a file of YAML or JSON and gives fn the objects in it, a list's items, and a readable snapshot's manifests, and each document's values around them
+// it parses one document at a time and gives fn its parts before reading the next, so only one document's parse is held at once
+// a document too big to parse, by tooBig, is given to fn as text and its number is given back in big, docs counts the documents that arent blank
+// it gives back an error when a document doesnt parse, like one with a duplicate key or a tab in its indentation, so its never counted as clean
+// the error says the document and line only, as the parser's own text can quote a value
+func eachDocument(b []byte, fn func(docPart)) (big []bigDoc, docs int, err error) {
 	// the yaml reader splits the file on the --- delimiter as export does, JSON is one document
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(b)))
 	// reading one document at a time, n counts them for the error messages
@@ -539,104 +1190,126 @@ func documents(b []byte) ([]docPart, error) {
 		doc, err := reader.Read()
 		// checking if the documents ran out, if so were done
 		if errors.Is(err, io.EOF) {
-			return out, nil
+			return big, docs, nil
 		}
 		// checking for any other error, its left out too, as a bad --- line is quoted in it
 		if err != nil {
-			return nil, unreadable(n, 0)
+			return nil, docs, unreadable(n, 0)
 		}
 		// checking if the document is blank or only tabs and spaces, if so its skipped
 		if len(bytes.TrimSpace(doc)) == 0 {
 			continue
 		}
-		var v any
-		// checking if the document parses, the parser's error is left out, invoking parseError for one that doesnt, its defined below
-		if err := yaml.Unmarshal(doc, &v); err != nil {
-			return nil, unreadable(n, parseLine(err))
-		}
-		// invoking hiddenValue to find a value the parse dropped, its defined below
-		// a key given twice, a merge that hides a value and a document after a bare ... each drop one, a << *anchor overridden by a key of its own doesnt
-		h, err := hiddenValue(doc)
-		if err != nil {
-			return nil, unreadable(n, h.line)
-		}
-		// invoking hiddenError to say what was dropped, its defined below
-		if err := hiddenError(h, fmt.Sprintf("document %d", n)); err != nil {
-			return nil, err
-		}
-		// invoking nodeNames to read the anchor names and tags the parse drops, its defined below
-		if names := nodeNames(doc); len(names) > 0 {
-			out = append(out, docPart{names: names, doc: n})
-		}
-		// checking if its an object, a document thats a list or a plain value holds no object, all of it is scanned as values
-		m, ok := v.(map[string]any)
-		if !ok {
-			out = append(out, docPart{rest: v, doc: n})
+		docs++
+		// checking if the document is too big to parse, if so its given as text, invoking tooBig, its defined above
+		if over := tooBig(doc); over != "" {
+			big = append(big, bigDoc{n: n, over: over, snapshot: isSnapshot(doc)})
+			fn(docPart{text: doc, doc: n})
 			continue
 		}
-		// checking if its a list or a readable snapshot, if so its items or manifests are the objects
-		// rest is the document with each object taken out, a copy, so the keys beside them are scanned too
-		items, isList := m["items"].([]any)
-		resources, isSnapshot := m["resources"].([]any)
-		rest := maps.Clone(m)
-		switch {
-		case isList:
-			// keeping each item thats an object, and any other item in rest
-			var others []any
-			for _, it := range items {
-				if im, ok := it.(map[string]any); ok {
-					out = append(out, docPart{object: im, doc: n})
-				} else {
-					others = append(others, it)
-				}
-			}
-			rest["items"] = others
-		case isSnapshot && m["kind"] == nil:
-			// keeping each resource's manifest, and the rest of each resource in rest
-			// a manifest given as manifestJson, the protobuf field's JSON name, is parsed as one, as snapshot.Parse reads it
-			var rs []any
-			for i, r := range resources {
-				if rm, ok := r.(map[string]any); ok {
-					if mm, ok := rm["manifest"].(map[string]any); ok {
-						out = append(out, docPart{object: mm, doc: n})
-						rm = maps.Clone(rm)
-						delete(rm, "manifest")
-						r = rm
-					}
-					if js, ok := rm["manifestJson"].(string); ok && js != "" {
-						var mm map[string]any
-						// invoking hiddenValue to refuse a key given twice, as for a protobuf snapshot's manifest, its defined below
-						h, err := hiddenValue([]byte(js))
-						if err != nil || json.Unmarshal([]byte(js), &mm) != nil || mm == nil {
-							return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d, resource %d's manifestJson doesn't parse as a JSON object (content left out of this error, as it may hold secrets)", n, i+1)
-						}
-						if err := hiddenError(h, fmt.Sprintf("document %d, resource %d's manifestJson", n, i+1)); err != nil {
-							return nil, err
-						}
-						out = append(out, docPart{object: mm, doc: n})
-						rm = maps.Clone(rm)
-						delete(rm, "manifestJson")
-						r = rm
-					}
-				}
-				rs = append(rs, r)
-			}
-			rest["resources"] = rs
-		case m["kind"] != nil:
-			out = append(out, docPart{object: m, doc: n})
-			continue
+		// invoking oneDocument to parse it and give fn its parts, its defined below
+		if err := oneDocument(doc, n, fn, func(over, name string) { big = append(big, bigDoc{n: n, over: over, name: name}) }); err != nil {
+			return nil, docs, err
 		}
-		out = append(out, docPart{rest: rest, doc: n})
 	}
 }
 
-// nodeNames takes a document and gives back its anchor names and tags, a tag without its ! marks, the standard !! tags left out
-// the parse keeps neither, so a credential written as one would be dropped unread
-func nodeNames(doc []byte) []any {
-	var root yamlv3.Node
-	if yamlv3.Unmarshal(doc, &root) != nil {
+// oneDocument takes a document, its number and fn, and gives fn its parts, an error when it doesnt parse
+// big is told each string in it that holds a manifest too big to parse
+func oneDocument(doc []byte, n int, fn func(docPart), big func(over, name string)) error {
+	var v any
+	// checking if the document parses, the parser's error is left out, invoking parseError for one that doesnt, its defined below
+	if err := yaml.Unmarshal(doc, &v); err != nil {
+		return unreadable(n, parseLine(err))
+	}
+	// invoking hiddenValue to find a value the parse dropped, its defined below
+	// a key given twice, a merge that hides a value and a document after a bare ... each drop one, a << *anchor overridden by a key of its own doesnt
+	h, root, err := hiddenValue(doc)
+	if err != nil {
+		return unreadable(n, h.line)
+	}
+	// invoking hiddenError to say what was dropped, its defined below
+	if err := hiddenError(h, fmt.Sprintf("document %d", n)); err != nil {
+		return err
+	}
+	// invoking nodeNames to read the anchor names and tags the parse drops, its defined below
+	if names := nodeNames(root); len(names) > 0 {
+		fn(docPart{names: names, doc: n})
+	}
+	// checking if its an object, a document thats a list or a plain value holds no object, all of it is scanned as values
+	m, ok := v.(map[string]any)
+	if !ok {
+		fn(docPart{rest: v, doc: n})
 		return nil
 	}
+	// checking if its a list or a readable snapshot, if so its items or manifests are the objects
+	// rest is the document with each object taken out, a copy, so the keys beside them are scanned too
+	items, isList := m["items"].([]any)
+	resources, isSnapshot := m["resources"].([]any)
+	rest := maps.Clone(m)
+	switch {
+	case isList:
+		// keeping each item thats an object, and any other item in rest
+		var others []any
+		for _, it := range items {
+			if im, ok := it.(map[string]any); ok {
+				fn(docPart{object: im, doc: n})
+			} else {
+				others = append(others, it)
+			}
+		}
+		rest["items"] = others
+	case isSnapshot && m["kind"] == nil:
+		// keeping each resource's manifest, and the rest of each resource in rest
+		// a manifest given as manifestJson, the protobuf field's JSON name, is parsed as one, as snapshot.Parse reads it
+		var rs []any
+		for i, r := range resources {
+			if rm, ok := r.(map[string]any); ok {
+				if mm, ok := rm["manifest"].(map[string]any); ok {
+					fn(docPart{object: mm, doc: n})
+					rm = maps.Clone(rm)
+					delete(rm, "manifest")
+					r = rm
+				}
+				js, ok := rm["manifestJson"].(string)
+				// checking if the string, its escapes undone, is too big to parse, invoking tooBig, if so its given as text
+				if ok && tooBig([]byte(js)) != "" {
+					fn(docPart{text: []byte(js), doc: n})
+					big(tooBig([]byte(js)), fmt.Sprintf("document %d, resource %d's manifestJson", n, i+1))
+					rm = maps.Clone(rm)
+					delete(rm, "manifestJson")
+					r, ok = rm, false
+				}
+				if ok && js != "" {
+					var mm map[string]any
+					// invoking hiddenValue to refuse a key given twice, as for a protobuf snapshot's manifest, its defined below
+					h, _, err := hiddenValue([]byte(js))
+					if err != nil || json.Unmarshal([]byte(js), &mm) != nil || mm == nil {
+						return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d, resource %d's manifestJson doesn't parse as a JSON object (content left out of this error, as it may hold secrets)", n, i+1)
+					}
+					if err := hiddenError(h, fmt.Sprintf("document %d, resource %d's manifestJson", n, i+1)); err != nil {
+						return err
+					}
+					fn(docPart{object: mm, doc: n})
+					rm = maps.Clone(rm)
+					delete(rm, "manifestJson")
+					r = rm
+				}
+			}
+			rs = append(rs, r)
+		}
+		rest["resources"] = rs
+	case m["kind"] != nil:
+		fn(docPart{object: m, doc: n})
+		return nil
+	}
+	fn(docPart{rest: rest, doc: n})
+	return nil
+}
+
+// nodeNames takes a document's node tree and gives back its anchor names and tags, a tag without its ! marks, the standard !! tags left out
+// the parse keeps neither, so a credential written as one would be dropped unread
+func nodeNames(root *yamlv3.Node) []any {
 	var out []any
 	var walk func(*yamlv3.Node)
 	// walking each node, an alias isnt followed, its anchor is read where its defined
@@ -652,53 +1325,56 @@ func nodeNames(doc []byte) []any {
 			walk(c)
 		}
 	}
-	walk(&root)
+	walk(root)
 	return out
 }
+
+// commentSpan is the least of a later # on a line that commentHits reads on its own
+const commentSpan = 256
 
 // commentHits takes a YAML or JSON file that parsed and gives back the hits in its comments, each comment's text read as a line of text by textLines
 // its the file's own lines, not what the parser keeps, so no comment is missed, one on a --- line, after a ..., or inside a flow collection
 // a # starts a comment at the start of a line, after a space, tab or line break, or anywhere on a line that starts --- or ..., a # inside a quoted value is read too, which can list a value twice but never misses one
-func commentHits(file string, b []byte) []scanHit {
-	lines := strings.Split(string(b), "\n")
-	// view is the file with each line replaced by its comment, or blank, so the comments are read together, a name on one line with the value on the next
-	view := make([]string, len(lines))
-	var hits []scanHit
-	seen := map[[2]string]bool{}
-	// add takes the hits textLines gave and the line they are on, 0 to take the line each hit gives, as line N
-	add := func(hs []scanHit, line int) {
-		for _, h := range hs {
-			n := strconv.Itoa(line)
-			if line == 0 {
-				n = strings.TrimPrefix(h.object, "line ")
-			}
-			key := [2]string{n, h.why}
-			// checking if the line gave this rule already, if so its listed once
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			hits = append(hits, scanHit{file: file, object: "line " + n + ", a comment", path: h.path, why: h.why})
+func commentHits(out *scanOut, file string, b []byte) {
+	// the comments are read as one object is, from one Reading
+	defer out.reading()()
+	// prevName carries a name on one line to the value on the next, as the comments are read together
+	prevName := ""
+	eachLine(b, "\n", func(n int, raw []byte) {
+		// checking if the file's budget ran out, if so the line isnt judged
+		if out.spent() {
+			return
 		}
-	}
-	for i, line := range lines {
+		line := string(raw)
 		// invoking commentStarts to find each # that could start a comment, its defined below
 		starts := commentStarts(line)
 		if len(starts) == 0 {
-			continue
+			prevName = ""
+			return
 		}
-		view[i] = line[starts[0]:]
+		// add lists each rule the line's comments give once
+		seen := map[string]bool{}
+		add := func(why string) {
+			if !seen[why] {
+				seen[why] = true
+				out.add(scanHit{file: file, object: fmt.Sprintf("line %d, a comment", n), path: "read as text", why: why})
+			}
+		}
 		// going through any later # on the line, the text after each read on its own, as an earlier one could be in a quoted value
-		for _, at := range starts[1:] {
-			// invoking textLines, its defined above
-			add(textLines(file, []byte(line[at:])), i+1)
+		// each is read up to the next, and no less than commentSpan, so a line of many is read in time that grows with its length, not its square
+		for k := 1; k < len(starts); k++ {
+			end := len(line)
+			if k+1 < len(starts) {
+				end = min(len(line), max(starts[k+1], starts[k]+commentSpan))
+			}
+			// invoking textLine, its defined above
+			textLine(out, []byte(line[starts[k]:end]), "", add)
 		}
-	}
-	// invoking textLines to read the comments together, each hit gives its line
-	for _, h := range textLines(file, []byte(strings.Join(view, "\n"))) {
-		add([]scanHit{h}, 0)
-	}
-	return hits
+		// the comment from the first #, split on a carriage return as textLines splits
+		eachLine([]byte(line[starts[0]:]), "\r", func(_ int, part []byte) {
+			prevName = textLine(out, part, prevName, add)
+		})
+	})
 }
 
 // commentStarts takes a line and gives back where each # in it could start a comment
@@ -729,56 +1405,64 @@ func commentStarts(line string) []int {
 
 // snapshotRest takes a snapshot file and the snapshot it parsed to, and gives back its values outside the manifests, so they are scanned too
 // JSON is read again by documents, which refuses a key given twice anywhere in it, as the decoder keeps only the last
-// protobuf is the parsed snapshot as JSON, with each manifest left out
-func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (any, error) {
+// protobuf is the parsed snapshot as JSON, with each manifest left out, one over textCap is given back as unparsed bytes to read as text
+func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (rest any, unparsed []byte, err error) {
 	// checking if its the JSON, as snapshot.Parse tells it
 	if t := bytes.TrimSpace(b); !snapshot.IsCompressed(b) && len(t) > 0 && t[0] == '{' {
 		// invoking documents, its defined below
 		parts, err := documents(b)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var rest []any
 		for _, pt := range parts {
 			// checking if its a manifest, if so its scanned from the parsed snapshot instead
-			if pt.object == nil && pt.names == nil {
+			if pt.object == nil && pt.names == nil && pt.text == nil {
 				rest = append(rest, pt.rest)
 			}
 		}
 		// checking if its one document, as JSON is, if so its paths start at its root
 		if len(rest) == 1 {
-			return rest[0], nil
+			return rest[0], nil, nil
 		}
-		return rest, nil
+		return rest, nil, nil
 	}
-	c, _ := proto.Clone(s).(*snapshotv1alpha1.Snapshot)
-	for _, r := range c.GetResources() {
-		r.ManifestJson = ""
+	// each manifest is left out by clearing it and putting it back after, not by copying the snapshot, which would copy every manifest
+	manifests := make([]string, len(s.GetResources()))
+	for i, r := range s.GetResources() {
+		manifests[i], r.ManifestJson = r.GetManifestJson(), ""
 	}
-	j, err := protojson.Marshal(c)
+	defer func() {
+		for i, r := range s.GetResources() {
+			r.ManifestJson = manifests[i]
+		}
+	}()
+	if int64(proto.Size(s)) > textCap {
+		raw, err := proto.Marshal(s)
+		if err != nil {
+			return nil, nil, errors.New("doesn't encode, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+		}
+		return nil, raw, nil
+	}
+	j, err := protojson.Marshal(s)
 	if err != nil {
-		return nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+		return nil, nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 	}
 	var v any
 	if err := json.Unmarshal(j, &v); err != nil {
-		return nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+		return nil, nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 	}
-	return v, nil
+	return v, nil, nil
 }
 
-// protobufHidden takes a snapshot file and the snapshot it parsed to, and gives back an error when its protobuf and the parse hid a value, nil for the JSON
+// protobufHidden takes a snapshot file, its protobuf decompressed, and the snapshot it parsed to, and gives back an error when its protobuf and the parse hid a value, nil for the JSON
 // a field given twice keeps only its last value, and a field this version doesnt know isnt written as JSON, so neither would be scanned
-func protobufHidden(b []byte, s *snapshotv1alpha1.Snapshot) error {
-	raw := b
-	// checking if its zstd, if so its the protobuf inside thats checked, invoking snapshot.Decompress, its defined in pkg/snapshot/seal.go
+func protobufHidden(b, raw []byte, s *snapshotv1alpha1.Snapshot) error {
+	// checking if its zstd, if so its the protobuf inside thats checked
 	// a skippable frame, or a frame after the first, could hold a value the scan wouldnt read, so its one frame only, as Compress writes, invoking oneFrame, its defined in snapshotwire.go
 	if snapshot.IsCompressed(b) {
 		if !oneFrame(b) {
 			return errors.New("can't be read as a snapshot, so it wasn't scanned: its zstd isn't one frame, as setdrift writes it, and the rest wouldn't be read (content left out of this error, as it may hold secrets)")
-		}
-		var err error
-		if raw, err = snapshot.Decompress(b); err != nil {
-			return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 	} else if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '{' {
 		return nil
@@ -851,24 +1535,24 @@ const (
 	hiddenDocument
 )
 
-// hiddenValue takes a document that parses and gives back the first value the parse dropped, a zero hidden when it dropped none
+// hiddenValue takes a document that parses and gives back the first value the parse dropped, a zero hidden when it dropped none, and its node tree
 // sigs.k8s.io/yaml reads keys YAML 1.1 style and turns each into a JSON string, so 1 and 0x1, or true and yes, are one key there, and the value of the first is dropped
 // a merged key a key of its own or a later merge overrides drops a value too, unless it came from an alias under the same JSON and yaml v2 key, as its anchor is scanned where its defined
 // thats so whether the anchor is in an object or not, as documents gives back the values around the objects to scan too
 // it gives back an error, and the line from it, when the document doesnt parse as a node
-func hiddenValue(doc []byte) (hidden, error) {
+func hiddenValue(doc []byte) (hidden, *yamlv3.Node, error) {
 	dec := yamlv3.NewDecoder(bytes.NewReader(doc))
 	var root yamlv3.Node
 	// checking if the document parses as a node too, one of only comments holds none
 	if err := dec.Decode(&root); errors.Is(err, io.EOF) {
-		return hidden{}, nil
+		return hidden{}, &root, nil
 	} else if err != nil {
-		return hidden{line: parseLine(err)}, err
+		return hidden{line: parseLine(err)}, nil, err
 	}
 	// checking if another document follows a bare ..., the parse reads only the first
 	var next yamlv3.Node
 	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
-		return hidden{why: hiddenDocument}, nil
+		return hidden{why: hiddenDocument}, &root, nil
 	}
 	w := &keyWalk{json: map[*yamlv3.Node][2]string{}, keys: map[*yamlv3.Node]map[string]string{}}
 	var h hidden
@@ -889,9 +1573,9 @@ func hiddenValue(doc []byte) (hidden, error) {
 		return nil
 	}
 	if err := walk(&root); err != nil {
-		return hidden{}, err
+		return hidden{}, nil, err
 	}
-	return h, nil
+	return h, &root, nil
 }
 
 // keyWalk keeps the JSON key and yaml v2 key of each key node and the keys of each mapping, so an anchor used many times is worked out once
@@ -1067,7 +1751,7 @@ func (w *keyWalk) jsonKey(k *yamlv3.Node) (string, string, error) {
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace
-func scanObject(file string, m map[string]any) []scanHit {
+func scanObject(out *scanOut, file string, m map[string]any) {
 	kind, _ := m["kind"].(string)
 	meta, _ := m["metadata"].(map[string]any)
 	ns, _ := meta["namespace"].(string)
@@ -1080,16 +1764,72 @@ func scanObject(file string, m map[string]any) []scanHit {
 	if ns != "" {
 		object = kind + " " + ns + "/" + name
 	}
-	var hits []scanHit
-	// invoking redact.Scan to find the values, its defined in pkg/redact/embedded.go
-	for _, h := range redact.Scan(m) {
-		hits = append(hits, scanHit{file: file, object: object, path: h.Path, why: h.Why})
+	// one Reading for the object, what Unread and Scan inflate is taken from it, its defined in pkg/redact/reading.go
+	// checking if the file's budget ran out, if so the object isnt judged and the file is said not to be checked whole, its defined below
+	if out.spent() {
+		return
+	}
+	read := redact.NewReading()
+	out.cut(read.Unread(m)...)
+	seen := map[string]bool{}
+	for _, h := range read.Scan(m) {
+		seen[h.Path] = true
+		out.add(scanHit{file: file, object: object, path: h.Path, why: h.Why})
+	}
+	// invoking metadataHits for the annotation and label values, judged as on a ConfigMap, as the redactor skips some kinds whole, its defined below
+	for _, h := range metadataHits(m) {
+		if !seen[h.Path] {
+			seen[h.Path] = true
+			out.add(scanHit{file: file, object: object, path: h.Path, why: h.Why})
+		}
+	}
+}
+
+// metadataHits takes an object and gives back a hit for each annotation or label value the redactor would replace on a ConfigMap with the same metadata
+// the redactor reads only unmistakable credentials in a kind it leaves alone, like a CRD, so a credential an older version or a person left in its annotations would scan clean
+// its what untrusted.Snapshot hides, so a value diff, snapshot json and translate never show is one scan lists
+func metadataHits(m map[string]any) []redact.Hit {
+	// invoking metadataOnly to build the ConfigMap, its defined in internal/untrusted/untrusted.go
+	stub := untrusted.MetadataOnly(m)
+	if stub == nil {
+		return nil
+	}
+	// invoking redact.Scan, its defined in pkg/redact/embedded.go
+	return redact.Scan(stub)
+}
+
+// messageWhy is the rule a finding's message is listed under when it holds a credential
+const messageWhy = "error text in a finding that holds a credential"
+
+// messageHits takes a snapshot's values outside its manifests and gives back a hit for each finding message redact.Message would change
+// an older version wrote an error a cluster gave into a finding as it came, and the error can quote a token, like a bearer token shaped as an ID
+// its what untrusted.Snapshot hides in messages, the findings are the snapshot's own and each resource's
+func messageHits(rest any) []redact.Hit {
+	var hits []redact.Hit
+	// each takes a list of findings and where it is
+	each := func(v any, path string) {
+		fs, _ := v.([]any)
+		for i, f := range fs {
+			fm, _ := f.(map[string]any)
+			msg, ok := fm["message"].(string)
+			// invoking redact.Message, its defined in pkg/redact/message.go
+			if ok && redact.Message(msg) != msg {
+				hits = append(hits, redact.Hit{Path: fmt.Sprintf("%s[%d].message", path, i), Why: messageWhy})
+			}
+		}
+	}
+	root, _ := rest.(map[string]any)
+	each(root["findings"], "findings")
+	rs, _ := root["resources"].([]any)
+	for i, r := range rs {
+		rm, _ := r.(map[string]any)
+		each(rm["findings"], fmt.Sprintf("resources[%d].findings", i))
 	}
 	return hits
 }
 
 // writeScan writes the hits grouped by rule, each with its file, object and path, the rules and hits in a fixed order
-func writeScan(w io.Writer, hits []scanHit) {
+func writeScan(w io.Writer, hits []scanHit, more int, moreIn []string) {
 	slices.SortFunc(hits, func(a, b scanHit) int {
 		// ordering by rule, then file, object and path
 		return strings.Compare(a.why+"\x00"+a.file+"\x00"+a.object+"\x00"+a.path, b.why+"\x00"+b.file+"\x00"+b.object+"\x00"+b.path)
@@ -1106,7 +1846,16 @@ func writeScan(w io.Writer, hits []scanHit) {
 			fmt.Fprintln(w, h.why)
 			last = h.why
 		}
-		fmt.Fprintf(w, "  %s  %s  %s\n", h.file, h.object, h.path)
+		// invoking redact.SafePath so a file whose name holds a credential isnt shown with it, its defined in pkg/redact/label.go
+		fmt.Fprintf(w, "  %s  %s  %s\n", shownPath(h.file), shownPath(h.object), h.path)
+	}
+	// checking if the list stopped at maxHits, if so the rest are counted here, and each file holding one is named
+	if more > 0 {
+		shown := make([]string, len(moreIn))
+		for i, f := range moreIn {
+			shown[i] = shownPath(f)
+		}
+		fmt.Fprintf(w, "\n%d more not listed, fix these and scan again. They're in %s\n", more, strings.Join(shown, ", "))
 	}
 }
 

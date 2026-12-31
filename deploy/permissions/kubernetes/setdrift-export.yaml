@@ -1,5 +1,6 @@
 # grants the Kubernetes permissions setdrift export and diff use across the cluster, docs/cli/permissions/kubernetes.md explains them
-# get and list on every type, Secrets included, whose values SetDrift drops as soon as it reads them
+# get and list on every type, Secrets included, whose values SetDrift drops in memory as it reads them
+# the role itself lets whoever holds it read every Secret's value, with kubectl or anything else
 # applying it looks like this
 #
 #   kubectl apply -f setdrift-export.yaml

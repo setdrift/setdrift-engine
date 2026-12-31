@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -29,9 +30,6 @@ import (
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
-
-// snapshotsDir is the folder in the export's root where setdrift export puts its snapshot, beside clusters/
-const snapshotsDir = "snapshots"
 
 // SourcePlatform takes the capability map and what the export recorded, and gives back the platform whose directory the export's platform set is, Unknown when it recorded none
 func SourcePlatform(m *capability.Map, info *kustomize.ExportInfo) platform.Distribution {
@@ -57,12 +55,15 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	if info != nil {
 		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
 		known.NetworkPolicyVersions, known.NetworkPolicySettings = info.NetworkPolicyVersions, info.NetworkPolicySettings
+		known.KubernetesVersion = info.KubernetesVersion
 	}
+	known.Zones, known.ZonesRead = shape.AvailabilityZones, shape.Nodes > 0
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
+	known.LBCScheme = shape.LBCScheme
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
-	known.PodIdentity = shape.PodIdentity
+	known.PodIdentity, known.StorageClasses = shape.PodIdentity, shape.StorageClasses
 	// invoking allBuilt for whether the export builds every Ingress the snapshot holds, its defined below
 	// the export leaves some out, with --unmanaged-only, reference-only in redacted/, or the platform's and hooks', and a member it doesn't build is one the translation can't read
 	known.IngressesKnown = shape.IngressesKnown && allBuilt(shape.Ingresses, objs)
@@ -74,6 +75,10 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	if known.Held, err = heldObjects(root); err != nil {
 		return known, err
 	}
+	// invoking untrusted.Objects to put them through the redactor too, as the export's other objects are, its defined in internal/untrusted/untrusted.go
+	if err = untrusted.Objects(context.Background(), known.Held); err != nil {
+		return known, err
+	}
 	// invoking identityReports to read what each identity may do, from the export's platform/<cloud>/identities/, its defined below
 	if known.Identities, err = identityReports(root); err != nil {
 		return known, err
@@ -83,36 +88,12 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	return known, nil
 }
 
-// exportSnapshot takes the cluster's directory and the export info, and reads the snapshot the export took, from snapshots/ in the export's root, named by when it was taken
+// exportSnapshot takes the cluster's directory and the export info, and reads the snapshot the export took, from snapshots/ in the export's root
 // it gives back nil when theres none or it cant be read, the shape is then empty and the target's create command leaves those out
 func exportSnapshot(root string, info *kustomize.ExportInfo) *snapshotv1alpha1.Snapshot {
-	// checking if the export recorded when it was taken, the snapshot is named by it
-	if info == nil || info.ExportedAt == "" {
-		return nil
-	}
-	at, err := time.Parse(time.RFC3339, info.ExportedAt)
-	if err != nil {
-		return nil
-	}
-	// the export's root is two levels up from clusters/<cluster>, the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
-	m, _ := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(root)), snapshotsDir, at.UTC().Format("2006-01-02T150405Z")+"-*.pb"))
-	// checking if the snapshot is there, export --no-snapshot leaves it out
-	if len(m) == 0 {
-		return nil
-	}
-	// checking if its a regular file, a link could point outside the export
-	if fi, err := os.Lstat(m[0]); err != nil || !fi.Mode().IsRegular() {
-		return nil
-	}
-	raw, err := os.ReadFile(m[0]) //#nosec G304 -- the export's own snapshot, a regular file found by the time the export recorded
-	if err != nil {
-		return nil
-	}
-	// invoking snapshot.Parse to decode it, its defined in pkg/snapshot/snapshot.go
-	s, err := snapshot.Parse(raw)
-	if err != nil {
-		return nil
-	}
+	// invoking kustomize.ExportSnapshot to find the export's own snapshot, by the name and id the export recorded, its defined in pkg/emit/kustomize/exportinfo.go
+	// the export's root is two levels up from clusters/<cluster>
+	_, s := kustomize.ExportSnapshot(filepath.Dir(filepath.Dir(root)), info)
 	return s
 }
 
@@ -218,11 +199,34 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 		}
 		sh.PodIdentity[a.GetNamespace()+"/"+a.GetServiceAccount()] = a.GetRoleArn()
 	}
+	// going through the StorageClasses the profile records, the source's own, which say a built-in class's form better than its nodes and version do
+	for _, c := range s.GetInventory().GetProfile().GetStorageClasses() {
+		if sh.StorageClasses == nil {
+			sh.StorageClasses = map[string]capability.StorageClass{}
+		}
+		sh.StorageClasses[c.GetName()] = capability.StorageClass{Provisioner: c.GetProvisioner(), Parameters: c.GetParameters(), Default: c.GetDefault()}
+	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
+	// going through the zones for the availability zones, AKS labels a node in a pool without zones with its fault domain's number, like 0:
+	// "If the node is not running with availability zone, then it returns fault domain", GetZoneByNodeName in cloud-provider-azure's pkg/provider/azure_vmss.go, read 2026-12-29
+	for z := range n.GetZones() {
+		if strings.Trim(z, "0123456789") != "" {
+			sh.AvailabilityZones++
+		}
+	}
 	sh.MarkedRead = n.GetMarkedRead()
 	// invoking ingressesKnown for whether the capture read every Ingress, its defined below
 	sh.IngressesKnown = ingressesKnown(s)
+	var deploys []map[string]any
+	for _, r := range s.GetResources() {
+		var o map[string]any
+		if r.GetKind() == "Deployment" && json.Unmarshal([]byte(r.GetManifestJson()), &o) == nil {
+			deploys = append(deploys, o)
+		}
+	}
+	// invoking LBCScheme for the Load Balancer Controller's default scheme, its defined in pkg/capability/readers.go
+	sh.LBCScheme = capability.LBCScheme(deploys)
 	for _, r := range s.GetResources() {
 		// invoking schema.ParseGroupVersion for the resource's group, its defined in k8s.io/apimachinery
 		if gv, err := schema.ParseGroupVersion(r.GetApiVersion()); err == nil && ingressKind(gv.Group, r.GetKind()) {

@@ -37,7 +37,6 @@ repo=$(cd "$here/../.." && pwd)
 source_cluster=${E2E_SOURCE:-setdrift-e2e-137}
 target_cluster=${E2E_TARGET:-$source_cluster-restore}
 region=${E2E_REGION:-${AWS_REGION:-us-east-2}}
-work=$(mktemp -d "${TMPDIR:-/tmp}/setdrift-restore.XXXXXX")
 started=$(date +%s)
 failures=()
 
@@ -45,6 +44,8 @@ say() { printf '\n== %s\n' "$*" >&2; }
 # sourcing e2e-lib.sh for e2e_wait_until and diag_dump
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 # the folder of the run for its diagnostics, apart from the work directory, which is never copied anywhere
 e2e_keep_dir eks-restore
 root=""
@@ -53,11 +54,17 @@ checked=""
 
 # snapshot_done takes a snapshot id and succeeds once it is no longer pending, since a pending snapshot cant be deleted
 snapshot_done() {
-  [[ $(aws ec2 describe-snapshots --region "$region" --snapshot-ids "$1" --query 'Snapshots[0].State' --output text 2>/dev/null) != pending ]]
+  local state rc=0
+  state=$(e2e_read 'InvalidSnapshot\.NotFound' aws ec2 describe-snapshots --region "$region" --snapshot-ids "$1" --query 'Snapshots[0].State' --output text) || rc=$?
+  ((rc != 3)) || return 0
+  ((rc == 0)) && [[ $state != pending ]]
 }
 # target_settled succeeds when the target's stack isnt in the middle of an operation, so it can be torn down
 target_settled() {
-  [[ $(aws cloudformation describe-stacks --region "$region" --stack-name "$target_cluster" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE) != *_IN_PROGRESS ]]
+  local state rc=0
+  state=$(e2e_read "$e2e_cfn_gone" aws cloudformation describe-stacks --region "$region" --stack-name "$target_cluster" --query 'Stacks[0].StackStatus' --output text) || rc=$?
+  ((rc != 3)) || return 0
+  ((rc == 0)) && [[ $state != *_IN_PROGRESS ]]
 }
 
 # cleanup runs however the run ends, it gives the source's volumes their reclaim policy back and deletes the remote secrets and snapshots the run made
@@ -66,10 +73,8 @@ target_settled() {
 cleanup() {
   local rc=$? pv key f id
   rc=$(e2e_rc "$rc")
-  # one failed step of the cleanup must never stop the deletes after it
-  set +e
-  trap - EXIT
-  trap '' INT TERM
+  # one failed step of the cleanup must never stop the deletes after it, and no signal can
+  e2e_cleanup_begins
   cd /
   say "clean up ($(elapsed))"
   # checking if the export got far enough to name volumes, secrets and snapshots, if so theyre put back or deleted
@@ -113,9 +118,8 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-trap cleanup EXIT
-trap 'e2e_signal=INT; exit 130' INT
-trap 'e2e_signal=TERM; exit 143' TERM
+e2e_traps cleanup
+work=$(mktemp -d "${TMPDIR:-/tmp}/setdrift-restore.XXXXXX")
 fail() { failures+=("$*"); printf 'FAIL: %s\n' "$*" >&2; }
 elapsed() { echo "$(( $(date +%s) - started ))s"; }
 cluster() { E2E_CLUSTER=$1 "$here/cluster.sh" "${@:2}"; }
@@ -136,7 +140,7 @@ k_src -n sd-apps exec db-0 -- sh -c "echo $marker > /data/marker && sync"
 k_src -n sd-apps exec scratch-user -- sh -c "echo $marker > /s/marker && sync"
 
 say "export ($(elapsed))"
-setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$work/export" \
+e2e_sd e2e_fresh "$work/export" setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$work/export" \
   --secret-key-template "$target_cluster/{{.Namespace}}/{{.Name}}" >"$work/export.log" 2>&1 ||
   { cat "$work/export.log"; exit 1; }
 root=$work/export/clusters/$source_cluster
@@ -396,7 +400,7 @@ for f in external-secrets/namespaces/*/externalsecret.external-secrets.io/*.yaml
   b=$(k_dst -n "$ns" get secret "$name" -o jsonpath='{.data}' | shasum -a 256)
   [[ $a == "$b" ]] || fail "Secret $ns/$name restored with other values than the source's"
 done
-setdrift verify --context "$DST" . | tee "$work/verify.log" || fail "setdrift verify"
+e2e_sd setdrift verify --context "$DST" . | tee "$work/verify.log" || fail "setdrift verify"
 grep -q "this is a different cluster" "$work/verify.log" || fail "verify did not note the different cluster"
 [[ $set == . ]] || grep -q "the $set set" "$work/verify.log" || fail "verify did not check the $set set"
 

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -597,7 +598,9 @@ func TestSnapshotsByDefault(t *testing.T) {
 	}
 	// checking that the .pb and the .json were written
 	got := snapshotNames(t, filepath.Join(out, "snapshots"))
-	if len(got) != 2 || !strings.HasSuffix(got[0], "-prod.json") || !strings.HasSuffix(got[1], "-prod.pb") {
+	// the name is the time, the cluster, the milliseconds and the id's first 4 characters
+	name := regexp.MustCompile(`^2026-11-20T090000Z-prod-000-[0-9a-f]{4}\.(json|pb)$`)
+	if len(got) != 2 || !name.MatchString(got[0]) || !name.MatchString(got[1]) || !strings.HasSuffix(got[0], ".json") {
 		t.Errorf("snapshots = %v", got)
 	}
 	// checking that the .gitignore keeps them out of git
@@ -618,6 +621,40 @@ func TestSnapshotsByDefault(t *testing.T) {
 	}
 	if strings.Count(string(ignore), "/snapshots/") != 1 {
 		t.Errorf(".gitignore after a second export:\n%s", ignore)
+	}
+}
+
+// check that two exports in the same second each keep their own snapshot, and each export's .setdrift-export names its own, the chaos hunt's CH-4
+// before, both were named for the second, so the second export replaced the first's snapshot with --force
+func TestSnapshotsSameSecond(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	// invoking setClock to fix the export time, both exports run in the same second, its defined in cmd_test.go
+	setClock(t, time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))
+	if err := exportProd(t, "-o", out); err != nil {
+		t.Fatal(err)
+	}
+	info1, err := kustomize.ReadExportInfo(kustomize.ClusterDir(out, "prod"))
+	if err != nil || info1 == nil {
+		t.Fatal(info1, err)
+	}
+	if err := exportProd(t, "-o", out, "--force", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	info2, err := kustomize.ReadExportInfo(kustomize.ClusterDir(out, "prod"))
+	if err != nil || info2 == nil {
+		t.Fatal(info2, err)
+	}
+	// checking both exports' snapshots are there, a .pb and a .json each
+	if got := snapshotNames(t, filepath.Join(out, "snapshots")); len(got) != 4 {
+		t.Errorf("two exports in one second left %v", got)
+	}
+	// checking each export named its own snapshot, and the second's is the one the export now reads
+	if info1.Snapshot == "" || info1.Snapshot == info2.Snapshot || info2.SnapshotID == "" {
+		t.Errorf("snapshot names: first %q, second %q (id %q)", info1.Snapshot, info2.Snapshot, info2.SnapshotID)
+	}
+	path, s := kustomize.ExportSnapshot(out, info2)
+	if filepath.Base(path) != info2.Snapshot || s.GetId() != info2.SnapshotID {
+		t.Errorf("ExportSnapshot = %s, id %s, want %s, id %s", path, s.GetId(), info2.Snapshot, info2.SnapshotID)
 	}
 }
 
@@ -664,10 +701,10 @@ func TestSnapshotFlags(t *testing.T) {
 	}{
 		{"a file name", []string{"--snapshot", filepath.Join(dir, "foo")}, "foo", ""},
 		{"any extension", []string{"--snapshot", filepath.Join(dir, "file.txt")}, "file.txt", ""},
-		{"a directory", []string{"--snapshot", dir}, "*-prod.pb", ""},
-		{"a new directory", []string{"--snapshot", filepath.Join(dir, "new") + "/"}, "new/*-prod.pb", ""},
+		{"a directory", []string{"--snapshot", dir}, "*-prod-*.pb", ""},
+		{"a new directory", []string{"--snapshot", filepath.Join(dir, "new") + "/"}, "new/*-prod-*.pb", ""},
 		{"a missing parent", []string{"--snapshot", filepath.Join(dir, "a", "b", "snap.pb")}, "a/b/snap.pb", ""},
-		{"~ unexpanded", []string{"--snapshot=~/"}, "home/*-prod.pb", ""},
+		{"~ unexpanded", []string{"--snapshot=~/"}, "home/*-prod-*.pb", ""},
 		{"an existing file", []string{"--snapshot", existing}, "", "the file exists; pass --force"},
 		{"the same file twice", []string{"--snapshot", filepath.Join(dir, "x"), "--snapshot-json", filepath.Join(dir, "x")}, "", "both name"},
 		{"--no-snapshot with a path", []string{"--no-snapshot", "--snapshot", filepath.Join(dir, "y")}, "", "cannot be used with --snapshot"},

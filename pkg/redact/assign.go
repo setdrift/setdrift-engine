@@ -16,6 +16,19 @@ var (
 	flagName = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.\-]*)$`)
 )
 
+// keyedRandom tells if a name, judged by its last word, says its value is a key, like STRIPE_KEY, OPENAI_KEY or HMAC, and the value looks random
+// a bare key is usually a lookup key, like CACHE_KEY=user-profile, so the name alone isnt enough, as it is for an env var whose value looks random
+// invoking segments and randomLooking, theyre defined in names.go and entropy.go
+func keyedRandom(name, v string) bool {
+	segs := segments(name)
+	// checking if theres a last word
+	if len(segs) == 0 {
+		return false
+	}
+	last := segs[len(segs)-1]
+	return (keyedWords[last] || strings.HasSuffix(last, "key")) && randomLooking(v)
+}
+
 // assignedSecret takes a string and tells if it assigns a plausible value to a secret-like name, on any of its lines or in a command line
 func assignedSecret(s string) bool {
 	// going through each line that sets a name, as a config file would
@@ -37,6 +50,10 @@ func assignedSecret(s string) bool {
 		}
 		// invoking namedSecret and plausibleAssigned to check if the name is secret-like and the value could be the secret, theyre defined in names.go and patterns.go
 		if namedSecret(m[1], v) && plausibleAssigned(v) {
+			return true
+		}
+		// invoking keyedRandom to check if its a key-like name holding a random value, like STRIPE_KEY=<token> in a .env file, its defined below
+		if keyedRandom(m[1], v) {
 			return true
 		}
 	}
@@ -80,7 +97,10 @@ func secretFlag(s string) bool {
 // judge takes a string with no name to go on and tells why its a secret, or empty when it isnt one
 // its a credential by pattern, an assignment to a secret-like name, either of those once decoded, or a random-looking token
 // a pointer to a cloud secret manager, like a Secrets Manager ARN, names a secret rather than holding one
-func judge(s string) string {
+func judge(s string) string { return judgeAs(s, true) }
+
+// judgeAs is judge of a value, or of a name or key when value is false, whose config-file pass runs only on one of more than one line or that starts as JSON does, and never hides it for not parsing
+func judgeAs(s string, value bool) string {
 	// checking if its a pointer, if so its not a secret, pointer is defined in names.go
 	if pointer.MatchString(s) {
 		return ""
@@ -89,8 +109,29 @@ func judge(s string) string {
 	if why := matchValue(s); why != "" {
 		return why
 	}
-	// invoking judgeRest for the checks after the patterns, its defined below
-	return judgeRest(s)
+	// invoking shortToken for a short random token as the whole value, its defined in entropy.go
+	if value && shortToken(s) {
+		return "a random-looking value"
+	}
+	// invoking holdsPayload to check if it holds a config file, its defined in payload.go
+	payload := value && holdsPayload(s) || !value && keyPayload(s)
+	// invoking judgeRestOf for the checks after the patterns, its defined below
+	if why := judgeRestOf(s, payload); why != "" {
+		return why
+	}
+	// checking if it holds a config file, if so each line and key in it is judged as a top-level value is, invoking payloadSecrets, its defined in payload.go
+	if payload {
+		if value {
+			return payloadSecretsAfterRest(s)
+		}
+		_, why := payloadSecretsAs(s, value)
+		return why
+	}
+	// invoking candidateWhy for each candidate in a value with no config file in it, like a token in a line of prose, its defined in candidate.go
+	if value {
+		return candidateWhy(s)
+	}
+	return ""
 }
 
 // judgeIn is judge by one set of patterns, the current or the narrow one, in every check that uses the patterns, like on decoded text
@@ -185,6 +226,28 @@ func judgeRestIn(ps *patternSet, s string) string {
 	}
 	// invoking randomLookingIn to check if its a long random token, its defined in entropy.go
 	if randomLookingIn(ps, s) {
+		return "a random-looking value"
+	}
+	return ""
+}
+
+// judgeRestOf is judgeRest, without the JSON pass when payload says the config file judge reads the value, which judges JSON's names at every depth
+func judgeRestOf(s string, payload bool) string {
+	if !payload {
+		return judgeRest(s)
+	}
+	// invoking assignedSecret, decodedText and decodeWordPassesIn, as judgeDecodedIn does, theyre defined above and in decode.go
+	if assignedSecret(s) {
+		return "a secret-like setting"
+	}
+	if text, how, ok := decodedText(s); ok {
+		if why := decodedWhyIn(nil, text, how); why != "" {
+			return why
+		}
+	} else if why := decodeWordPassesIn(nil, s); why != "" {
+		return why
+	}
+	if randomLooking(s) {
 		return "a random-looking value"
 	}
 	return ""

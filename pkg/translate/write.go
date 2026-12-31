@@ -96,9 +96,11 @@ func ReadDecisions(dir string) ([]Decision, error) {
 		}
 	}
 	// going through the entries to check each choice, against the entry's own options where it has them, and always against the choices translate knows
+	// the load balancer class's options are the target's kinds of cluster from the capability map, so its checked against its own options alone, and translate checks them against the target's again
 	for _, d := range ds {
+		known := slices.Contains(choices, d.Choose) || (d.Feature == LoadBalancerClassFeature && len(d.Options) > 0)
 		// checking if the choice isnt one the decision offers or translate knows, a typo must not pass as undecided
-		if d.Choose != "" && (!slices.Contains(choices, d.Choose) || (len(d.Options) > 0 && !slices.Contains(d.Options, d.Choose))) {
+		if d.Choose != "" && (!known || (len(d.Options) > 0 && !slices.Contains(d.Options, d.Choose))) {
 			opts := d.Options
 			// checking if the entry lost its options, if so every choice is named
 			if len(opts) == 0 {
@@ -165,7 +167,7 @@ func IdentityKept(ds []Decision) func(*unstructured.Unstructured) string {
 
 // plainYAMLError takes an error from the yaml library and rewords it, since the library speaks of JSON as it converts YAML to JSON first
 func plainYAMLError(err error) string {
-	msg := err.Error()
+	msg := redact.Scrub(err)
 	// checking if its a key the file shouldnt have, if so it names the key and the ones it may have
 	// only an error that starts with it counts, a key holding the same words in another error is never shown
 	if rest, ok := strings.CutPrefix(msg, `error unmarshaling JSON: while decoding JSON: json: unknown field "`); ok {
@@ -180,7 +182,12 @@ func plainYAMLError(err error) string {
 }
 
 // WriteDecisions takes a directory and the decisions and writes the decisions file in it, with a header saying how to use it
-func WriteDecisions(dir string, ds []Decision) error {
+// every key that looks like a secret in what is written as its stand-in, by hide, a nil hide hides none
+func WriteDecisions(dir string, ds []Decision, hide *redact.KeyHider) error {
+	// invoking noLinkedDir to refuse a link where the translation goes, its defined below
+	if err := noLinkedDir(dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
@@ -192,7 +199,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 		entry := []struct {
 			k string
 			v any
-		}{{"feature", d.Feature}, {"what", d.What}, {"options", d.Options}, {"default", d.Default}, {"previous", d.Previous}, {"choose", d.Choose}, {"basis", d.Basis}}
+		}{{"feature", d.Feature}, {"what", hide.Hide(d.What)}, {"options", d.Options}, {"default", d.Default}, {"previous", d.Previous}, {"choose", d.Choose}, {"basis", d.Basis}}
 		// going through the keys, each written as its own YAML
 		for i, kv := range entry {
 			// checking if its an optional key with no value, if so its left out of the entry
@@ -221,7 +228,39 @@ func WriteDecisions(dir string, ds []Decision) error {
 		"# is one; with no default, translate stops until you choose. basis records what\n" +
 		"# each was decided on: when the source changes under your choice, translate asks\n" +
 		"# again, with your earlier choice in previous.\n"
-	return os.WriteFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...), 0o600)
+	// invoking writeFile to write it, its defined below
+	// only what is hidden, the text for the person choosing, translate reads feature, choose and basis back, so theyre kept as written
+	return writeFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...))
+}
+
+// writeText takes a KeyHider, a path and a text for people or tools and writes it with every key that looks like a secret as its stand-in, nil hides none
+// a manifest or a patch, which carries the keys to the cluster, is written with os.WriteFile
+func writeText(hide *redact.KeyHider, path string, b []byte) error {
+	// invoking HideBytes to hide the keys, its defined in pkg/redact/keyhider.go
+	return writeFile(path, hide.HideBytes(b))
+}
+
+// noLinkedDir takes the translation's directory and refuses it, or translations/ above it, as a link
+// a shared export could hold either as a link to a directory outside it, which translate would write into
+func noLinkedDir(dir string) error {
+	// checking the translation's directory, then translations/
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		// checking if its a link, if so its refused, one that doesnt exist yet is made as a directory
+		if fi, err := os.Lstat(d); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s isn't a directory: a translation is written only into directories in the export, so a link here isn't followed", d)
+		}
+	}
+	return nil
+}
+
+// writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file
+// a shared export could hold a link in the translation, to a file outside it, which writing would overwrite
+func writeFile(path string, b []byte) error {
+	// checking if something that isnt a regular file is there, if so its refused rather than written through
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s isn't a regular file: a translation holds only files translate wrote, so a link here isn't followed", path)
+	}
+	return os.WriteFile(path, b, 0o600)
 }
 
 // writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
@@ -246,7 +285,7 @@ func writeEquivalents(eqDir string, added []*unstructured.Unstructured) ([]strin
 		if err := os.MkdirAll(eqDir, 0o750); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(eqDir, name), b, 0o600); err != nil {
+		if err := writeFile(filepath.Join(eqDir, name), b); err != nil {
 			return nil, err
 		}
 		res = append(res, equivalentsDir+"/"+name)
@@ -259,6 +298,10 @@ func writeEquivalents(eqDir string, added []*unstructured.Unstructured) ([]strin
 // it refuses a directory that isnt a translation, like the export's own platform set
 func Write(root string, r *Result, resources []string, version string, ri RestoreInfo) error {
 	dir := filepath.Join(root, filepath.FromSlash(r.Dir))
+	// invoking noLinkedDir to refuse a link where the translation goes, its defined above
+	if err := noLinkedDir(dir); err != nil {
+		return err
+	}
 	// checking if the directory exists without a stamp, if so translate didnt write it and leaves it as it is
 	// unless it holds only the decisions file, which a translation that stopped for decisions wrote
 	if entries, err := os.ReadDir(dir); err == nil {
@@ -338,7 +381,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		from = "a cluster on no known cloud"
 	}
 	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", from, r.To.Name(), r.Dir)
-	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
+	if err := writeFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...)); err != nil {
 		return err
 	}
 	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
@@ -350,8 +393,8 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	// a translation without one has no copy, so an old one from an earlier run is removed
 	if r.Profile != nil {
 		st.Profile = &StampProfile{Name: r.Profile.Metadata.Name, SHA256: r.Profile.Hash}
-		// invoking Copy to write the profile beside the stamp, its defined in pkg/targetprofile/targetprofile.go
-		if err := r.Profile.Copy(dir); err != nil {
+		// invoking writeFile to copy the profile beside the stamp exactly as read, its defined above
+		if err := writeFile(filepath.Join(dir, targetprofile.FileName), r.Profile.Raw); err != nil {
 			return err
 		}
 	} else if err := os.Remove(filepath.Join(dir, targetprofile.FileName)); err != nil && !os.IsNotExist(err) {
@@ -361,18 +404,19 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, StampFile), sb, 0o600); err != nil {
+	// invoking writeFile to write the stamp as it is, verify and diff read it back and it holds no object's keys, its defined above
+	if err := writeFile(filepath.Join(dir, StampFile), sb); err != nil {
 		return err
 	}
 	// invoking readme to write what the translation changed and what to do, its defined below
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(readme(r)), 0o600); err != nil {
+	if err := writeText(r.Hide, filepath.Join(dir, "README.md"), []byte(readme(r))); err != nil {
 		return err
 	}
-	// invoking restore to write the cross-cloud RESTORE.md, its defined in restore.go
-	if err := os.WriteFile(filepath.Join(dir, "RESTORE.md"), []byte(restore(r, ri)), 0o600); err != nil {
+	// invoking restore to write the cross-cloud RESTORE.md, its defined in restore.go, HideMarkdown keeps its commands and paths as they are on disk, its defined in pkg/redact/keyhider.go
+	if err := writeFile(filepath.Join(dir, "RESTORE.md"), []byte(r.Hide.HideMarkdown(restore(r, ri)))); err != nil {
 		return err
 	}
-	return WriteDecisions(dir, r.Decisions)
+	return WriteDecisions(dir, r.Decisions, r.Hide)
 }
 
 // patchEntry takes a patch and writes it as a kustomize patches entry, a JSON patch on its target, or a strategic merge patch deleting it
@@ -630,7 +674,8 @@ func writeIdentities(dir string, eqs []identity.Equivalent) error {
 		if err := os.MkdirAll(idDir, 0o750); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(idDir, name), b, 0o600); err != nil {
+		// invoking writeFile to write the template as it is, its statements are the cloud's and hold no object's keys, its defined above
+		if err := writeFile(filepath.Join(idDir, name), b); err != nil {
 			return err
 		}
 	}

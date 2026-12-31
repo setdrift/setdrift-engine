@@ -1,0 +1,28 @@
+# an EKS claim naming a VolumeAttributesClass for the EBS driver, moved to GKE, whose class is rewritten for the PD driver with its IOPS and throughput
+# gap hunt 1, AWS-01 (high), owner decision 15 of 12-29
+id: storage/eks-vac-driver
+covers: [ST2, ST15]
+source:
+  cloud: aws
+  needs: [ebs-csi, volume-attributes-class]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the claim's phase, and aws ec2 describe-volumes on the PV's volumeHandle for its Iops and Throughput
+  target:
+    - on a node whose machine attaches Hyperdisk (the dynamic class's hyperdisk-balanced), the claim's phase, and gcloud compute disks describe on the PV's volumeHandle for its provisionedIops and provisionedThroughput
+expect:
+  source: {phase: Bound, iops: 6000, throughput: 250}
+  evidence:
+    - kubernetes-csi/external-provisioner@v6.4.1 pkg/controller/controller.go:813-823 (a class for another driver fails provisioning)
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:259-292 (its parameters win over the StorageClass's)
+    - kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/parameters/parameters.go:305-336
+translate:
+  targets: [gke]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

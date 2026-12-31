@@ -80,6 +80,10 @@ func (t *translator) mappedClass(p *Patch, ref string, c map[string]any) bool {
 		iops, thr, _ = perfOf(src, params)
 	}
 	t.moveClass(p, ref, to, fmt.Sprintf("left out: the target profile's map moves its claims to %s, which the target already has", to), src, params, iops, thr)
+	// checking if its parameters conflict, like skuName and skuname set to different SKUs, if so its kind of storage can't be read and it may have kept its disks in several zones, so thats asked, conflictZones is below
+	if src == nil && capability.Conflicting(params) {
+		t.conflictZones(p, ref, to, params)
+	}
 	return true
 }
 
@@ -240,6 +244,12 @@ func (t *translator) applyObjects(objs []*unstructured.Unstructured) {
 		p := &t.r.Patches[t.patchOf(o)]
 		// checking if the translation leaves the object out, if so theres nothing to set or keep on it
 		if p.Delete {
+			// an exposed object the source proves internal, left out to keep it off the internet, isn't stopped for, the entry can't make it public, so its refused with a note
+			// invoking sourceProof, its defined in exposureoverride.go
+			if x, _ := t.sourceProof(o, t.ingressFacts); (isService(o) || isIngress(o) || isGateway(o)) && (x == Internal || x == exposureNone) {
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("objects.%s was refused: the translation leaves it out to keep it off the internet, %s", key, p.Why[len(p.Why)-1]))
+				continue
+			}
 			t.stop("objects.%s: the translation leaves it out, so there is no field to set or keep: %s", key, p.Why[len(p.Why)-1])
 			continue
 		}
@@ -271,6 +281,9 @@ func findObject(objs []*unstructured.Unstructured, key string) *unstructured.Uns
 
 // freeKeys are the fields whose keys are free-form and may hold dots, like an annotation's, so in a dotted path everything after one is a single key
 var freeKeys = map[string]bool{"annotations": true, "labels": true, "parameters": true, "nodeSelector": true, "matchLabels": true, "data": true, "stringData": true}
+
+// PathSegments splits a target profile's dotted path into its keys, as translate reads them, everything after a free-form field, like annotations, is one key
+func PathSegments(path string) []string { return pathSegments(path) }
 
 // pathSegments splits a dotted path into its keys, everything after a free-form field, like annotations, is one key
 func pathSegments(path string) []string {
@@ -463,16 +476,57 @@ func (t *translator) moveClass(p *Patch, ref, cls, why string, src *capability.S
 	if iops > 0 || thr > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's performance (%s) isn't carried: its claims move to the target profile's class %s, which sets the performance on %s", ref, perfWords(iops, thr), cls, t.tgt.Name))
 	}
-	// checking if the source keeps its disks in several zones, if so the user chooses, the profile's class may keep them in one
+	// checking if the source keeps its disks in several zones, if so the user chooses, the profile's class may keep them in one, profileZones is below
 	if v, ok := zoneValue(src, params); ok {
-		what := fmt.Sprintf("%s keeps its disks in several zones (%s), and its claims move to the target profile's class %s, which SetDrift can't see into: if %s keeps each disk in one zone, a zone outage takes its volumes down", ref, v, cls, cls)
-		switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint([]any{p.Name, params, cls})}) {
-		case MultiAZ:
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and its claims move to the target profile's class %s. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, cls, cls))
-			t.r.Lost = append(t.r.Lost, Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", shellmd.TextCell(v), shellmd.TextCell(cls)), ToDo: "Check the class, or replicate the data across zones"})
-		case SingleZone:
-			p.Why = append(p.Why, fmt.Sprintf("its claims' disks may be kept in one zone by %s, as decided: the source kept them in several (%s)", cls, v))
-		}
+		t.profileZones(p, ref, cls, v, []any{p.Name, params, cls})
+	}
+}
+
+// profileZones takes a class whose source kept its disks in several zones, or may have, its ref, the target profile's class its claims move to, the zone redundancy and the decision's basis, and has the user choose
+// SetDrift can't see into the profile's class, so it may keep each disk in one zone: target-defaults takes that and says what may be lost, the other modes ask, single-zone is said on the patch
+func (t *translator) profileZones(p *Patch, ref, cls, v string, basis any) {
+	t.zonesInto(p, ref, cls, v, basis, false)
+}
+
+// zonesInto is profileZones, for the target profile's class the claims move to, or with kept for the target's own class by the name, which the profile's map keeps
+func (t *translator) zonesInto(p *Patch, ref, cls, v string, basis any, kept bool) {
+	claims, class := "its claims move to the target profile's class "+cls, "the profile's class "+cls
+	if kept {
+		claims, class = "its claims keep the target's own class "+cls+", which the target profile's map keeps", "the target's class "+cls
+	}
+	// checking if the mode takes the target's defaults, if so its not asked, the loss is listed
+	if t.mode == ModeTargetDefaults {
+		p.Why = append(p.Why, fmt.Sprintf("%s, as --mode target-defaults asks, which may keep each disk in one zone: the source kept them in several (%s)", claims, v))
+		t.r.Lost = append(t.r.Lost, Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and %s may keep each disk in one zone", shellmd.TextCell(v), shellmd.TextCell(class)), ToDo: "Check the class, or replicate the data across zones"})
+		return
+	}
+	what := fmt.Sprintf("%s keeps its disks in several zones (%s), and %s, which SetDrift can't see into: if %s keeps each disk in one zone, a zone outage takes its volumes down", ref, v, claims, cls)
+	switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(basis)}) {
+	case MultiAZ:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and %s. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, claims, cls))
+		t.r.Lost = append(t.r.Lost, Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and %s may not be", shellmd.TextCell(v), shellmd.TextCell(class)), ToDo: "Check the class, or replicate the data across zones"})
+	case SingleZone:
+		p.Why = append(p.Why, fmt.Sprintf("its claims' disks may be kept in one zone by %s, as decided: the source kept them in several (%s)", cls, v))
+	}
+}
+
+// conflictZones takes a class whose parameters conflict, like skuName and skuname set to different SKUs, so whether it kept its disks in several zones can't be read, and the target profile's class its claims move to, and has the user choose
+// target-defaults takes the profile's class and says what may be lost, the other modes ask
+func (t *translator) conflictZones(p *Patch, ref, cls string, params map[string]string) {
+	set := formatParams(params)
+	lost := Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("its parameters conflict (%s), so whether it kept disks in several zones isn't known, and the profile's class %s may keep each disk in one zone", shellmd.TextCell(set), shellmd.TextCell(cls)), ToDo: "Check the class, or replicate the data across zones"}
+	if t.mode == ModeTargetDefaults {
+		p.Why = append(p.Why, fmt.Sprintf("its claims move to the target profile's class %s, as --mode target-defaults asks, which may keep each disk in one zone: the source's parameters conflict (%s), so whether it kept them in several isn't known", cls, set))
+		t.r.Lost = append(t.r.Lost, lost)
+		return
+	}
+	what := fmt.Sprintf("%s sets parameters that conflict (%s), so whether it kept its disks in several zones isn't known, and its claims move to the target profile's class %s, which SetDrift can't see into: if the source kept them in several and %s keeps each disk in one zone, a zone outage takes its volumes down", ref, set, cls, cls)
+	switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint([]any{p.Name, params, cls})}) {
+	case MultiAZ:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s may keep its disks in several zones, its parameters conflict (%s), and its claims move to the target profile's class %s. Check %s keeps disks in several zones, or replicate the data yourself", ref, set, cls, cls))
+		t.r.Lost = append(t.r.Lost, lost)
+	case SingleZone:
+		p.Why = append(p.Why, fmt.Sprintf("its claims' disks may be kept in one zone by %s, as decided: the source's parameters conflict (%s)", cls, set))
 	}
 }
 

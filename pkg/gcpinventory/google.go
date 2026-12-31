@@ -16,6 +16,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"setdrift.io/setdrift-engine/internal/retry"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // hosts are the Google APIs Collect reads, a URL anywhere else is refused so the token never goes elsewhere
@@ -36,6 +37,13 @@ type Error struct {
 // Error gives back the error as one line
 func (e *Error) Error() string {
 	return fmt.Sprintf("Google Cloud returned %d %s: %s", e.Code, e.Status, e.Message)
+}
+
+// DescribeError gives the error as its HTTP status and Google's status, never Google's message, like Google Cloud returned HTTP 403 PERMISSION_DENIED
+// redact.ErrorText and redact.Scrub ask it first, the status says what to fix
+func (e *Error) DescribeError() string {
+	// invoking redact.CloudText, its defined in pkg/redact/cloudtext.go
+	return redact.CloudText("Google Cloud", e.Code, e.Status)
 }
 
 // httpAPI reads Google's APIs over HTTP with a bearer token from ts

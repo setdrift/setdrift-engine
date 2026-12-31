@@ -32,7 +32,7 @@ agent_images() {
   [[ -n $agent_ingest && -f $agent_ingest/Dockerfile && -f $agent_ingest/deploy/chart/Chart.yaml ]] ||
     { say "set E2E_AGENT_INGEST to the stand-in ingest's directory, with its Dockerfile and deploy/chart"; return 1; }
   [[ -d $e2e_root/cmd/agent && -f $e2e_root/deploy/agent/Dockerfile ]] || { say "this checkout has no agent to test"; return 1; }
-  command -v helm >/dev/null || { say "install helm"; return 1; }
+  type -P helm >/dev/null || { say "install helm"; return 1; }
   # checking if gcloud's docker helper is missing from PATH, if so the bin folder of the SDK is added
   if ! command -v docker-credential-gcloud >/dev/null; then
     PATH=$(gcloud info --format='value(installation.sdk_root)')/bin:$PATH
@@ -106,7 +106,8 @@ agent_pf_stop() {
 # agent_admin_up starts the port-forward to the admin API if none runs, its stderr kept in the run's work dir, and checks /healthz
 agent_admin_up() {
   if [[ -z $agent_pf ]] || ! kill -0 "$agent_pf" 2>/dev/null; then
-    kubectl --context "$context" -n "$agent_fns" port-forward svc/setdrift-facade-admin "$port:8080" >/dev/null 2>>"$work/agent/port-forward.log" &
+    # command, so $! is kubectl itself, which agent_pf_stop stops, and no deadline cuts a forward the checks still use
+    command kubectl --context "$context" -n "$agent_fns" port-forward svc/setdrift-facade-admin "$port:8080" >/dev/null 2>>"$work/agent/port-forward.log" &
     agent_pf=$!
     sleep 2
   fi
@@ -132,7 +133,7 @@ agent_down() {
   helm --kube-context "$context" -n "$agent_fns" uninstall setdrift-facade --wait >/dev/null 2>&1
   kubectl --context "$context" delete namespace "$agent_ans" "$agent_fns" --ignore-not-found --timeout 180s >/dev/null 2>&1
   check "agent: both uninstalled, their namespaces gone" \
-    test -z "$(kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name 2>/dev/null)"
+    e2e_none_left '' kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name
 }
 
 # agent_run takes the settings of the run, installs the stand-in and the agent, checks them and uninstalls both
@@ -252,10 +253,17 @@ agent_cleanup() {
   [[ -n $agent_repo ]] || return 0
   say "deleting Artifact Registry repository $agent_repo"
   gcloud artifacts repositories delete "$agent_repo" --project "$project" --location "${zone%-*}" --quiet >/dev/null 2>&1 || true
-  # checking if the repository still exists, if so the run warns with the command to delete it
-  if gcloud artifacts repositories describe "$agent_repo" --project "$project" --location "${zone%-*}" >/dev/null 2>&1; then
-    say "WARNING: $agent_repo still exists, delete it: gcloud artifacts repositories delete $agent_repo --location ${zone%-*} --project $project"
-  fi
+  # checking if the repository is still listed, if so the run warns with the command to delete it
+  # a list that works and leaves it out is gone, since Artifact Registry's not found doesnt name the repository, a list that fails isnt
+  local rc=0 repos
+  repos=$(e2e_read '' gcloud artifacts repositories list --project "$project" --location "${zone%-*}" --format='value(name)') || rc=1
+  if ((rc == 0)) && ! grep -qE "(^|/)$agent_repo\$" <<<"$repos"; then rc=3; fi
+  case $rc in
+    3) return 0 ;;
+    0) say "WARNING: $agent_repo still exists, delete it: gcloud artifacts repositories delete $agent_repo --location ${zone%-*} --project $project" ;;
+    *) say "WARNING: couldn't read $agent_repo, it may be left and billing: gcloud artifacts repositories describe $agent_repo --location ${zone%-*} --project $project" ;;
+  esac
+  return 1
 }
 
 # Copyright The SetDrift Authors

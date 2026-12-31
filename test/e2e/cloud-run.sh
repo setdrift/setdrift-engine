@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# holds the steps an AKS or GKE e2e run shares, sourced by aks.sh and gke.sh once their cluster is up and KUBECONFIG names it
+# holds the steps an AKS, GKE or fixture e2e run shares, sourced by aks.sh, gke.sh and fixture.sh once their cluster is up and KUBECONFIG names it
 # they populate the cluster as populate.sh does for EKS, export it, and check what the export found about the platform and the cluster profile
 # then they verify the export against the cluster and diff the snapshot with the live cluster
 # each phase prints the time, for pricing a run
@@ -54,16 +54,11 @@ first_of() {
 }
 
 # e2e_export takes the output folder and runs setdrift export into it with the flags the cloud script set
-# an API blip mid-export would read as an engine failure, so a failed export is run once more after the API gate, into a cleared folder
+# an API blip mid-export would read as an engine failure, so an export the API server didnt answer runs again into a cleared folder, see e2e_sd,
+# and any other export error fails at once
 e2e_export() {
   local out=$1
-  rm -rf "$out"
-  # checking if the export worked, if so its done
-  "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"} >&2 && return 0
-  say "export failed, gating the API and running it once more"
-  gate_api "$context"
-  rm -rf "$out"
-  "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"} >&2
+  e2e_sd e2e_fresh "$out" "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"} >&2
 }
 
 # cloud_run takes the settings above and runs the shared phases, returning 1 when a check failed so the run fails
@@ -113,20 +108,20 @@ cloud_run() {
   # verify is reported but not counted until the rule pack of the platform exists
   # without it the objects of the platform itself, refused by the platform or not patchable, count against the export
   # checking if verify passes, if so ok is printed, otherwise a note says where the report is
-  if "$setdrift" verify --context "$context" -o "$keep/verify" "$work/export" >&2; then
+  if e2e_sd e2e_fresh "$keep/verify" "$setdrift" verify --context "$context" -o "$keep/verify" "$work/export" >&2; then
     say "ok: verify passes"
   else
     say "NOTE: verify did not pass, not counted until the $distribution platform rule pack exists (report in $keep/verify)"
   fi
   # checking if the Cilium policy fixture was applied, if so verify must have found Cilium enforcing it, counted
-  if kubectl --context "$context" -n sd-apps get ciliumnetworkpolicy allow-dns >/dev/null 2>&1; then
+  if kubectl --context "$context" -n "$(e2e_ns sd-apps)" get ciliumnetworkpolicy allow-dns >/dev/null 2>&1; then
     check "verify finds Cilium enforcing the CiliumNetworkPolicy" \
       grep -q "CiliumNetworkPolicy.cilium.io object enforced here by Cilium" "$(first_of "$keep/verify/*.md")"
   fi
 
   say "diffing the snapshot with the live cluster"
   # invoking setdrift diff on the snapshot and the live cluster, printed for a person to read and not counted
-  "$setdrift" diff "$(first_of "$work/export/snapshots/*.pb")" "context:$context" >&2 || true
+  e2e_sd "$setdrift" diff "$(first_of "$work/export/snapshots/*.pb")" "context:$context" >&2 || true
 
   say "the cluster profile:"
   # printing the cloud through storage sections of the cluster profile

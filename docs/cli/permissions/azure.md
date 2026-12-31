@@ -29,7 +29,7 @@ The built-in role **Azure Kubernetes Service Cluster User Role** has exactly the
 
 ## Kubernetes access on AKS
 
-- **A cluster with Kubernetes RBAC (the default) -** bind your Entra ID user or group to `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md) with a ClusterRoleBinding. Azure needs no other setup.
+- **A cluster with Kubernetes RBAC (the default on AKS Standard; AKS Automatic uses Azure RBAC for Kubernetes) -** bind your Entra ID user or group to `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md) with a ClusterRoleBinding. Azure needs no other setup.
 - **A cluster with Azure RBAC for Kubernetes -** Azure decides each Kubernetes request as a data action, named `Microsoft.ContainerService/managedClusters/[<group>/]<resource>/<read|write>`. `read` is what a `get` or `list` needs, and `write` what a `patch` needs. For what SetDrift uses:
 
 | Data action | Kubernetes request | For |
@@ -43,7 +43,7 @@ The built-in role **Azure Kubernetes Service Cluster User Role** has exactly the
 
 The built-in roles cover most of it:
 
-- **Azure Kubernetes Service RBAC Reader** covers `export` and `diff` except Secrets and RBAC objects (Roles, RoleBindings), which it does not allow: those are skipped and named.
+- **Azure Kubernetes Service RBAC Reader** covers the namespaced built-in types `export` and `diff` read, like pods, deployments, services and config maps. It doesn't allow Secrets, RBAC objects (Roles, RoleBindings), nodes, other cluster-scoped types such as storage classes and persistent volumes, or custom resources. SetDrift skips each of those and names it. For a full export, use the SetDrift Export role below.
 - **Azure Kubernetes Service RBAC Writer** covers `verify` except RBAC objects. It also allows real changes, so for a read-mostly account use a custom role.
 
 Azure does not say whether it treats a dry-run `patch` differently from any other; assume it needs `write`, as above. The `*/read` and `*/write` forms are wildcards over every resource; Microsoft's own AKS roles list each data action instead (`.../pods/read`, `.../apps/deployments/read`, ...), and a custom role can do the same where wildcards are not wanted, at the cost of missing the types it doesn't name.

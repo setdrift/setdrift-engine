@@ -9,8 +9,21 @@ The chart pins the gatekeeper by digest, and that digest is the contract it chec
 1. Push a gatekeeper tag, like `gatekeeper-v0.2.0`. The gatekeeper's release workflow ([.github/workflows/release-gatekeeper.yaml](../../.github/workflows/release-gatekeeper.yaml)) prints the image's digest.
 2. Set `gatekeeper.image.tag` and `gatekeeper.image.digest` in [charts/setdrift-agent/values.yaml](../../charts/setdrift-agent/values.yaml), run `make golden` for `deploy/gatekeeper/admission-policy.yaml`, and merge it.
 3. Add the old digest and tag to the retired lists in the chart's `setdrift-agent.gatekeeperRetired` helper, with the last agent version it fits.
+4. When the new contract refuses something an older collector sends, add the new digest and tag to the lists in the chart's `setdrift-agent.gatekeeperNeeds` helper, with the first agent version it fits.
+
+Gatekeeper v0.2.1 checks contract 14. It refuses a copy of a Secret in an annotation, like the one Rancher and k3s keep in `objectset.rio.cattle.io/applied`. Collectors before v0.7.0 leave some of those in, so v0.2.1 would lock down beside them. Release it with agent v0.7.0, which drops them, and add its digest beside its tag in `setdrift-agent.gatekeeperNeeds`, where it's listed as needing agent v0.7.0 or newer.
 
 CI on the version tag renders the chart's defaults at that version, and the release stops when the default gatekeeper is retired. On other runs the test is skipped with a note saying the next release would fail.
+
+## Move the agent docs' pins
+
+The agent pages in [docs/agent](../agent/index.md) describe main, and their commands pin the last released chart, agent image and gatekeeper, by version and by digest, so they can be copied as they are. After the release publishes, put the new versions and digests in place of each one this lists, and the new gatekeeper's if the release moved it.
+
+```sh
+grep -rnE '0\.7\.0|v0\.2\.1|dfeb8998|83fa5c10|947c3ca6' docs/agent
+```
+
+Leave a line that says what an older chart did, like the claim size chart 0.6.1 made, as it is. Then change the pattern here to the new values, so the next release finds them.
 
 ## Versions
 
