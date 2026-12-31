@@ -1,7 +1,9 @@
 # runs the tests internal/testguard/bouncer.tsv quarantines every night, three times each with the race detector as ci.yaml runs them, and posts how each did as the job summary
 # the merge gate leaves them out until they're fixed, security rows excepted, which stay in the gate, internal/testguard/quarantine has the rules
+# then the whole suite twice, each run with its own shuffle seed and the heavy tests in, and once with the race detector, posting the tests whose result differs between the two runs
+# that catches what the door can't read, a test passing by luck of the order, the clock or the machine
 # it's only a report, a failing or hung test never fails the run, so main's status stays green, and it opens no issues
-# it ends once bouncer.tsv is empty, the summary says so
+# the quarantine job ends once bouncer.tsv is empty, the summary says so
 
 name: quarantine
 
@@ -49,6 +51,60 @@ jobs:
         continue-on-error: true
         timeout-minutes: 35
         run: go run ./internal/testguard/quarantine run -count 3 -race >> "$GITHUB_STEP_SUMMARY"
+
+  # the jobs run one after another, so each has the runner to itself and its own time limit
+  # without the race detector testguard.Heavy skips nothing, so the heavy tests run in both
+  twice:
+    needs: quarantine
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+          restore-keys: go-test-
+      # each run stops at 20 minutes, the step at 45
+      - name: Whole suite twice
+        continue-on-error: true
+        timeout-minutes: 45
+        run: go run ./internal/testguard/quarantine twice -runs 2 -timeout 20m ./... >> "$GITHUB_STEP_SUMMARY"
+
+  # the race detector runs about ten times slower, so its one run gets a job of its own
+  race:
+    needs: twice
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+          restore-keys: go-test-
+      - name: Whole suite with race
+        continue-on-error: true
+        timeout-minutes: 45
+        run: go run ./internal/testguard/quarantine twice -runs 1 -race -timeout 40m -title "Whole suite with race" ./... >> "$GITHUB_STEP_SUMMARY"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

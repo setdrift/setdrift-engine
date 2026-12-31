@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 )
@@ -324,6 +325,69 @@ func TestGateShell(t *testing.T) {
 	out.Reset()
 	if err := gate(rows, []string{failing, kept}, &out, &out); err == nil || strings.Contains(out.String(), "kept ran") {
 		t.Errorf("a failing security shell test should fail the gate before the next runs, got %v:\n%s", err, out.String())
+	}
+}
+
+// order is a module with a test whose result goes by the shuffle seed, failing on an odd one, the way an order-dependent test does, one that always fails, and one that always passes
+const orderTest = `package order
+
+import (
+	"flag"
+	"strconv"
+	"testing"
+)
+
+func TestSteady(t *testing.T) {}
+
+func TestBroken(t *testing.T) { t.Fatal("broken every run") }
+
+func TestBySeed(t *testing.T) {
+	seed, err := strconv.ParseInt(flag.Lookup("test.shuffle").Value.String(), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seed%2 == 1 {
+		t.Fatal("odd seed")
+	}
+}
+`
+
+// check that twice runs the suite with a seed per run, lists the test whose result differs between seeds and the one failing every run, and leaves out the steady one
+func TestTwice(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go on PATH")
+	}
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "order"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"go.mod": "module example.com/shop\n\ngo 1.22\n", "order/order_test.go": orderTest} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var summary, log bytes.Buffer
+	twice(root, nil, []string{"./..."}, 2, 4, time.Minute, "Same result twice", &summary, &log)
+	got := summary.String()
+	for _, line := range []string{
+		"ran 2 times, shuffle seeds 4, 5,",
+		"### Differ between runs: 1",
+		"| `example.com/shop/order TestBySeed` | pass | fail |",
+		"### Failed every run: 2",
+		"- `example.com/shop/order TestBroken`",
+		"- `example.com/shop/order (package)`",
+	} {
+		if !strings.Contains(got, line) {
+			t.Errorf("the summary has no %q:\n%s", line, got)
+		}
+	}
+	if strings.Contains(got, "TestSteady") {
+		t.Errorf("the summary lists TestSteady, which passed both runs:\n%s", got)
+	}
+	if !strings.Contains(log.String(), "broken every run") {
+		t.Errorf("the log doesn't have the failing test's output:\n%s", log.String())
 	}
 }
 

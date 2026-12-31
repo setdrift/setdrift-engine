@@ -22,4 +22,4 @@ A listed test is quarantined. CI's merge gate leaves it out, and the nightly qua
 
 A check that misreads a test can be answered in `doorAllowed` in internal/testguard/door_test.go, with the reason, in the pull request.
 
-The door reads a test and the helpers it calls in the same package, one call deep. It can't see what only shows when the test runs, like data races, map order, a time or memory budget set by the machine, or state left by an earlier test. The same-result-twice check catches those by running the changed tests twice.
+The door reads a test and the helpers it calls in the same package, one call deep. It can't see what only shows when the test runs, like data races, map order, a time or memory budget set by the machine, or state left by an earlier test. The same-result-twice check catches those by running the changed tests twice. Each night the quarantine workflow also runs the whole suite twice, each run with its own shuffle seed, and once with the race detector, and lists the tests whose result differs.
