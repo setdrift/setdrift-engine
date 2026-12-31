@@ -38,6 +38,8 @@
 # can't confirm one off, or read fewer than all of them, like gcp with no project set, so no cluster is ever skipped quietly
 # and fixture.sh runs it as its last step, it never downs the Azure fixture, which always runs
 #
+# the backstop also needs the e2e runs' GCP project, TESTCLUSTERS_GCP_E2E_PROJECT or GCP_PROJECT, and fails without it
+#
 # AZURE_CONFIG_DIR defaults to ~/.azure-mfs, the login of the SetDrift subscription setdrift-mfs-sub
 # every az call names the subscription and the group, setdrift-testclusters-rg or the fixture's, and the script refuses any other group
 set -euo pipefail
@@ -135,6 +137,8 @@ az_aks() {
     case $prev in
       -g | --resource-group) [[ $arg == "$group" ]] || { say "REFUSED: resource group $arg is not $group"; return 1; } ;;
       -n | --name | --cluster-name)
+        # on a nodepool verb -n and --name name the pool, only --cluster-name the cluster
+        if [[ $op == nodepool-* && $prev != --cluster-name ]]; then prev=$arg; continue; fi
         cluster=$arg
         if [[ $mode == fixture ]]; then
           [[ $arg == "$fixture_name" ]] || { say "REFUSED: $arg is not the fixture cluster"; return 1; }
@@ -146,6 +150,11 @@ az_aks() {
   done
   guard_aks_op "$op" "${cluster:-$fixture_name}" "$group" || return 1
   az aks "$verb" ${sub_verb[@]+"${sub_verb[@]}"} --subscription "$sub" --resource-group "$group" "$@"
+}
+
+# e2e_aks_list lists the clusters of the group an e2e run makes its AKS cluster in, a read, with when the run said it made each
+e2e_aks_list() {
+  az aks list --subscription "$sub" --resource-group "$e2e_group" --query '[].[name, tags."created-at"]' -o tsv
 }
 
 # aws_eks takes an aws eks verb and its flags, and runs it with the profile setdrift in the test region, refusing any cluster or node group but std's
@@ -912,17 +921,18 @@ print(int(d.timestamp()))' "$1" 2>/dev/null
 azure_pools_std="system"
 azure_pools_fixture="system platformci infra"
 
-# extras takes a cloud or none, and reads (never changes) the places the inventory lives: setdrift-testclusters-rg and the Azure fixture's group,
-# the EKS clusters of the fixture's region, the GKE clusters of its project in every location, and the node groups or pools of std and each fixture,
+# extras takes a cloud or none, and reads (never changes) the places the inventory and the e2e runs live: setdrift-testclusters-rg, the Azure
+# fixture's group and the e2e group, the EKS clusters of every region of the account, the GKE clusters of the fixture's project and of the e2e
+# project in every location, and the node groups or pools of std and each fixture,
 # adding to xfails one per cluster, node group or pool not in the inventory
-# a cluster is the inventory's only by its name and where it lives: on azure its group, on aws the fixture's region, on gcp the fixture's zone,
+# a cluster is the inventory's only by its name and where it lives: on azure its group, on aws the fixture's region, on gcp its project and zone,
 # so a cluster with a fixture's name anywhere else is an extra, and never a test's own
-# a cluster a test made that a crash left bills unseen, so one older than twice the idle time, at most 120 minutes, fails, a younger one is noted as a test's
+# a cluster a test made that a crash left bills unseen, so one older than the idle time, at most 120 minutes, fails, a younger one is noted as a test's
 # a list that leaves out a cluster or pool of the inventory status found isnt clean, so it fails too, the clusters status found missing (the second argument) excepted
 # a cloud whose fixture can't be named or signed in to here fails too, even when status read it, since a login can end mid-run
 extras() {
-  local only=${1:-} gone=${2:- } c n k names created old cn cl ct found
-  old=$((${TESTCLUSTERS_IDLE_MINUTES:-60} * 120))
+  local only=${1:-} gone=${2:- } c n k names old cn ct
+  old=$((${TESTCLUSTERS_IDLE_MINUTES:-60} * 60))
   ((old <= 7200)) || old=7200
   for c in azure aws gcp; do
     [[ -z $only || $c == "$only" ]] || continue
@@ -961,46 +971,101 @@ extras() {
           say "FAILED: azure extra: couldn't list the clusters of $fixture_rg, one may be billing"; xfails=$((xfails + 1))
         fi
         [[ $gone == *" azure:fixture "* ]] ||
-          extra_pools azure "$fixture_name" "$azure_pools_fixture" az_aks nodepool list --cluster-name "$fixture_name" --query '[].name' -o tsv ;;
-      aws)
-        if ! names=$(fx_aws eks list-clusters --query clusters --output text 2>/dev/null); then
-          say "FAILED: aws extra: couldn't list the EKS clusters of $aws_region, one may be billing"; xfails=$((xfails + 1)); continue
-        fi
-        # the text output of an empty list is None, a cluster named None is still read
-        [[ $names != None ]] || names=""
-        [[ $gone == *" aws:fixture "* || " $names " == *[[:space:]]"$fx_cluster"[[:space:]]* ]] ||
-          { say "FAILED: aws extra: the list of $aws_region left out $fx_cluster, which status found, so it isn't clean"; xfails=$((xfails + 1)); }
-        for n in $names; do
-          if [[ $n == "$fx_cluster" ]]; then
-            extra_pools aws "$n" "$np" aws_eks list-nodegroups --cluster-name "$n" --query nodegroups --output text
-            continue
-          fi
-          created=$(fx_aws eks describe-cluster --name "$n" --query cluster.createdAt --output text 2>/dev/null) || created=""
-          extra_cluster aws "$n" "$created" "$old"
-        done ;;
+          extra_pools azure "$fixture_name" "$azure_pools_fixture" az_aks nodepool list --cluster-name "$fixture_name" --query '[].name' -o tsv
+        if names=$(e2e_aks_list 2>/dev/null); then
+          while IFS=$'\t' read -r cn ct; do
+            [[ -n $cn ]] || continue
+            # a test never names its cluster as one of the inventory
+            if [[ $cn == setdrift-test-std || $cn == setdrift-test-auto || $cn == "$fixture_name" ]]; then
+              say "FAILED: azure extra: $cn in $e2e_group isn't in the inventory, it may be billing"; xfails=$((xfails + 1))
+              continue
+            fi
+            extra_cluster azure "$cn in $e2e_group" "$ct" "$old"
+          done <<<"$names"
+        else
+          say "FAILED: azure extra: couldn't list the clusters of $e2e_group, one may be billing"; xfails=$((xfails + 1))
+        fi ;;
+      aws) extra_eks "$gone" "$old" ;;
       gcp)
-        if ! names=$(gcloud container clusters list --project "$project" --format='value(name, location, createTime)' 2>/dev/null | tr '\t' '|'); then
-          say "FAILED: gcp extra: couldn't list the GKE clusters of $project, one may be billing"; xfails=$((xfails + 1)); continue
-        fi
-        found=""
-        for n in $names; do
-          IFS='|' read -r cn cl ct <<<"$n"
-          if [[ $cn == "$fx_cluster" && $cl == "$gcp_zone" && -z $found ]]; then
-            found=1
-            extra_pools gcp "$fx_cluster" "$np" gke_pools list --format='value(name)'
-            continue
-          fi
-          # a test never names its cluster as the fixture, so the fixture's name in another location is never a test's own
-          if [[ $cn == "$fx_cluster" ]]; then
-            say "FAILED: gcp extra: $cn in ${cl:-a location not known} isn't the fixture, which is in $gcp_zone, it may be billing"; xfails=$((xfails + 1))
-            continue
-          fi
-          extra_cluster gcp "$cn in ${cl:-a location not known}" "$ct" "$old"
-        done
-        [[ $gone == *" gcp:fixture "* || -n $found ]] ||
-          { say "FAILED: gcp extra: the list of $project left out $fx_cluster in $gcp_zone, which status found, so it isn't clean"; xfails=$((xfails + 1)); } ;;
+        extra_gke "$project" "$gone" "$old"
+        # the e2e runs make their clusters in a project of their own, never named in the repository
+        n=${TESTCLUSTERS_GCP_E2E_PROJECT:-${GCP_PROJECT:-}}
+        if [[ ! $n =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+          say "FAILED: gcp extra: no e2e project set (TESTCLUSTERS_GCP_E2E_PROJECT or GCP_PROJECT), so its clusters weren't listed, one may be billing"
+          xfails=$((xfails + 1))
+        elif [[ $n != "$project" ]]; then
+          extra_gke "$n" "$gone" "$old"
+        fi ;;
     esac
   done
+}
+
+# extra_eks takes the clusters status found missing and the age that fails, and lists the EKS clusters of every region the account has on
+extra_eks() {
+  local gone=$1 old=$2 regions r n names created
+  if ! regions=$(fx_aws ec2 describe-regions --query 'Regions[].RegionName' --output text 2>/dev/null) ||
+    [[ " $(tr -s '[:space:]' ' ' <<<"$regions") " != *" $aws_region "* ]]; then
+    say "FAILED: aws extra: couldn't list the regions of the account, one may be billing"; xfails=$((xfails + 1))
+    regions=$aws_region
+  fi
+  for r in $regions; do
+    if ! names=$(fx_region=$r; fx_aws eks list-clusters --query clusters --output text 2>/dev/null); then
+      say "FAILED: aws extra: couldn't list the EKS clusters of $r, one may be billing"; xfails=$((xfails + 1)); continue
+    fi
+    # the text output of an empty list is None, a cluster named None is still read
+    [[ $names != None ]] || names=""
+    if [[ $r == "$aws_region" && $gone != *" aws:fixture "* && " $names " != *[[:space:]]"$fx_cluster"[[:space:]]* ]]; then
+      say "FAILED: aws extra: the list of $aws_region left out $fx_cluster, which status found, so it isn't clean"; xfails=$((xfails + 1))
+    fi
+    for n in $names; do
+      if [[ $n == "$fx_cluster" ]]; then
+        if [[ $r == "$aws_region" ]]; then
+          extra_pools aws "$n" "$np" aws_eks list-nodegroups --cluster-name "$n" --query nodegroups --output text
+        else
+          say "FAILED: aws extra: $n in $r isn't the fixture, which is in $aws_region, it may be billing"; xfails=$((xfails + 1))
+        fi
+        continue
+      fi
+      created=$(fx_region=$r; fx_aws eks describe-cluster --name "$n" --query cluster.createdAt --output text 2>/dev/null) || created=""
+      if [[ $r != "$aws_region" ]]; then n="$n in $r"; fi
+      extra_cluster aws "$n" "$created" "$old"
+    done
+  done
+}
+
+# extra_gke takes a project, the clusters status found missing and the age that fails, and lists its GKE clusters in every location
+# gcloud still exits 0 when some locations dont answer and only warns of it, so a list with that warning isnt clean
+extra_gke() {
+  local p=$1 gone=$2 old=$3 names n cn cl ct found="" err rc=0 of=""
+  [[ $p == "$project" ]] || of=" of $p"
+  err=$(mktemp) || { say "FAILED: gcp extra: couldn't list the GKE clusters of $p, one may be billing"; xfails=$((xfails + 1)); return 0; }
+  names=$(gcloud container clusters list --project "$p" --format='value(name, location, createTime)' 2>"$err" | tr '\t' '|') || rc=$?
+  if ((rc != 0)); then
+    say "FAILED: gcp extra: couldn't list the GKE clusters of $p, one may be billing"; xfails=$((xfails + 1))
+    rm -f "$err"
+    return 0
+  fi
+  if grep -qiE 'did not respond|may be incomplete' "$err"; then
+    say "FAILED: gcp extra: some locations of $p didn't answer, so its list isn't clean, one may be billing"; xfails=$((xfails + 1))
+  fi
+  rm -f "$err"
+  for n in $names; do
+    IFS='|' read -r cn cl ct <<<"$n"
+    if [[ $p == "$project" && $cn == "$fx_cluster" && $cl == "$gcp_zone" && -z $found ]]; then
+      found=1
+      extra_pools gcp "$fx_cluster" "$np" gke_pools list --format='value(name)'
+      continue
+    fi
+    # a test never names its cluster as the fixture, so the fixture's name anywhere else is never a test's own
+    if [[ $cn == "$fx_cluster" ]]; then
+      say "FAILED: gcp extra: $cn in ${cl:-a location not known}$of isn't the fixture, which is in $gcp_zone, it may be billing"
+      xfails=$((xfails + 1))
+      continue
+    fi
+    extra_cluster gcp "$cn in ${cl:-a location not known}$of" "$ct" "$old"
+  done
+  [[ $p != "$project" || $gone == *" gcp:fixture "* || -n $found ]] ||
+    { say "FAILED: gcp extra: the list of $project left out $fx_cluster in $gcp_zone, which status found, so it isn't clean"; xfails=$((xfails + 1)); }
 }
 
 # extra_cluster takes a cloud, a cluster not in the inventory, when it was made and the age that fails, and says which

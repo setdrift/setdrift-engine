@@ -367,17 +367,19 @@ test/e2e/testclusters.sh backstop --dry-run
   (`std`, `auto` and `fixture` on Azure, `fixture` on AWS and GCP). A missing
   fixture fails, since the fixtures always exist; a missing `std` or `auto`
   doesn't. It also lists, read-only, the clusters of
-  `setdrift-testclusters-rg` and `setdrift-fixtures-rg`, of the fixture's EKS
-  region and of the GKE project in every location, and the node groups or
-  pools of `std` and each fixture. It fails on any one not in the inventory,
-  on a list that can't be read, and on a list that leaves out one status
-  found. A cluster is the inventory's by its name and where it lives (its
-  group on Azure, the fixture's region on AWS, the fixture's zone on GCP),
-  so a fixture's name in another zone or region fails. A cluster younger
-  than twice the idle time, at most 120 minutes, is noted as a test's; a
-  creation time ahead of the clock fails. A cloud it can't sign in to when
-  it lists fails too, even when `status` read it. Out of scope: EKS
-  clusters in other regions, and `auto`'s node pools (its nodes come from
+  `setdrift-testclusters-rg`, `setdrift-fixtures-rg` and
+  `setdrift-e2e-testing-rg`, the EKS clusters of every region, the GKE
+  clusters of the fixture's project and of the e2e project
+  (`TESTCLUSTERS_GCP_E2E_PROJECT` or `GCP_PROJECT`, required) in every
+  location, and the node groups or pools of `std` and each fixture. It fails
+  on any one not in the inventory, on a list that can't be read or that some
+  locations didn't answer, and on a list that leaves out one status found. A
+  cluster is the inventory's by its name and where it lives (its group on
+  Azure, the fixture's region on AWS, its project and zone on GCP), so a
+  fixture's name anywhere else fails. A cluster younger than the idle time,
+  at most 120 minutes, is noted as a test's; a creation time ahead of the
+  clock fails. A cloud it can't sign in to when it lists fails too, even when
+  `status` read it. Out of scope: `auto`'s node pools (its nodes come from
   NAP NodePools, which `status` reads). Each failure
   line starts `FAILED: <cloud> <mode>:` or `FAILED: <cloud> extra:`. One
   cluster's down can take up to about 65 minutes (settle, scale, wait), one

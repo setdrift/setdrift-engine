@@ -60,6 +60,11 @@ case "$1 $2" in
   "aks stop") ;;
   # the clusters of setdrift-testclusters-rg, FAKE_AZ_CLUSTERS or std alone, and of the fixture's group, FAKE_AZ_FX_CLUSTERS or the fixture alone, or a failed list
   "aks list")
+    if [[ $* == *"--resource-group setdrift-e2e-testing-rg "* ]]; then
+      [[ ${FAKE_AZ_E2E_CLUSTERS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
+      printf '%b' "${FAKE_AZ_E2E_CLUSTERS:-}"
+      exit 0
+    fi
     if [[ $* == *"--resource-group setdrift-fixtures-rg "* ]]; then
       [[ ${FAKE_AZ_FX_CLUSTERS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
       printf '%b' "${FAKE_AZ_FX_CLUSTERS:-setdrift-fixture\n}"
@@ -100,6 +105,7 @@ cat >"$tmp/bin/aws" <<'SH'
 #!/usr/bin/env bash
 echo "aws $*" >>"$FAKE_LOG"
 all="$*"
+region=$(sed -n 's/.*--region \([^ ]*\).*/\1/p' <<<"$all")
 # the verb pair, read past --profile and --region wherever they sit
 rest=()
 while (($#)); do
@@ -132,7 +138,15 @@ case "$a $b" in
     if [[ -e $FAKE_LOG.zero ]]; then printf '%b' "${FAKE_EC2_AFTER-i-0000000a\tshutting-down\ni-0000000b\tterminated\n}"
     else for id in $(sed -n 's/.*--instance-ids \(.*\) --query.*/\1/p' <<<"$all"); do printf '%s\trunning\n' "$id"; done; fi ;;
   # the EKS clusters of the region and the fixture's node groups, FAKE_AWS_CLUSTERS and FAKE_AWS_NGS, or a failed list
+  "ec2 describe-regions")
+    [[ ${FAKE_AWS_REGIONS:-} == fail ]] && { echo "An error occurred (UnauthorizedOperation)" >&2; exit 254; }
+    printf 'us-east-2\tus-west-2\n' ;;
   "eks list-clusters")
+    if [[ $region == us-west-2 ]]; then
+      [[ ${FAKE_AWS_WEST:-} == fail ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }
+      printf '%b' "${FAKE_AWS_WEST:-}"
+      exit 0
+    fi
     [[ ${FAKE_AWS_CLUSTERS:-} == fail ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }
     printf '%b' "${FAKE_AWS_CLUSTERS:-sd-aws-fixture-eks\n}" ;;
   "eks list-nodegroups")
@@ -199,6 +213,8 @@ case "$1 $2 $3" in
   "container node-pools list") printf '%b' "${FAKE_GKE_POOLS-sd-gcp-fixture-pool\n}" ;;
   "container clusters list")
     [[ ${FAKE_GKE_CLUSTERS:-} == fail ]] && { echo "ERROR: (gcloud.container.clusters.list) code=403" >&2; exit 1; }
+    if [[ $* == *"--project sd-e2e-stub "* ]]; then printf '%b' "${FAKE_GKE_E2E:-}"; exit 0; fi
+    [[ -z ${FAKE_GKE_PARTIAL:-} ]] || echo "WARNING: The following zones did not respond: us-east1-b. List results may be incomplete." >&2
     printf '%b' "${FAKE_GKE_CLUSTERS:-sd-gcp-fixture-gke\tus-central1-a\t2026-01-01T00:00:00Z\n}" ;;
   # the group's instances, as many as the cluster's count until a resize to 0, then those in FAKE_GCE_AFTER, or a failed read
   "compute instance-groups managed")
@@ -285,7 +301,7 @@ else:
     sys.exit(9)
 SH
 chmod +x "$tmp/bin/"*
-export PATH=$tmp/bin:$PATH FAKE_LOG=$tmp/az.log
+export PATH=$tmp/bin:$PATH FAKE_LOG=$tmp/az.log TESTCLUSTERS_GCP_E2E_PROJECT=sd-e2e-stub
 fails=0
 # reset empties the log and the fakes' state between checks, the cluster holding the cloud's namespaces, the agent's, acme/shop and the run's
 reset() {
@@ -683,7 +699,7 @@ attack "Azure fixture pool list leaves out a runner pool" "azure extra: the list
 attack "a second pool on std" "azure extra: spare of setdrift-test-std" "aws fixture" FAKE_AZ_STD_POOLS="system\nspare\n"
 reset
 check "the backstop's az aks calls are reads, each naming the subscription and its group, the fixture's pools listed in the fixture's" \
-  bash -c '"$0" backstop --dry-run >/dev/null 2>&1; ! grep "^az aks" "$FAKE_LOG" | grep -vE "^az aks (show|list|nodepool list) --subscription setdrift-mfs-sub --resource-group setdrift-(testclusters|fixtures)-rg( |$)" &&
+  bash -c '"$0" backstop --dry-run >/dev/null 2>&1; ! grep "^az aks" "$FAKE_LOG" | grep -vE "^az aks (show|list|nodepool list) --subscription setdrift-mfs-sub --resource-group setdrift-(testclusters|fixtures|e2e-testing)-rg( |$)" &&
     grep -q "^az aks nodepool list --subscription setdrift-mfs-sub --resource-group setdrift-fixtures-rg --cluster-name setdrift-fixture " "$FAKE_LOG"' "$t"
 check "az_aks passes nodepool list on the fixture and refuses any other nodepool verb, and another cluster's name" \
   bash -c 'src=$(sed -n "/^az_aks() {/,/^}/p" "$0"); eval "$src"; source "$(dirname "$0")/azure-guard.sh"; say() { echo "$*"; }
@@ -694,6 +710,42 @@ check "az_aks passes nodepool list on the fixture and refuses any other nodepool
 attack "aws login ends between status and extras" "aws extra: couldn.t sign in" "gcp fixture" FAKE_STS_OK=1 E2E_RETRY_FIRST_PAUSE=0 E2E_CLI_DEADLINE=2
 attack "gcp login ends between status and extras" "gcp extra: couldn.t sign in" "aws fixture" FAKE_PROJ_OK=1 E2E_RETRY_FIRST_PAUSE=0 E2E_CLI_DEADLINE=2
 attack "a malformed aws region" "aws fixture: its state can.t be read" "gcp fixture" FIXTURE_AWS_REGION="us east"
+# the places an e2e run makes clusters in are listed too, and a cluster past the idle time there fails
+ago() { python3 -I -c 'import datetime, sys; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
+attack "an AKS cluster a run left in the e2e group" "azure extra: setdrift-e2e-aks-1 in setdrift-e2e-testing-rg isn.t in the inventory, up" "aws fixture" \
+  FAKE_AZ_E2E_CLUSTERS="setdrift-e2e-aks-1\t2026-01-01T00:00:00Z\n"
+attack "an AKS cluster in the e2e group with no created-at" "azure extra: shop in setdrift-e2e-testing-rg isn.t in the inventory, made at a time not known" "aws fixture" \
+  FAKE_AZ_E2E_CLUSTERS="shop\tNone\n"
+attack "the Azure fixture's name in the e2e group" "azure extra: setdrift-fixture in setdrift-e2e-testing-rg isn.t in the inventory" "aws fixture" \
+  FAKE_AZ_E2E_CLUSTERS="setdrift-fixture\t$(ago 1)\n"
+attack "e2e group list errors" "azure extra: couldn.t list the clusters of setdrift-e2e-testing-rg" "aws fixture" FAKE_AZ_E2E_CLUSTERS=fail
+attack "a GKE cluster a run left in the e2e project" "gcp extra: setdrift-e2e-1 in us-central1-a of sd-e2e-stub isn.t in the inventory, up" "aws fixture" \
+  FAKE_GKE_E2E="setdrift-e2e-1\tus-central1-a\t2026-01-01T00:00:00Z\n"
+attack "the gcp fixture's name and zone in the e2e project" "gcp extra: sd-gcp-fixture-gke in us-central1-a of sd-e2e-stub isn.t the fixture" "aws fixture" \
+  FAKE_GKE_E2E="sd-gcp-fixture-gke\tus-central1-a\t$(ago 1)\n"
+attack "no e2e gcp project" "gcp extra: no e2e project set" "aws fixture" TESTCLUSTERS_GCP_E2E_PROJECT= GCP_PROJECT=
+attack "gke list with locations not answering" "gcp extra: some locations of sd-gcp-fixture-stub didn.t answer" "aws fixture" FAKE_GKE_PARTIAL=1
+attack "an EKS cluster in another region" "aws extra: sd-e2e-0101abcd in us-west-2 isn.t in the inventory, up" "gcp fixture" \
+  FAKE_AWS_WEST="sd-e2e-0101abcd\n"
+attack "the aws fixture's name in another region" "aws extra: sd-aws-fixture-eks in us-west-2 isn.t the fixture" "gcp fixture" FAKE_AWS_WEST="sd-aws-fixture-eks\n"
+attack "another region's list errors" "aws extra: couldn.t list the EKS clusters of us-west-2" "gcp fixture" FAKE_AWS_WEST=fail
+attack "the region list errors" "aws extra: couldn.t list the regions" "gcp fixture" FAKE_AWS_REGIONS=fail
+attack "a test cluster past the idle time but under twice it" "aws extra: sd-e2e-0101abcd isn.t in the inventory, up" "gcp fixture" \
+  FAKE_AWS_CLUSTERS="sd-aws-fixture-eks\nsd-e2e-0101abcd\n" FAKE_AWS_CREATED="$(ago 90)"
+check "az_aks takes a node pool's -n as the pool, not a cluster" \
+  bash -c 'src=$(sed -n "/^az_aks() {/,/^}/p" "$0"); eval "$src"; say() { echo "$*"; }; guard_aks_op() { [[ $2 == setdrift-test-std ]]; }
+    group_of() { echo setdrift-testclusters-rg; }; az() { :; }; sub=setdrift-mfs-sub mode=std fixture_name=setdrift-fixture
+    az_aks nodepool show --cluster-name setdrift-test-std -n system >/dev/null && ! az_aks nodepool show --cluster-name platform -n system >/dev/null' "$t"
+# the Makefile's e2e-ready and e2e-down take the cloud, a stub stands for each script
+mk=$tmp/mk
+mkdir -p "$mk/test/e2e"
+cp "$here/../../Makefile" "$mk/"
+for s in cluster testclusters populate; do printf '#!/bin/sh\necho %s "$@"\n' "$s" >"$mk/test/e2e/$s.sh"; chmod +x "$mk/test/e2e/$s.sh"; done
+check "make e2e-ready and e2e-down run the cloud CLOUD names, EKS by default" \
+  bash -c 'm() { env -u CLOUD MAKEFLAGS= make -s --no-print-directory -C "$0" "$@" 2>/dev/null; }
+    [[ $(m e2e-ready) == "cluster ensure" && $(m e2e-down CLOUD=aws) == "cluster down" && $(m e2e-ready CLOUD=gcp) == "testclusters up gcp fixture" &&
+      $(m e2e-down CLOUD=azure) == "testclusters down azure fixture" ]] && ! m e2e-down CLOUD=oci && ! m e2e-populate CLOUD=gcp' "$mk"
+
 # the reads that must still pass, a count gcloud leaves out at 0, a missing std or auto, a young cluster a test made
 pass_read() {
   local what=$1
