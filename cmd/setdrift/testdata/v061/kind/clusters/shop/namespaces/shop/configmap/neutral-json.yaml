@@ -1,0 +1,7 @@
+apiVersion: v1
+data:
+  config.json: '{"settings": "{\"greeting\": \"PLANTEDCPLANTEDCPLANTEDCPLANTEDC\"}"}'
+kind: ConfigMap
+metadata:
+  name: neutral-json
+  namespace: shop

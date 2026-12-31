@@ -71,6 +71,7 @@ reads:
   - keys/aks/annotation/service.beta.kubernetes.io/azure-
   lb/aks-internal-capital-true:
   - aks/translate/loadBalancer/exact
+  - decision/exposure
   - gke/variants/autopilot
   lb/aks-internal-target-defaults:
   - gke/variants/autopilot

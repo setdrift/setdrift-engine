@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000001
+    azure.workload.identity/service-account-token-expiration: '{"settings": "{\"password\":
+      \"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\"}"}'
+  name: orders
+  namespace: shop

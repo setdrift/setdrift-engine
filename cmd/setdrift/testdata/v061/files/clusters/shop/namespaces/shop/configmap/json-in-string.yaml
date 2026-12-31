@@ -1,0 +1,7 @@
+apiVersion: v1
+data:
+  config.json: '{"settings": "{\"password\": \"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\"}"}'
+kind: ConfigMap
+metadata:
+  name: json-in-string
+  namespace: shop

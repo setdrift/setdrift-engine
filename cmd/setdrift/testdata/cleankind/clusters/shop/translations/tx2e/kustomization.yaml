@@ -1,0 +1,9 @@
+# Written by setdrift translate: this export's generic set, translated from a cluster on no known cloud for EKS.
+# Apply it with kubectl apply --server-side -k translations/tx2e; README.md says what changed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+commonAnnotations:
+  setdrift.io/translation: tx2e-7458c1fd
+kind: Kustomization
+resources:
+- ../../cluster-scoped
+- ../../namespaces/shop

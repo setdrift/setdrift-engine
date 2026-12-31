@@ -135,6 +135,16 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 	if bad != "" && pending {
 		_, _, bad = t.writtenExposure(w.o, changedAnnotations(w.out, w.o.GetAnnotations()), facts)
 	}
+	// a load balancer type the translation or the target profile wrote that the target's controllers don't take hands it to another of them, like the legacy AWS provider's public Classic Load Balancer for External
+	// one carried as the source had it builds there as it did, which the source's own reading already went by
+	if bad == "" && isService(w.o) {
+		lb := t.tgt.Translate.LoadBalancer
+		// invoking TypeOf, its defined in pkg/capability/readers.go
+		changed := (&unstructured.Unstructured{Object: changedAnnotations(w.out, w.o.GetAnnotations())}).GetAnnotations()
+		if typ, v, set := lb.TypeOf(changed); set && typ == nil {
+			bad = unreadableType(lb.Types, v, t.tgt.Name)
+		}
+	}
 	if bad != "" {
 		t.stop("%s: %s", ref, bad)
 		return
@@ -720,6 +730,15 @@ func unreadableExposure(key, value string, accepted []string, target string) str
 		quoted[i] = strconv.Quote(a)
 	}
 	return fmt.Sprintf("its annotation %s is %s, which %s doesn't read as an exposure, so it may build a public load balancer. Write one of %s, as written", key, strconv.Quote(shellmd.Comment(value)), target, strings.Join(quoted, ", "))
+}
+
+// unreadableType says a load balancer type value the target's controllers don't take, quoted and with nothing hidden, and the values they take
+func unreadableType(types *capability.ProvisionerTypes, value, target string) string {
+	quoted := make([]string, len(types.Values))
+	for i, v := range types.Values {
+		quoted[i] = strconv.Quote(v.Value)
+	}
+	return fmt.Sprintf("its annotation %s is %s, which none of %s's controllers takes as a type, so another may build it, public. Write one of %s, as written", types.Annotation, strconv.Quote(shellmd.Comment(value)), target, strings.Join(quoted, ", "))
 }
 
 // sourceProof gives back what the source proves of a Service's, Ingress's or Gateway's exposure, internal, external, none or empty for unknown, with what it went by

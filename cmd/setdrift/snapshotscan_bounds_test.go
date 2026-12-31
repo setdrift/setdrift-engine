@@ -273,7 +273,13 @@ func TestSnapshotScanLongLine(t *testing.T) {
 	step := longLine - lineOverlap
 	for name, at := range map[string]int{"middle": step + 100, "across": longLine - 12, "last": 3 * step} {
 		line := `[` + strings.Repeat("0", at) + `,{"password":"Hunter2Hunter2"},` + strings.Repeat("0", 100) + `]`
-		if hits := linesOf([]byte(line)); len(hits) == 0 || hits[0].object != "line 1" || len(hits) > 2 {
+		// checking if its found, on its line, by its key's name, and each rule once, a value read in two windows isnt listed twice
+		hits := linesOf([]byte(line))
+		whys := map[string]bool{}
+		for _, h := range hits {
+			whys[h.why] = true
+		}
+		if len(hits) == 0 || hits[0].object != "line 1" || len(whys) != len(hits) || !whys["secret-like key password"] {
 			t.Errorf("%s: %d hits %v", name, len(hits), hits)
 		}
 	}

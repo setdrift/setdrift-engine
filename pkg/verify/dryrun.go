@@ -31,6 +31,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/shellmd"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
@@ -364,6 +365,10 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 	// invoking buildSealed to get what the chosen set's kustomization builds, its defined below
 	objs, err := buildSealed(root, filepath.Join(root, filepath.FromSlash(v.Set)))
 	if err != nil {
+		return nil, err
+	}
+	// invoking untrusted.Refuse so an older export holding a value that looks like a credential is never sent to the cluster, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Refuse(ctx, objs); err != nil {
 		return nil, err
 	}
 	// checking if namespaces were asked for, if so only their resources and their Namespace objects are kept, cluster-scoped resources go

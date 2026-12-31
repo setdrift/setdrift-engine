@@ -1,0 +1,104 @@
+{
+  "capturedAt": "2026-12-30T13:33:54.689326Z",
+  "cluster": {
+    "name": "shop",
+    "kubernetesVersion": "v1.30.0",
+    "classification": {
+      "infrastructure": "local",
+      "infraConfidence": "low",
+      "evidence": [
+        {
+          "source": "kubeconfig",
+          "detail": "API server on this machine (127.0.0.1)",
+          "infrastructure": "local",
+          "weight": 2
+        }
+      ]
+    }
+  },
+  "findings": [
+    {
+      "severity": "SEVERITY_WARNING",
+      "code": "LIST_FAILED",
+      "message": "/v1, Resource=services: Internal error occurred: authorizer webhook rejected bearer token PLANTEDIPLANTEDIPLANTEDIPLANTEDIPLAN for this request"
+    },
+    {
+      "severity": "SEVERITY_INFO",
+      "code": "PLATFORM",
+      "message": "unknown distribution on a local machine; from API server on this machine (127.0.0.1)"
+    },
+    {
+      "severity": "SEVERITY_INFO",
+      "code": "PLATFORM_EVIDENCE_LIMITED",
+      "message": "nodes could not be read (the server could not find the requested resource), so the platform is classified from less evidence"
+    }
+  ],
+  "id": "c8822172215133107095be940b088a25",
+  "inventory": {
+    "profile": {
+      "cloud": {
+        "provider": "local"
+      },
+      "network": {},
+      "dns": {},
+      "evidence": [
+        {
+          "value": "cloud local",
+          "source": "the platform classification"
+        }
+      ]
+    }
+  },
+  "producer": {
+    "name": "setdrift-cli",
+    "version": "v0.6.1"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "manifest": {
+        "apiVersion": "v1",
+        "data": {
+          "mode": "blue"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "name": "app",
+          "namespace": "shop"
+        }
+      },
+      "name": "app",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "u1"
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {
+          "name": "shop"
+        }
+      },
+      "name": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "n1"
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1",
+  "scope": {
+    "mode": "cluster",
+    "unread": [
+      {
+        "kind": "Service"
+      }
+    ]
+  }
+}

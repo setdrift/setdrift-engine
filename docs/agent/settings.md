@@ -451,6 +451,26 @@ Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.r
 
 > **To revisit:** sync with #524, which adds `rbac.syncRoles` (default on) and `rbac.syncMinute`, replaces `rbac.extraApiGroups` with `rbac.extraApiResources`, and deprecates `rbac.renderedGroups` and `rbac.renderedGroupsOnly` with the role syncer. A release that still sets `rbac.extraApiGroups` fails to install, with the `extraApiResources` list to use instead. `rbac.customResourceGroups` then means the syncer adds a new CRD at its next run, and the chart looks CRDs up only with `syncRoles=false`. The chart installs its own ValidatingAdmissionPolicy that bounds the syncer, and refuses to install in `kube-system`, `default`, `kube-public` or `kube-node-lease`.
 
+### `accessPolicies.enabled`
+
+*on/off · default on*
+
+Makes the two admission policies that let no one but the kubelet get a token for the agent's ServiceAccount, run nothing with it or with the agent's claim or Secrets but the chart's own pods, and refuse exec, attach, port-forward and debug containers in SetDrift's pods. Needs Kubernetes 1.30 or later. An older cluster installs without them. See [Tokens and exec](permissions.md#tokens-and-exec).
+
+```sh
+--set accessPolicies.enabled=false
+```
+
+### `accessPolicies.breakGlassGroups`
+
+*list · default `setdrift:break-glass`*
+
+Groups whose members can still exec, attach, port-forward and debug in SetDrift's pods. Never a `system:` group. An empty list leaves no break-glass path. See [Break-glass](permissions.md#break-glass).
+
+```sh
+--set-json 'accessPolicies.breakGlassGroups=["acme:oncall"]'
+```
+
 ## The network
 
 ### `networkPolicy.enabled`
