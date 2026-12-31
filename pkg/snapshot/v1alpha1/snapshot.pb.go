@@ -2083,9 +2083,8 @@ type Inventory struct {
 	// status.containerStatuses[].imageID: read only from Pods listed in
 	// full (export --full-list), so diff compares digests and not only tags
 	RunningImages []*RunningImage `protobuf:"bytes,10,rep,name=running_images,json=runningImages,proto3" json:"running_images,omitempty"`
-	// what the cloud read read, as whom and how each call went: set by the
-	// agent's cloud read and by setdrift export --cloud, empty when nothing
-	// read the cloud
+	// what the cloud read read, as whom and how each call went: set by
+	// setdrift export --cloud, empty when nothing read the cloud
 	CloudRead     *CloudRead `protobuf:"bytes,11,opt,name=cloud_read,json=cloudRead,proto3" json:"cloud_read,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2291,7 +2290,7 @@ func (x *RunningImage) GetDigests() []string {
 // never a token, a key or a secret value, and no free-form text
 type CloudRead struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// what read the cloud: setdrift-agent, setdrift-cloud-reader or setdrift-cli
+	// what read the cloud, setdrift-cli for export --cloud
 	Reader string `protobuf:"bytes,1,opt,name=reader,proto3" json:"reader,omitempty"`
 	// when the cloud was read, which a snapshot reusing an earlier read keeps
 	ReadAt *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=read_at,json=readAt,proto3" json:"read_at,omitempty"`

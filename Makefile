@@ -42,6 +42,7 @@ hooks: ## Turn on the git hooks in .githooks, the secret scan before every commi
 
 golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's; review the diff
 	go test ./pkg/pipeline -run TestGolden -update
+	go test ./pkg/cloudread -run TestCloudReadGolden -update
 	go test ./deploy/agent -run 'TestRBACFile|TestGatekeeperAdmissionPolicy' -update
 
 docs: ## Write what the code can into docs/cli/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->

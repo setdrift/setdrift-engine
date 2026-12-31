@@ -396,9 +396,8 @@ message Inventory {
   // status.containerStatuses[].imageID: read only from Pods listed in
   // full (export --full-list), so diff compares digests and not only tags
   repeated RunningImage running_images = 10;
-  // what the cloud read read, as whom and how each call went: set by the
-  // agent's cloud read and by setdrift export --cloud, empty when nothing
-  // read the cloud
+  // what the cloud read read, as whom and how each call went: set by
+  // setdrift export --cloud, empty when nothing read the cloud
   CloudRead cloud_read = 11;
 }
 
@@ -419,7 +418,7 @@ message RunningImage {
 // CloudRead is how one read of the cluster's cloud went, metadata only:
 // never a token, a key or a secret value, and no free-form text
 message CloudRead {
-  // what read the cloud: setdrift-agent, setdrift-cloud-reader or setdrift-cli
+  // what read the cloud, setdrift-cli for export --cloud
   string reader = 1;
   // when the cloud was read, which a snapshot reusing an earlier read keeps
   google.protobuf.Timestamp read_at = 2;

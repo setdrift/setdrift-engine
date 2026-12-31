@@ -1,0 +1,51 @@
+{
+  "capturedAt": "2026-12-31T12:00:00Z",
+  "cluster": {
+    "name": "shop"
+  },
+  "id": "golden",
+  "inventory": {
+    "gcp": {
+      "projectId": "example-project",
+      "location": "us-central1-a",
+      "clusterName": "shop"
+    },
+    "cloudRead": {
+      "reader": "setdrift-cli",
+      "readAt": "2026-12-31T12:00:00Z",
+      "cloud": "gcp",
+      "identity": "example-project.svc.id.goog",
+      "state": "CLOUD_READ_STATE_PARTIAL",
+      "calls": [
+        {
+          "permission": "container.clusters.get",
+          "outcome": "CALL_OUTCOME_READ",
+          "count": 2
+        },
+        {
+          "permission": "iam.roles.get",
+          "outcome": "CALL_OUTCOME_SKIPPED",
+          "count": 1
+        },
+        {
+          "permission": "iam.serviceAccounts.getIamPolicy",
+          "outcome": "CALL_OUTCOME_THROTTLED",
+          "count": 1
+        },
+        {
+          "permission": "resourcemanager.projects.getIamPolicy",
+          "outcome": "CALL_OUTCOME_DENIED",
+          "count": 1
+        }
+      ],
+      "cluster": {
+        "name": "shop",
+        "location": "us-central1-a",
+        "account": "example-project",
+        "issuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1-a/clusters/shop"
+      }
+    }
+  },
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}
+
