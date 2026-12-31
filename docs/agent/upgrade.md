@@ -1,6 +1,6 @@
 # Upgrade
 
-An upgrade is one `helm upgrade` with the new chart version. Use `--reset-then-reuse-values` or your values file, never `--reuse-values`, which keeps the old chart's defaults, the old gatekeeper's digest among them. Each block moves to chart 0.6.1, so put the version you're moving to in its place.
+An upgrade is one `helm upgrade` with the new chart version. Use `--reset-then-reuse-values` or your values file, never `--reuse-values`, which keeps the old chart's defaults, the old gatekeeper's digest among them. Each block moves to chart 0.7.0, so put the version you're moving to in its place.
 
 | Install | What else the upgrade needs | Section |
 |---|---|---|
@@ -136,4 +136,4 @@ Between the two installs from the SetDrift app, the key, the sequence and any sn
 
 Change `targetRevision` to the new chart version and sync. With the guarded install from the SetDrift app, update `gatekeeper.serviceAccountKeys` when the cluster rotates its keys. Argo CD can't see the claim, so keep [`buffer.persistence.size`](settings.md#bufferpersistencesize) at your claim's size, `256Mi` for a claim chart 0.6.1 or earlier made with no size set, or Argo CD tries to resize it.
 
-> **To revisit:** the version moves in these blocks (0.6.1 to 0.7.0) and the retired-gatekeeper refusal weren't run against the released charts. The upgrade path was run on kind from chart 0.6.1 to main's chart, and the guarded upgrade and the topology switch on chart 0.6.1. The `256Mi` claim size is what chart 0.6.1 made with `buffer.persistence.enabled=true`, and main makes 314Mi.
+> **To revisit:** the version moves in these blocks (0.6.1 to 0.7.0) and the retired-gatekeeper refusal weren't run against the released charts. The upgrade path was run on kind from chart 0.6.1 to main's chart, and the guarded upgrade and the topology switch on chart 0.6.1. The `256Mi` claim size is what chart 0.6.1 made with `buffer.persistence.enabled=true`, and chart 0.7.0 makes 314Mi.
