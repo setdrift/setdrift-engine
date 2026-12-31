@@ -822,7 +822,7 @@ const edgeParts = 4
 // a run is parts with no whitespace between, or for the wide split, wide true, no whitespace or wide sign, so a value with any number of / = : @ in it, like a one-line base64 key, is found at any length
 // a run of n bytes gives at most 2*edgeParts*edgeParts spans of up to n bytes each, so the bytes hashed grow linearly with the string, never with its parts squared
 // a shorter run needs none, its spans of up to maxSpan parts already join every pair of its parts
-// a value with a double quote in it and more than maxSpan parts is a known limit
+// a span that holds a double quote is hashed like any other, a value can hold one, like concatenated or quoted list strings
 func edgeSpans(s string, parts []part, wide bool) []string {
 	breaks := func(gap string) bool {
 		return strings.IndexFunc(gap, func(r rune) bool { return unicode.IsSpace(r) || (wide && strings.ContainsRune(wideSigns, r)) }) >= 0
@@ -838,10 +838,6 @@ func edgeSpans(s string, parts []part, wide bool) []string {
 			for a := i; a < i+edgeParts; a++ {
 				for b := j - edgeParts; b < j; b++ {
 					end := parts[b].end
-					// a span with a double quote inside once its ends are trimmed crosses from one quoted string to the next, like most of a JSON line, so it cant be one value and isnt hashed
-					if strings.ContainsRune(strings.Trim(s[parts[a].start:end], tokenTrim), '"') {
-						continue
-					}
 					out = append(out, s[parts[a].start:end])
 					eq := end
 					for eq < len(s) && s[eq] == '=' {
