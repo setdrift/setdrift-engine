@@ -13,7 +13,7 @@
 #   twice.sh list BASE [HEAD]   prints each package directory with the -run pattern of its picked tests, nothing when no test changed
 #   twice.sh run BASE [HEAD]    runs the picked tests twice and compares
 #
-# SEED_A and SEED_B replay given seeds, TWICE_TIMEOUT sets go test's -timeout of each run, 10m by default
+# SEED_A and SEED_B replay given seeds, TWICE_TIMEOUT sets go test's -timeout of each run, 6m by default, over three times the 102s the largest run took on a runner
 set -euo pipefail
 
 # running from the repo root no matter where the script was called from
@@ -98,7 +98,7 @@ seed() { od -An -N4 -tu4 /dev/urandom | tr -d ' '; }
 seed_a=${SEED_A:-$(seed)}
 seed_b=${SEED_B:-$(seed)}
 while [ "$seed_b" = "$seed_a" ]; do seed_b=$(seed); done
-timeout=${TWICE_TIMEOUT:-10m}
+timeout=${TWICE_TIMEOUT:-6m}
 # the picked packages, and one pattern of every picked name, a package picked whole makes it every test
 dirs=()
 while IFS=$'\t' read -r dir _; do dirs+=("./$dir"); done <<<"$picked"

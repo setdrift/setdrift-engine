@@ -9,13 +9,15 @@
 #   nightly.sh suite                      runs every test once with -shuffle on a fresh seed, on a failure writes the seed and the failed tests to REPORT
 #   nightly.sh issue                      opens an issue titled TITLE, labeled bug, with REPORT and a link to the run, unless one with that title is open
 #
-# REPORT is the file the issue text goes to, report.md by default
+# its logs and the issue text go to NIGHTLY_DIR, the runner's temp directory in CI, else a new temp directory
+# REPORT is the file the issue text goes to, report.md there by default
 set -euo pipefail
 
 # running from the repo root no matter where the script was called from
 cd "$(dirname "$0")/.."
 mode=${1:?usage: nightly.sh targets|fuzz|suite}
-report=${REPORT:-report.md}
+work=${NIGHTLY_DIR:-${RUNNER_TEMP:-$(mktemp -d)}}
+report=${REPORT:-$work/report.md}
 # an issue body holds 65536 characters, a failing input past this is cut, the workflow keeps the whole file as an artifact
 max=50000
 
@@ -35,7 +37,7 @@ fuzz)
   start=$(date +%s)
   # -run '^$' runs no plain test, only the fuzzer, a minimize step of 30s keeps a failure inside the job's time
   rc=0
-  go test -run '^$' -fuzz "^$target\$" -fuzztime "$fuzztime" -fuzzminimizetime 30s "$pkg" 2>&1 | tee fuzz.log || rc=$?
+  go test -run '^$' -fuzz "^$target\$" -fuzztime "$fuzztime" -fuzzminimizetime 30s "$pkg" 2>&1 | tee "$work/fuzz.log" || rc=$?
   echo "nightly: $target in $pkg, $(($(date +%s) - start))s, exit $rc"
   # checking if the fuzzer passed, if so theres nothing to report
   [ "$rc" -ne 0 ] || exit 0
@@ -60,7 +62,7 @@ fuzz)
     echo "The end of the log"
     echo
     echo '~~~~~'
-    tail -n 40 fuzz.log | cut -c1-300
+    tail -n 40 "$work/fuzz.log" | cut -c1-300
     echo '~~~~~'
   } >"$report"
   echo "nightly: failing input ${input:-none}, issue text in $report"
@@ -72,10 +74,10 @@ suite)
   seed=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
   echo "nightly: -shuffle=$seed"
   rc=0
-  go test -json -count=1 -shuffle="$seed" -timeout 20m ./... >suite.json || rc=$?
+  go test -json -count=1 -shuffle="$seed" -timeout 20m ./... >"$work/suite.json" || rc=$?
   # the failed tests, and a package line for a package that failed to build, panicked or timed out
-  failed=$(jq -r 'select(.Action == "fail") | "\(.Package) \(.Test // "(package)")"' suite.json | sort -u)
-  echo "nightly: suite exit $rc, $(jq -r 'select(.Action == "pass" and .Test != null) | .Test' suite.json | wc -l | tr -d ' ') passed"
+  failed=$(jq -r 'select(.Action == "fail") | "\(.Package) \(.Test // "(package)")"' "$work/suite.json" | sort -u)
+  echo "nightly: suite exit $rc, $(jq -r 'select(.Action == "pass" and .Test != null) | .Test' "$work/suite.json" | wc -l | tr -d ' ') passed"
   # checking if anything failed, if not theres nothing to report
   [ "$rc" -ne 0 ] || exit 0
   echo "$failed"
@@ -99,7 +101,7 @@ suite)
     echo "Their output"
     echo
     echo '~~~~~'
-    jq -r 'select(.Action == "output") | .Output' suite.json | grep -E -- '--- FAIL|_test\.go:[0-9]+:|panic|timed out' | head -60 | cut -c1-300
+    jq -r 'select(.Action == "output") | .Output' "$work/suite.json" | grep -E -- '--- FAIL|_test\.go:[0-9]+:|panic|timed out' | head -60 | cut -c1-300
     echo '~~~~~'
   } >"$report"
   exit 1
@@ -119,8 +121,8 @@ issue)
     if [ -f "$report" ]; then cat "$report"; else echo "The nightly run failed before it could say why. The run's log shows it."; fi
     echo
     echo "The run $run"
-  } >issue.md
-  gh issue create --title "$title" --label bug --body-file issue.md
+  } >"$work/issue.md"
+  gh issue create --title "$title" --label bug --body-file "$work/issue.md"
   ;;
 
 *)

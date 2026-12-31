@@ -23,8 +23,9 @@ concurrency:
 jobs:
   twice:
     runs-on: ubuntu-latest
-    # each go test run has -timeout 10m, two runs and the compile fit well inside this
-    timeout-minutes: 25
+    # sized from the tests #609 changed, 122 in 8 packages, a large test change, 102s and 92s for the two runs and 4 minutes for the job on a runner
+    # each run has go test's -timeout 6m, so two runs at their limit plus about a minute of setup fit
+    timeout-minutes: 15
     steps:
       # a pull request's checkout is the merge commit, its first parent is the base branch's tip, so a depth of 2 holds both sides of the diff
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

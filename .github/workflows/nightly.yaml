@@ -78,7 +78,7 @@ jobs:
           name: fuzz-${{ matrix.target }}
           path: |
             **/testdata/fuzz/${{ matrix.target }}/
-            fuzz.log
+            ${{ runner.temp }}/fuzz.log
           if-no-files-found: ignore
       - if: failure()
         name: Open an issue
