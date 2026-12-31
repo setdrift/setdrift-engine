@@ -6,6 +6,10 @@
 # each platform is compiled once, by GoReleaser in release-build, and make size measures those binaries
 # the Go build cache is kept between runs, so only what changed is compiled again
 # runs on main save the cache, every other run, like pull requests, Dependabot and the release tag, restores the copy from main and never writes one
+# tests run through scripts/ci-test.sh, every package uncached and shuffled on main, the release tag and runs by hand
+# a pull request runs only the packages its change can affect, a pull request labeled ci-full runs everything, as main does, from its next push
+# every test runs under strace in CI, and one that reads another package's source fails the run unless .github/ci/readers lists it
+# a full run of a branch now is gh workflow run ci --ref <branch>
 # the release job in release.yaml builds what it publishes without any cache
 
 name: ci
@@ -33,6 +37,9 @@ concurrency:
 env:
   # only runs on main write caches, see the note at the top
   SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  # pr runs only the packages a pull request's change can affect, full runs every test, see scripts/ci-test.sh
+  # a release calls this workflow from its tag push, so its event is push and it runs in full
+  TEST_MODE: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci-full') && 'pr' || 'full' }}
 
 jobs:
   # tells whether the change can affect the release archives
@@ -220,7 +227,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # the merge commit and its base-branch parent, which ci-test.sh measures the change from
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -235,11 +245,12 @@ jobs:
           restore-keys: go-test-
       - name: Test
         env:
+          SHARD: race (${{ matrix.shard }})
           PACKAGES: ${{ matrix.packages }}
           TIMEOUT: ${{ matrix.timeout }}
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
-        # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
+        # on main and the release tag -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails there instead of in a later PR
         run: |
           set -euo pipefail
           read -ra packages <<<"$PACKAGES"
@@ -254,9 +265,9 @@ jobs:
             echo "rest runs ${#packages[@]} packages, the other shards ${#sharded[@]}"
           fi
           filter=()
-          if [ -n "$RUN" ]; then filter+=(-run "$RUN"); fi
-          if [ -n "$SKIP" ]; then filter+=(-skip "$SKIP"); fi
-          go test -race -shuffle=on -timeout "$TIMEOUT" "${filter[@]}" "${packages[@]}"
+          if [ -n "$RUN" ]; then filter+=("-run=$RUN"); fi
+          if [ -n "$SKIP" ]; then filter+=("-skip=$SKIP"); fi
+          scripts/ci-test.sh -race "-timeout=$TIMEOUT" "${filter[@]}" "${packages[@]}"
 
   # the tests testguard.Heavy skips under -race, which finds nothing in their one goroutine and runs them about ten times slower, so they run here without it
   # every test of these packages runs, the heavy ones with them, so a skipped test is never left untested
@@ -266,7 +277,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # the merge commit and its base-branch parent, which ci-test.sh measures the change from
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -284,7 +298,7 @@ jobs:
         run: |
           packages=$(go list -f '{{range .TestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}{{range .XTestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}' ./... | sort -u)
           echo "$packages"
-          go test -shuffle=on -timeout 20m $packages
+          scripts/ci-test.sh -timeout=20m $packages
 
   # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
   # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it

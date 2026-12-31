@@ -1,0 +1,7 @@
+# the secret-safety tests, which run on every pull request change, whatever it touched, scripts/ci-test.sh reads it
+# internal/testguard's TestSecurityAlwaysRuns fails if one of them is dropped
+internal/gatekeeper/contract
+internal/leakfixture
+internal/redactparity
+internal/secretbar
+pkg/redact
