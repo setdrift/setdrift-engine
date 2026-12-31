@@ -1,0 +1,1040 @@
+---
+source: pr548
+license: Apache-2.0
+cases:
+- id: pr548-ini-neutral-key
+  where: embedded
+  name: settings.ini
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt ini-neutral-random"
+  text: |
+    [shop]
+    color = blue
+    greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+    port = 8080
+  values:
+  - Q7{A30}
+- id: pr548-properties-neutral-key
+  where: embedded
+  name: application.properties
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt properties-neutral"
+  text: |-
+    shop.color=blue
+    shop.greeting=PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - "{A32}"
+- id: pr548-toml-neutral-key
+  where: embedded
+  name: config.toml
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt toml-neutral"
+  text: |-
+    [shop]
+    greeting = "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+    port = 8080
+  values:
+  - "{A32}"
+- id: pr548-envfile-neutral-key
+  where: embedded
+  name: app.env
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt env-file-neutral"
+  text: |-
+    COLOR=blue
+    GREETING=PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - "{A32}"
+- id: pr548-yaml-neutral-key
+  where: embedded
+  name: settings.yaml
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt yaml-neutral"
+  text: |-
+    shop:
+      color: blue
+      greeting: PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - "{A32}"
+- id: pr548-json-neutral-key
+  where: embedded
+  name: settings.json
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt json-neutral"
+  text: |-
+    {
+      "color": "blue",
+      "greeting": "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+    }
+  values:
+  - "{A32}"
+- id: pr548-unparsed-line-neutral
+  where: configmap
+  name: startup.txt
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt unparsed-line-neutral"
+  text: |-
+    color blue
+    greeting PLANTEDAPLANTEDAPLANTEDAPLANTEDA then more
+    port 8080
+  values:
+  - "{A32}"
+- id: pr548-nginx-neutral-var
+  where: embedded
+  name: nginx.conf
+  secret: true
+  from: "#548 pkg/pipeline/payloadgrid_test.go TestPayloadGrid (nginx)"
+  text: |
+    server {
+      listen 80;
+      set $greeting PLANTEDAPLANTEDAPLANTEDAPLANTEDA;
+      location / { return 200 'ok'; }
+    }
+  values:
+  - Q7{A30}
+- id: pr548-xml-neutral-element
+  where: embedded
+  name: config.xml
+  secret: true
+  from: "#548 pkg/redact/round9_test.go TestRound9BreakPass"
+  text: "<config><greeting>PLANTEDAPLANTEDAPLANTEDAPLANTEDA</greeting></config>"
+  values:
+  - Q7{A30}
+- id: pr548-yaml-open-cert-comment
+  where: embedded
+  name: settings.yaml
+  secret: true
+  from: "#548 pkg/redact/round9_test.go TestRound9Payloads"
+  text: |
+    # -----BEGIN CERTIFICATE-----
+    greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - Q7{A30}
+- id: pr548-yaml-after-cert-block
+  where: embedded
+  name: settings.yaml
+  secret: true
+  from: "#548 pkg/pipeline/payloadgrid_test.go TestPayloadGrid (yaml block cert)"
+  text: |
+    name: shop
+    ca: |
+      -----BEGIN CERTIFICATE-----
+      MIIBEzCBxqADAgECAhRSlgOHwdV3FBmde/V3rQPBa8qlJjAFBgMrZXAwDzENMAsG
+      A1UEAwwEc2hvcDAgFw0yNjEyMzAxNDQ4MzhaGA8yMTI2MTIwNjE0NDgzOFowDzEN
+      MAsGA1UEAwwEc2hvcDAqMAUGAytlcAMhAPLR3NlNi0s40mcuXobSLHFj5eCJhPno
+      2fAbUKTx6QmSozIwMDAdBgNVHQ4EFgQUs6G5TYT7+Z747mYXLcpwjyWyLOcwDwYD
+      VR0TAQH/BAUwAwEB/zAFBgMrZXADQQCFxRla7MNiXxmpl3KoiGPGf+ceKmuYqxFa
+      MSu5U4I3m28Ids8rU8GujKiU6bmuUDLUcpSB4/4kPftqtR21xLII
+      -----END CERTIFICATE-----
+    greeting: PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+    port: 8080
+  values:
+  - Q7{A30}
+- id: pr548-gzip-base64-env-file
+  where: configmap
+  name: settings
+  secret: true
+  from: "#548 pkg/redact/round9_test.go TestRound9BreakPass"
+  text: |-
+    «gz64:NAME=shop
+    GREETING=PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+    »
+  values:
+  - Q7{A30}
+- id: pr548-yaml-in-json-in-base64
+  where: embedded
+  name: settings.yaml
+  secret: true
+  from: "#548 pkg/redact/round9_test.go TestRound9BreakPass"
+  text: 'settings: «b64:{"cfg": "greeting: |\n  PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n"}»'
+  values:
+  - Q7{A30}
+- id: pr548-utf16-base64-password
+  where: configmap
+  name: conf
+  secret: true
+  from: "#548 pkg/pipeline/payloadgrid_test.go TestPayloadGrid (utf16le-base64)"
+  text: |
+    conf: «utf16b64:password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+    »
+  values:
+  - Q7{A30}
+- id: pr548-unicode-escaped-password
+  where: configmap
+  name: settings
+  secret: true
+  from: "#548 pkg/pipeline/payloadgrid_test.go TestPayloadGrid (password-uescape)"
+  text: 'conf: password\u003dPLANTEDAPLANTEDAPLANTEDAPLANTEDA'
+  values:
+  - Q7{A30}
+- id: pr548-percent-encoded-password
+  where: configmap
+  name: settings
+  secret: true
+  from: "#548 pkg/pipeline/payloadgrid_test.go TestPayloadGrid (password-percent)"
+  text: 'conf: «url:password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA»'
+  values:
+  - Q7{A30}
+- id: pr548-env-db-password
+  where: env
+  name: DB_PASSWORD
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsRedacted"
+  text: PLANTEDAPLANTE
+  values:
+  - Qz{A12}
+- id: pr548-env-database-url-password
+  where: env
+  name: DATABASE_URL
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsRedacted"
+  text: postgres://app:PLANTEDAPLANTE@db:5432/app
+  values:
+  - Qz{A12}
+- id: pr548-properties-db-password
+  where: embedded
+  name: application.properties
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsInConfigAndCustomResources"
+  text: |
+    db.url=jdbc:postgresql://db/app
+    db.password=PLANTEDAPLANTE
+  values:
+  - Qz{A12}
+- id: pr548-configmap-aws-key-neutral
+  where: configmap
+  name: aws
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsInConfigAndCustomResources"
+  text: PLANTEDAPLANTEDAPLAN
+  values:
+  - AKIA{U16}
+- id: pr548-configmap-rsa-private-key
+  where: configmap
+  name: key.pem
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsInConfigAndCustomResources"
+  text: |-
+    -----BEGIN RSA «pk»-----
+    MIIEPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN
+    -----END RSA «pk»-----
+  values:
+  - "{B60}"
+- id: pr548-crd-admin-password
+  where: crd
+  name: spec.adminPassword
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsInConfigAndCustomResources"
+  text: PLANTEDAPLA
+  values:
+  - Qz{A9}
+- id: pr548-crd-protected-parameters
+  where: crd
+  name: spec.protectedParameters.auth.config
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestProtectedSettingsRedacted"
+  text: PLANTEDAPLANTEDA
+  values:
+  - "{B16}"
+- id: pr548-crd-status-protected-settings
+  where: crd
+  name: status.protectedSettings.shop.setting
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestProtectedSettingsRedacted"
+  text: PLANTEDAPLANTEDAPL
+  values:
+  - Qz{A16}
+- id: pr548-google-api-key
+  where: configmap
+  name: google
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED
+  values:
+  - AIza{W35}
+- id: pr548-github-fine-grained
+  where: configmap
+  name: github
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED
+  values:
+  - github_pat_{A60}
+- id: pr548-sendgrid-key
+  where: configmap
+  name: sendgrid
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT
+  values:
+  - SG.{A22}.{A43}
+- id: pr548-anthropic-key
+  where: configmap
+  name: anthropic
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED
+  values:
+  - sk-ant-api03-{A90}
+- id: pr548-azure-storage-connection-string
+  where: configmap
+  name: azure
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: DefaultEndpointsProtocol=https;AccountName=shop;AccountKey=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA;EndpointSuffix=core.windows.net
+  values:
+  - "{A86}=="
+- id: pr548-slack-webhook-url
+  where: configmap
+  name: slack
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: https://hooks.slack.com/services/T0ABC/B0DEF/PLANTEDAPLANTEDAPLANTEDA
+  values:
+  - "{A24}"
+- id: pr548-grafana-ini-admin-password
+  where: embedded
+  name: grafana.ini
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretLineReplaced"
+  text: |
+    [security]
+    admin_user = admin
+    admin_password = PLANTEDAPLANTEDA
+    cookie_samesite = lax
+  values:
+  - Qz{A14}
+- id: pr548-redis-conf-requirepass
+  where: embedded
+  name: redis.conf
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestFieldValueMatchesRedactor"
+  text: |
+    bind 0.0.0.0
+    requirepass PLANTEDAPLANTEDA
+  values:
+  - Qz{A14}
+- id: pr548-kubeconfig-token
+  where: embedded
+  name: kubeconfig
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt kubeconfig-token"
+  text: |-
+    users:
+    - name: shop
+      user:
+        token: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - "{A40}"
+- id: pr548-aws-credentials-file
+  where: embedded
+  name: credentials
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt aws-credentials-file"
+  text: |-
+    [default]
+    aws_access_key_id = PLANTEDAPLANTEDAPLAN
+    aws_secret_access_key = PLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDB
+  values:
+  - AKIA{U16}
+  - "{B40}"
+- id: pr548-gcp-service-account-json
+  where: embedded
+  name: sa.json
+  secret: true
+  from: "#548 pkg/redact/testdata/credentials.txt gcp-service-account"
+  text: '{"type":"service_account","project_id":"shop","private_key":"-----BEGIN «pk»-----\nMIIEPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA\n-----END «pk»-----\n"}'
+  values:
+  - "{B40}"
+- id: pr548-env-admin-pw
+  where: env
+  name: ADMIN_PW
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted"
+  text: PLANTEDAPLAN
+  values:
+  - "{A12}"
+- id: pr548-env-tls-pem
+  where: env
+  name: TLS_PEM
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted"
+  text: PLANTEDAPLANTE
+  values:
+  - "{A14}"
+- id: pr548-env-slack-webhook-url-other-host
+  where: env
+  name: SLACK_WEBHOOK_URL
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSchemaWordsRedacted"
+  text: https://chat.acme.example/in/PLANTEDAPLAN
+  values:
+  - "{A12}"
+- id: pr548-dburl-no-scheme
+  where: env
+  name: DATABASE_URL
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestDatabaseURLRedacted"
+  text: app:PLANTEDAPLAN«@»db.acme.example:5432/shop
+  values:
+  - "{A12}"
+- id: pr548-dburl-oracle-jdbc
+  where: env
+  name: DATABASE_URL
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestDatabaseURLRedacted"
+  text: jdbc:oracle:thin:app/PLANTEDAPLAN«@»db.acme.example:1521/shop
+  values:
+  - "{A12}"
+- id: pr548-dburl-query-password
+  where: env
+  name: databaseUrl
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestDatabaseURLRedacted"
+  text: postgres://app@db/shop?password=PLANTEDA
+  values:
+  - "{L8}"
+- id: pr548-dburl-password-with-space
+  where: env
+  name: ordersDatabaseURL
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestDatabaseURLRedacted"
+  text: mysql://app:PLANTEDAP@db/shop
+  values:
+  - "{L4} {L4}"
+- id: pr548-configmap-openvpn-static-key
+  where: configmap
+  name: TA_PEM
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestPemNamesKept"
+  text: |
+    -----BEGIN OPENVPN STATIC KEY V1-----
+    PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+    -----END OPENVPN STATIC KEY V1-----
+  values:
+  - "{H32}"
+- id: pr548-configmap-cert-plus-private-key
+  where: configmap
+  name: SIGNING_PEM
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestPemNamesKept"
+  text: |
+    -----BEGIN CERTIFICATE-----
+    MIIBEzCBxqADAgECAhRSlgOHwdV3FBmde/V3rQPBa8qlJjAFBgMrZXAwDzENMAsG
+    A1UEAwwEc2hvcDAgFw0yNjEyMzAxNDQ4MzhaGA8yMTI2MTIwNjE0NDgzOFowDzEN
+    MAsGA1UEAwwEc2hvcDAqMAUGAytlcAMhAPLR3NlNi0s40mcuXobSLHFj5eCJhPno
+    2fAbUKTx6QmSozIwMDAdBgNVHQ4EFgQUs6G5TYT7+Z747mYXLcpwjyWyLOcwDwYD
+    VR0TAQH/BAUwAwEB/zAFBgMrZXADQQCFxRla7MNiXxmpl3KoiGPGf+ceKmuYqxFa
+    MSu5U4I3m28Ids8rU8GujKiU6bmuUDLUcpSB4/4kPftqtR21xLII
+    -----END CERTIFICATE-----
+    -----BEGIN «pk»-----
+    PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+    -----END «pk»-----
+  values:
+  - MIIEvQIBADAN{B20}
+- id: pr548-glued-aws
+  where: configmap
+  name: note
+  secret: true
+  from: "#548 pkg/redact/underscore_test.go TestGluedByUnderscore"
+  text: prod_PLANTEDAPLANTEDAPLAN
+  values:
+  - AKIA{U16}
+- id: pr548-glued-github
+  where: configmap
+  name: note
+  secret: true
+  from: "#548 pkg/redact/underscore_test.go TestGluedByUnderscore"
+  text: PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA_x
+  values:
+  - ghp_{A36}
+- id: pr548-glued-jwt
+  where: configmap
+  name: note
+  secret: true
+  from: "#548 pkg/redact/underscore_test.go TestGluedByUnderscore"
+  text: prod_PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN
+  values:
+  - eyJ{A14}.eyJ{A14}.{W16}
+- id: pr548-glued-dockerhub
+  where: configmap
+  name: note
+  secret: true
+  from: "#548 pkg/redact/underscore_test.go TestGluedByUnderscore"
+  text: prod_PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED
+  values:
+  - dckr_pat_{A30}
+- id: pr548-url-short-password
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://u:PLANTEDA«@»git.acme.io/acme/shop
+  values:
+  - "{L8}"
+- id: pr548-url-ado-pat-user
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN«@»dev.azure.com/acme/shop/_git/shop
+  values:
+  - "{L52}"
+- id: pr548-url-random-token-user
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»bitbucket.org/acme/shop.git
+  values:
+  - "{A32}"
+- id: pr548-url-token-x-oauth-basic
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://PLANTEDAPLANTEDAPLANTEDAPLANTEDA:x-oauth-basic«@»github.com/acme/shop.git
+  values:
+  - "{A32}"
+- id: pr548-url-base64-password
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://x-token-auth:PLANTEDAPLANTEDAPLANTEDAPL«@»bitbucket.org/acme/shop.git
+  values:
+  - "{A3}/{B20}=="
+- id: pr548-url-slash-in-password
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://deploy:PLANTEDAPLA«@»git.acme.io/acme/shop
+  values:
+  - "{L6}/{L4}"
+- id: pr548-url-at-in-password
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://u:PLANTEDAPLA«@»git.acme.io
+  values:
+  - "{L1}@{L9}"
+- id: pr548-url-base36-token-user
+  where: configmap
+  name: repo
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: https://PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»git.acme.io/acme/shop.git
+  values:
+  - "{L32}"
+- id: pr548-url-json-escaped-slashes
+  where: configmap
+  name: config.json
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoCredentials"
+  text: '{"repo":"https:\/\/u:PLANTEDAPLAN«@»git.acme.io\/acme"}'
+  values:
+  - "{A12}"
+- id: pr548-url-percent-slashes-token
+  where: configmap
+  name: redirect
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoEncodedSlashes"
+  text: https:%2F%2FPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN«@»dev.azure.com%2Facme%2Fshop
+  values:
+  - "{L52}"
+- id: pr548-url-after-redirect-query
+  where: configmap
+  name: callback
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoPastHost"
+  text: redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c&next=redis:%2F%2Fsvc-acme:PLANTEDAPLAN«@»db.acme.internal
+  values:
+  - "{A12}"
+- id: pr548-url-encoded-whole
+  where: configmap
+  name: next
+  secret: true
+  from: "#548 pkg/redact/userinfo_test.go percentURLs"
+  text: next=postgres%3A%2F%2Fshop%3APLANTEDAPLANTE«%40»db.acme.internal%3A5432%2Fshop&x=1
+  values:
+  - "{A14}"
+- id: pr548-url-double-quote-in-password
+  where: configmap
+  name: url
+  secret: true
+  from: "#548 pkg/redact/quoted_test.go TestQuotedURL"
+  text: 'url: postgres://app:PLANTEDAPL«@»db.acme.io/shop'
+  values:
+  - '{A5}"{A4}'
+- id: pr548-url-apostrophe-password
+  where: configmap
+  name: endpoint
+  secret: true
+  from: "#548 pkg/redact/apostrophe_test.go TestURLApostrophe; pkg/redact/embedded_test.go TestApostrophePasswordRedacted"
+  text: postgres://app:PLANTEDAPL«@»db.acme.io/shop
+  values:
+  - q'{A8}
+- id: pr548-url-apostrophe-password-env
+  where: env
+  name: ENDPOINT
+  secret: true
+  from: "#548 pkg/redact/apostrophe_test.go TestURLApostrophe; pkg/redact/embedded_test.go TestApostrophePasswordRedacted"
+  text: postgres://app:PLANTEDAPL«@»db.acme.io/shop
+  values:
+  - q'{A8}
+- id: pr548-wrangler-applied-deployment
+  where: annotation
+  name: objectset.rio.cattle.io/applied
+  kind: Deployment
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) SEC-1"
+  text: «gz64:{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"shop"},"spec":{"template":{"spec":{"containers":[{"name":"web","env":[{"name":"DB_PASSWORD","value":"PLANTEDAPLANTEDAPLANTE"}]}]}}}}»
+  values:
+  - Zq{A20}
+- id: pr548-kapp-original-deployment
+  where: annotation
+  name: kapp.k14s.io/original
+  kind: Deployment
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) SEC-2"
+  text: '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"shop"},"spec":{"template":{"spec":{"containers":[{"name":"web","env":[{"name":"DB_PASSWORD","value":"PLANTEDAPLANTEDAPLANTE"}]}]}}}}'
+  values:
+  - Zq{A20}
+- id: pr548-secret-copy-yaml
+  where: annotation
+  name: acme.io/state
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) REV-M2"
+  text: |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: db
+    stringData:
+      mode: PLANTEDAPLANTEDAPLANTE
+  values:
+  - Zq{A20}
+- id: pr548-secret-copy-hex
+  where: annotation
+  name: acme.io/state
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) REV-L"
+  text: «hex:{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"stringData":{"mode":"PLANTEDAPLANTEDAPLANTE"}}»
+  values:
+  - Zq{A20}
+- id: pr548-secret-manifest-configmap-key
+  where: embedded
+  name: bundle
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) REV-L"
+  text: |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: db
+    stringData:
+      mode: PLANTEDAPLANTEDAPLANTE
+  values:
+  - Zq{A20}
+- id: pr548-base32-like-layered-token
+  where: annotation
+  name: shop.example.com/state
+  secret: true
+  from: "#548 pkg/redact/copies_test.go TestLayeredSecretNeverSurvives"
+  text: «b64:{"env":[{"name":"DB_PASSWORD","value":"PLANTEDAPLANTEDAPLANT"}]}»
+  values:
+  - Zq{A2}x9K{A14}
+- id: pr548-link-token-annotation
+  where: annotation
+  name: link.shop.example.com/runbook
+  kind: Deployment
+  secret: true
+  from: "#548 pkg/redact/copies_test.go TestLinkAnnotationDropped"
+  text: https://files.shop.example/share/PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA/download
+  values:
+  - Zq9{W32}
+- id: pr548-webhook-discord-in-config
+  where: embedded
+  name: settings.yaml
+  secret: true
+  from: "#548 pkg/redact/copies_test.go TestURLPathTokens"
+  text: |-
+    region: us-east-1
+    url: https://discord.com/api/webhooks/123456789012345678/PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN
+  values:
+  - "{W68}"
+- id: pr548-webhook-telegram-crd
+  where: crd
+  name: spec.targets.url
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) SEC-3"
+  text: https://api.telegram.org/bot123456789:PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA/sendMessage
+  values:
+  - AA{W33}
+- id: pr548-webhook-teams
+  where: configmap
+  name: url
+  secret: true
+  from: "#548 pkg/redact/copies_test.go TestURLPathTokens"
+  text: https://shop.webhook.office.com/webhookb2/0f8e2c4a1b3d4e5f8a9b0c1d2e3f4a5b/IncomingWebhook/PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - Zq9{W29}
+- id: pr548-webhook-make-no-scheme
+  where: configmap
+  name: url
+  secret: true
+  from: "#548 pkg/redact/embedded_test.go TestMakeHostAfterAnyBoundary"
+  text: hook.eu1.make.com/PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+  values:
+  - "{L32}"
+- id: pr548-dotenv-vendor-keys
+  where: embedded
+  name: app.env
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) SEC-4; copies_test.go TestSmallerGapRows"
+  text: |
+    STRIPE_KEY=PLANTEDAPLANTEDAPLANTE
+    OPENAI_KEY=PLANTEDBPLANTEDBPLANTE
+    HMAC=PLANTEDCPLANTEDCPLANTE
+    LOG_LEVEL=debug
+  values:
+  - Zq{A20}
+  - Zq{A20}
+  - Zq{A20}
+- id: pr548-mysql-p-flag-command
+  where: args
+  name: "-"
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) SEC-5"
+  text: sh||-c||mysql -uroot -pPLANTEDAPLANTEDAPLANTE shop < /init.sql
+  values:
+  - Zq{A20}
+- id: pr548-fake-secretstore-value
+  where: crd
+  name: spec.provider.fake.data.value
+  kind: Widget
+  secret: true
+  from: "#548 internal/leakfixture (copies_test.go TestGapHuntCases) SEC-6"
+  text: PLANTEDAPLANTEDAP
+  values:
+  - Zq{A15}
+- id: pr548-encoded-base64-twice
+  where: configmap
+  name: blob
+  secret: true
+  from: "#548 internal/redactparity/encodings_test.go TestEncodedCredentialsCaught"
+  text: |-
+    «b64:«b64:aws_access_key_id = PLANTEDAPLANTEDAPLAN
+    token = PLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDB
+    »»
+  values:
+  - AKIA{U16}
+  - ghp_{A36}
+- id: pr548-encoded-gzip-base64
+  where: configmap
+  name: blob
+  secret: true
+  from: "#548 internal/redactparity/encodings_test.go TestEncodedCredentialsCaught"
+  text: |-
+    «gz64:aws_access_key_id = PLANTEDAPLANTEDAPLAN
+    token = PLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDB
+    »
+  values:
+  - AKIA{U16}
+  - ghp_{A36}
+- id: pr548-err-client-secret-uuid
+  where: errtext
+  name: "-"
+  secret: true
+  from: "#548 pkg/redact/identifier_probe_test.go TestIdentifierProbes"
+  text: 'reading client_secret=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN: boom'
+  values:
+  - "{uuid}"
+- id: pr548-err-secret-path-uuid
+  where: errtext
+  name: "-"
+  secret: true
+  from: "#548 pkg/redact/round9_test.go TestRound9ErrorUUIDs"
+  text: 'reading secrets/prod/PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN: boom'
+  values:
+  - "{uuid}"
+- id: pr548-err-aws-secret-key-bare
+  where: errtext
+  name: "-"
+  secret: true
+  from: "#548 pkg/redact/identifier_probe_test.go TestIdentifierProbes"
+  text: 'reading PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA: boom'
+  values:
+  - "{A13}/{A7}/{A18}"
+- id: pr548-keep-env-log-level
+  where: env
+  name: LOG_LEVEL
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsRedacted"
+  text: info
+- id: pr548-keep-env-password-file
+  where: env
+  name: DB_PASSWORD_FILE
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsRedacted"
+  text: "/run/secrets/db"
+- id: pr548-keep-env-secret-name
+  where: env
+  name: SECRET_NAME
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsRedacted"
+  text: db-creds
+- id: pr548-keep-yaml-var-password
+  where: embedded
+  name: settings.yaml
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsInConfigAndCustomResources"
+  text: |
+    password: ${DB_PASSWORD}
+    level: info
+- id: pr548-keep-crd-secret-ref-name
+  where: crd
+  name: spec.tokenSecretName
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestEmbeddedSecretsInConfigAndCustomResources"
+  text: x
+- id: pr548-keep-lookalike-mode
+  where: configmap
+  name: mode
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: sk_live_mode
+- id: pr548-keep-lookalike-digest
+  where: configmap
+  name: digest
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestTokenShapesRedacted"
+  text: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+- id: pr548-keep-crd-protected-mode
+  where: crd
+  name: spec.protectedMode
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestProtectedSettingsRedacted"
+  text: strict
+- id: pr548-keep-env-plain-database-url
+  where: env
+  name: DATABASE_URL
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestDatabaseURLRedacted"
+  text: postgres://db.acme.example:5432/shop
+- id: pr548-keep-root-cert-pem
+  where: configmap
+  name: root-cert.pem
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestPemNamesKept"
+  text: |
+    -----BEGIN CERTIFICATE-----
+    MIIBEzCBxqADAgECAhRSlgOHwdV3FBmde/V3rQPBa8qlJjAFBgMrZXAwDzENMAsG
+    A1UEAwwEc2hvcDAgFw0yNjEyMzAxNDQ4MzhaGA8yMTI2MTIwNjE0NDgzOFowDzEN
+    MAsGA1UEAwwEc2hvcDAqMAUGAytlcAMhAPLR3NlNi0s40mcuXobSLHFj5eCJhPno
+    2fAbUKTx6QmSozIwMDAdBgNVHQ4EFgQUs6G5TYT7+Z747mYXLcpwjyWyLOcwDwYD
+    VR0TAQH/BAUwAwEB/zAFBgMrZXADQQCFxRla7MNiXxmpl3KoiGPGf+ceKmuYqxFa
+    MSu5U4I3m28Ids8rU8GujKiU6bmuUDLUcpSB4/4kPftqtR21xLII
+    -----END CERTIFICATE-----
+- id: pr548-keep-ca-crt
+  where: configmap
+  name: ca.crt
+  secret: false
+  from: "#548 pkg/redact/testdata/credentials.txt ca-crt"
+  text: |-
+    -----BEGIN CERTIFICATE-----
+    MIIBEzCBxqADAgECAhRSlgOHwdV3FBmde/V3rQPBa8qlJjAFBgMrZXAwDzENMAsG
+    A1UEAwwEc2hvcDAgFw0yNjEyMzAxNDQ4MzhaGA8yMTI2MTIwNjE0NDgzOFowDzEN
+    MAsGA1UEAwwEc2hvcDAqMAUGAytlcAMhAPLR3NlNi0s40mcuXobSLHFj5eCJhPno
+    2fAbUKTx6QmSozIwMDAdBgNVHQ4EFgQUs6G5TYT7+Z747mYXLcpwjyWyLOcwDwYD
+    VR0TAQH/BAUwAwEB/zAFBgMrZXADQQCFxRla7MNiXxmpl3KoiGPGf+ceKmuYqxFa
+    MSu5U4I3m28Ids8rU8GujKiU6bmuUDLUcpSB4/4kPftqtR21xLII
+    -----END CERTIFICATE-----
+- id: pr548-keep-ini-plain
+  where: embedded
+  name: settings.ini
+  secret: false
+  from: "#548 pkg/redact/testdata/credentials.txt ini-plain"
+  text: |-
+    [shop]
+    color = blue
+    greeting = hello there
+    port = 8080
+- id: pr548-keep-argo-tracking-id
+  where: annotation
+  name: argocd.argoproj.io/tracking-id
+  secret: false
+  from: "#548 pkg/redact/embedded_test.go TestArgoTrackingIDKept"
+  text: shop-config:external-secrets.io/ExternalSecret:shop/shop-db
+- id: pr548-keep-ssh-known-hosts
+  where: configmap
+  name: ssh_known_hosts
+  secret: false
+  from: "#548 pkg/redact/round9_test.go TestRound9PublicKept"
+  text: |
+    github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+    [ssh.github.com]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+- id: pr548-keep-kyverno-resource-filters
+  where: configmap
+  name: resourceFilters
+  secret: false
+  from: "#548 pkg/redact/round9_test.go TestRound9PublicKept"
+  text: "[*/*,kyverno,*][Event,*,*][*/*,kube-system,*][*/*,kube-public,*]"
+- id: pr548-keep-feature-yaml-list
+  where: embedded
+  name: settings.yaml
+  secret: false
+  from: "#548 pkg/redact/round9_test.go TestRound9PublicKept"
+  text: |
+    features:
+      - Checkout2
+      - Payments3
+      - Shipping4
+      - Invoices5
+- id: pr548-keep-jsonc-comments
+  where: embedded
+  name: settings.json
+  secret: false
+  from: "#548 pkg/redact/round9_test.go TestRound9PublicKept"
+  text: |
+    {
+      // the shop's settings
+      "name": "shop", /* port below */
+      "port": 8080
+    }
+- id: pr548-keep-url-scp-git
+  where: configmap
+  name: repo
+  secret: false
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoKept"
+  text: git«@»github.com:acme/shop.git
+- id: pr548-keep-url-access-token-user
+  where: configmap
+  name: repo
+  secret: false
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoKept"
+  text: https://x-access-token«@»github.com/acme/shop.git
+- id: pr548-keep-url-account-name-user
+  where: configmap
+  name: repo
+  secret: false
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoKept"
+  text: https://deploy-bot-production«@»git.acme.io/acme/shop.git
+- id: pr548-keep-url-git-ref-version
+  where: configmap
+  name: repo
+  secret: false
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoKept"
+  text: git+https://github.com/acme/shop.git@v1.2.3
+- id: pr548-keep-url-oci-digest
+  where: configmap
+  name: repo
+  secret: false
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoKept"
+  text: oci://registry.acme.io:5000/charts/shop@sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12
+- id: pr548-keep-url-abfss-container
+  where: configmap
+  name: repo
+  secret: false
+  from: "#548 pkg/redact/userinfo_test.go TestURLUserinfoKept"
+  text: abfss://shopdata2024archive7x«@»acmeshop.dfs.core.windows.net/raw/orders
+- id: pr548-keep-url-redis-variable-password
+  where: env
+  name: REDIS_URL
+  secret: false
+  from: "#548 pkg/redact/userinfo_test.go TestURLPasswordBareVariableNoHost"
+  text: redis://:${PW}@cache
+- id: pr548-keep-json-url-and-email
+  where: embedded
+  name: settings.json
+  secret: false
+  from: "#548 pkg/redact/quoted_test.go TestQuotedURLKept"
+  text: '{"url":"https://acme.io:8443","owner":"ops«@»acme.io"}'
+- id: pr548-keep-prose-apostrophe-url
+  where: configmap
+  name: notes
+  secret: false
+  from: "#548 pkg/redact/apostrophe_test.go TestURLApostropheProse"
+  text: don't worry, it's fine, see https://acme.io/shop or mail o'brien«@»acme.io
+- id: pr548-keep-quoted-url-list-email
+  where: configmap
+  name: endpoints
+  secret: false
+  from: "#548 pkg/redact/apostrophe_test.go TestURLApostropheProse"
+  text: "['redis://cache:6379','admin«@»acme.io']"
+- id: pr548-keep-urlpath-commit-sha
+  where: configmap
+  name: url
+  secret: false
+  from: "#548 pkg/redact/copies_test.go TestURLPathTokens"
+  text: https://github.com/acme/shop/commit/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b
+- id: pr548-keep-urlpath-eks-oidc-id
+  where: configmap
+  name: url
+  secret: false
+  from: "#548 pkg/redact/copies_test.go TestURLPathTokens"
+  text: https://oidc.eks.us-east-1.amazonaws.com/id/9F86D081884C7D659A2FEAA0C55AD015
+- id: pr548-keep-urlpath-svc-random-path
+  where: configmap
+  name: url
+  secret: false
+  from: "#548 pkg/redact/copies_test.go TestURLPathTokens"
+  text: https://shop-webhook.shop.svc:443/Zq9exampleExampleExample0123456789
+- id: pr548-keep-leader-annotation
+  where: annotation
+  name: control-plane.alpha.kubernetes.io/leader
+  secret: false
+  from: "#548 pkg/redact/copies_test.go TestPlainJSONAnnotationsKept"
+  text: '{"holderIdentity":"web-7f9c4b6d5-x2k9q_3f6c1a2e-8b4d-4e5f-9a1b-2c3d4e5f6a7b","leaseDurationSeconds":15}'
+- id: pr548-keep-secret-refs-annotation
+  where: annotation
+  name: shop.example.com/from
+  secret: false
+  from: "#548 pkg/redact/copies_test.go TestPlainYAMLAnnotationsKept"
+  text: '[{"kind":"Secret","name":"values"},{"kind":"ConfigMap","name":"settings"}]'
+- id: pr548-keep-envfile-cache-key
+  where: embedded
+  name: app.env
+  secret: false
+  from: "#548 pkg/redact/copies_test.go TestSmallerGapRows"
+  text: |
+    LOG_LEVEL=debug
+    CACHE_KEY=user-profile
+- id: pr548-keep-mysql-p-variable
+  where: args
+  name: "-"
+  secret: false
+  from: "#548 pkg/redact/copies_test.go TestSmallerGapRows"
+  text: mysql||-uroot||-p$MYSQL_PASSWORD||shop
+- id: pr548-keep-libp2p-peer
+  where: env
+  name: SHOP_PEERS
+  secret: false
+  from: "#548 pkg/redact/testdata/credentials.txt libp2p-peer"
+  text: "/ip4/10.0.0.7/tcp/3919/ipfs/16Uiu2HAm7N8ohF5GkGSju5jbqJc568bLv2ANjRfQqScyKapLQm6u"
+- id: pr548-keep-err-arm-disk-id
+  where: errtext
+  name: "-"
+  secret: false
+  from: "#548 pkg/redact/identifier_probe_test.go TestIdentifierProbes"
+  text: 'reading /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-00000000-0000-0000-0000-000000000000: boom'
+- id: pr548-keep-err-iam-role-arn
+  where: errtext
+  name: "-"
+  secret: false
+  from: "#548 pkg/redact/identifier_probe_test.go TestIdentifierProbes"
+  text: 'reading arn:aws:iam::123456789012:role/shop: boom'
+- id: pr548-keep-err-request-id
+  where: errtext
+  name: "-"
+  secret: false
+  from: "#548 pkg/redact/round9_test.go TestRound9ErrorUUIDs"
+  text: 'reading requestId: 00000000-0000-0000-0000-000000000000: boom'
+- id: pr548-keep-err-ebs-volume-key
+  where: errtext
+  name: "-"
+  secret: false
+  from: "#548 pkg/redact/scrubkeys_test.go TestVolumeIDKeys"
+  text: 'reading ebs.csi.aws.com/vol-0a1b2c3d4e5f60718: boom'
