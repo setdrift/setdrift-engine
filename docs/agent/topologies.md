@@ -2,8 +2,6 @@
 
 How the agent fits around your clusters, where its snapshots go, when it takes them, and how to run it from a private registry or in an air-gapped cluster. [Install](install.md) covers one cluster with the defaults.
 
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
-
 ## One cluster or many
 
 Run one agent per cluster, in a namespace of its own. Two agents in one cluster would fork its snapshot sequence, so the chart runs one replica.
@@ -54,7 +52,7 @@ Associate the role with the agent's ServiceAccount, and let the agent reach the 
 aws eks create-pod-identity-association --cluster-name prod \
   --namespace setdrift --service-account setdrift-agent \
   --role-arn arn:aws:iam::111122223333:role/setdrift-agent
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --create-namespace \
   --set clusterName=prod \
   --set destination.type=s3 \
@@ -72,7 +70,7 @@ Create a Secret with the store's keys, and name it. An in-cluster store, like Mi
 kubectl create namespace setdrift
 kubectl -n setdrift create secret generic setdrift-agent-s3 \
   --from-literal=AWS_ACCESS_KEY_ID=<access key> --from-literal=AWS_SECRET_ACCESS_KEY=<secret key>
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=s3 \
@@ -105,7 +103,7 @@ The cluster's point in the hour comes from a hash of its fingerprint, to the sec
 To snapshot more often, set `capture.interval`, like `15m`. To wait longer after a change, set `capture.settle`.
 
 ```sh
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values \
   --set capture.interval=15m
 ```
@@ -115,22 +113,22 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 The agent's image, and the gatekeeper's, can come from a registry of your own. You need `crane`, `cosign` 3 or later and Helm 3.14 or later. Copy the images by digest, so the copy is the image you verified, and verify the signatures against `ghcr.io` before you copy (see [Verify the images](install.md#verify-the-images)). A digest is the hash of the image's content, so the same digest in your registry is the same image.
 
 ```sh
-crane copy ghcr.io/setdrift/agent@sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00 registry.acme.example.com/setdrift/agent:v0.6.1
-crane copy ghcr.io/setdrift/gatekeeper@sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16 registry.acme.example.com/setdrift/gatekeeper:v0.1.1
-helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1
-helm push setdrift-agent-0.6.1.tgz oci://registry.acme.example.com/charts
+crane copy ghcr.io/setdrift/agent@sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4 registry.acme.example.com/setdrift/agent:v0.7.0
+crane copy ghcr.io/setdrift/gatekeeper@sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196 registry.acme.example.com/setdrift/gatekeeper:v0.2.1
+helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0
+helm push setdrift-agent-0.7.0.tgz oci://registry.acme.example.com/charts
 ```
 
 Then install from your registry, with the images by digest. This is the guarded install from the SetDrift app, so it runs both images. Put the enrollment token in the cluster first, with the token command in the Values file tab of the [Guarded install from the SetDrift app](install.md#guarded-install-from-the-setdrift-app). For an install with your own bucket, leave out the `gatekeeper` and `topology` lines and set the S3 values as in [Install](install.md#agent-install-with-your-own-bucket).
 
 ```sh
 kubectl get --raw /openid/v1/jwks > service-account-keys.json
-helm install setdrift-agent oci://registry.acme.example.com/charts/setdrift-agent --version 0.6.1 \
+helm install setdrift-agent oci://registry.acme.example.com/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift \
   --set image.repository=registry.acme.example.com/setdrift/agent \
-  --set image.digest=sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00 \
+  --set image.digest=sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4 \
   --set gatekeeper.image.repository=registry.acme.example.com/setdrift/gatekeeper \
-  --set gatekeeper.image.digest=sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16 \
+  --set gatekeeper.image.digest=sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196 \
   --set clusterName=prod \
   --set destination.type=ingest \
   --set ingest.url=https://ingest.setdrift.io \

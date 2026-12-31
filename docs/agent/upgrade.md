@@ -2,8 +2,6 @@
 
 An upgrade is one `helm upgrade` with the new chart version. Use `--reset-then-reuse-values` or your values file, never `--reuse-values`, which keeps the old chart's defaults, the old gatekeeper's digest among them. Each block moves to chart 0.6.1, so put the version you're moving to in its place.
 
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
-
 | Install | What else the upgrade needs | Section |
 |---|---|---|
 | Guarded install from the SetDrift app | The cluster's ServiceAccount signing keys, every time | [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app) |
@@ -19,14 +17,14 @@ Pass the cluster's ServiceAccount signing keys on every upgrade. When the cluste
 
 ```sh
 kubectl get --raw /openid/v1/jwks > service-account-keys.json
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values \
   --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
 ```
 
 ### Gatekeeper upgrades
 
-The gatekeeper is released apart from the agent, on its own tags like `gatekeeper-v0.1.1`, and far less often. Each chart release names the gatekeeper it was tested with, by digest, in [`gatekeeper.image.digest`](settings.md#gatekeeperimagedigest). The command above moves the gatekeeper too, whenever the new chart names a new one, since `--reset-then-reuse-values` takes the new chart's default. A chart that names the same gatekeeper leaves it running as it is.
+The gatekeeper is released apart from the agent, on its own tags like `gatekeeper-v0.2.1`, and far less often. Each chart release names the gatekeeper it was tested with, by digest, in [`gatekeeper.image.digest`](settings.md#gatekeeperimagedigest). The command above moves the gatekeeper too, whenever the new chart names a new one, since `--reset-then-reuse-values` takes the new chart's default. A chart that names the same gatekeeper leaves it running as it is.
 
 A gatekeeper's contract knows the snapshots of the agent versions up to a point. A newer collector can add a field the old contract doesn't know, and the old gatekeeper would lock down on it. So the chart refuses a pair that can't work, before anything changes in the cluster.
 
@@ -54,7 +52,7 @@ The gatekeeper's `started` line names its version and its contract, and a `forwa
 ## Agent install from the SetDrift app
 
 ```sh
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values
 ```
 
@@ -76,9 +74,9 @@ Approve the new image in the admission policy before you upgrade, then upgrade b
 4. Upgrade.
 
 ```sh
-AGENT_DIGEST=sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00
-CHART_DIGEST=sha256:0ff77b927ab2e5f7feceb59f2af5a4655e85becfbbdc778f2c71a84d0102dfde
-curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml -o rbac-new.yaml
+AGENT_DIGEST=sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4
+CHART_DIGEST=sha256:947c3ca68612090f68d9e2091c1f25ee9518789640a8d86d3366673a9a5bcc03
+curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/rbac.yaml -o rbac-new.yaml
 diff rbac.yaml rbac-new.yaml
 mv rbac-new.yaml rbac.yaml
 kubectl apply -f rbac.yaml
@@ -102,7 +100,7 @@ The image is the new digest, and the agent checked its permissions.
 ## Agent install with your own bucket
 
 ```sh
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values
 ```
 
@@ -117,7 +115,7 @@ kubectl -n setdrift logs deploy/setdrift-agent | grep -E 'started|sent'
 A setting changes the same way, with `--set` on the same command. The agent picks it up when its pod restarts, which the upgrade does.
 
 ```sh
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values \
   --set capture.interval=15m
 ```
@@ -138,4 +136,4 @@ Between the two installs from the SetDrift app, the key, the sequence and any sn
 
 Change `targetRevision` to the new chart version and sync. With the guarded install from the SetDrift app, update `gatekeeper.serviceAccountKeys` when the cluster rotates its keys. Argo CD can't see the claim, so keep [`buffer.persistence.size`](settings.md#bufferpersistencesize) at your claim's size, `256Mi` for a claim chart 0.6.1 or earlier made with no size set, or Argo CD tries to resize it.
 
-> **To revisit:** the version moves in these blocks (0.6.1 to the next release) and the retired-gatekeeper refusal weren't run against a real new release, since main hasn't been released. The upgrade path was run on kind from chart 0.6.1 to main's chart, and the guarded upgrade and the topology switch on chart 0.6.1. The `256Mi` claim size is what chart 0.6.1 made with `buffer.persistence.enabled=true`, and main makes 314Mi.
+> **To revisit:** the version moves in these blocks (0.6.1 to 0.7.0) and the retired-gatekeeper refusal weren't run against the released charts. The upgrade path was run on kind from chart 0.6.1 to main's chart, and the guarded upgrade and the topology switch on chart 0.6.1. The `256Mi` claim size is what chart 0.6.1 made with `buffer.persistence.enabled=true`, and main makes 314Mi.
