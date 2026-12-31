@@ -33,7 +33,7 @@ var locators = map[string]func(m []string) (start, end int, ok bool){
 
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
-	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
+	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|-----BEGIN (?i:OpenVPN Static key V1)-----|PuTTY-User-Key-File-\d+:`), nil},
 	// a key is upper case and digits, so a lower-case letter on either side is a boundary too, like prodAKIA…, as the gatekeeper has it, which would block a snapshot holding one it doesnt replace
 	{"an AWS access key", regexp.MustCompile(`(?:^|[^0-9A-Z])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^0-9A-Z]|$)`), nil},
 	// its header and payload are as short as the gatekeeper takes them, so a token it refuses is never kept, TestDetectorParity checks every shape against the gatekeeper
@@ -98,6 +98,11 @@ var valuePatterns = []valuePattern{
 	{"a token in a URL's path", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?([a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", alnumBound(`AIza[0-9A-Za-z_-]{35}`, false), nil},
 	{"a Google OAuth client secret", alnumBound(`GOCSPX-[A-Za-z0-9_-]{28}`, false), nil},
+	// cloud tokens known by their own prefix, so error text, which gives no name to go on, is caught too
+	{"a Google OAuth access token", alnumBound(`ya29\.[A-Za-z0-9_-]{50,}`, false), nil},
+	{"a Google OAuth refresh token", alnumBound(`1//0[A-Za-z0-9_-]{40,}`, false), nil},
+	{"an AWS session token", alnumBound(`(?:IQoJb3JpZ2lu|FwoGZXIvYXdz)[A-Za-z0-9+/=]{100,}`, false), nil},
+	{"an EKS token", alnumBound(`k8s-aws-v1\.[A-Za-z0-9_-]{60,}`, false), nil},
 	// as short as the gatekeeper takes it, as the JSON web token above
 	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{20,}`, false), nil},
 	{"an npm token", alnumBound(`npm_[A-Za-z0-9]{36}`, true), nil},
@@ -136,6 +141,25 @@ var valuePatterns = []valuePattern{
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
 	// a MySQL or MariaDB client given its password joined to -p, like mysql -uroot -p<password> shop in a shell command, not one read from a variable
 	{"a password after a MySQL client's -p", regexp.MustCompile(`(?:^|[\s;&|(\x60'"])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
+	{"an Adobe client secret", alnumBound(`p8e-[A-Za-z0-9]{32}`, true), nil},
+	{"a Cloudflare origin CA key", alnumBound(`v1\.0-[a-f0-9]{24}-[a-f0-9]{146}`, true), nil},
+	{"a PlanetScale token", alnumBound(`pscale_(?:pw|tkn|oauth)_[A-Za-z0-9_=.-]{32,64}`, false), nil},
+	// curl given its user and password, or an Authorization header with no scheme word before the credential
+	{"a password on a curl command", regexp.MustCompile(`\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]+["']?[^\s:"']+:([^\s"']{4,})`), last(scriptPassword)},
+	{"a credential in a curl header", regexp.MustCompile(`\bcurl\b[^\n]*?Authorization:[ \t]*([A-Za-z0-9._~+/=-]{16,})["']`), last(plausibleAssigned)},
+	{"a password after a --password flag", regexp.MustCompile(`(?m)^[ \t]*(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]--password[ \t]+([^\s;&|'"-][^\s;&|'"]{3,})`), last(scriptPassword)},
+	// a name and its value on two lines of YAML, like a container's env list in a config file
+	{"a password in a name and value pair", regexp.MustCompile(`\bname:[ \t]*["']?([A-Za-z0-9_.-]+)["']?[ \t]*\r?\n[ \t]*value:[ \t]*["']?([^\s"']{4,})`), checkNamed},
+	// the same in JSON, in either order
+	{"a password in a name and value pair", regexp.MustCompile(`"(?:name|key)"[ \t]*:[ \t]*"([A-Za-z0-9_.-]+)"[ \t]*,[ \t]*"(?:value|default)"[ \t]*:[ \t]*"([^"\\\n]{4,})"`), checkNamed},
+	{"a password in a value and name pair", regexp.MustCompile(`("(?:value|default)"[ \t]*:[ \t]*"[^"\\\n]{4,}"[ \t]*,[ \t]*"(?:name|key)"[ \t]*:[ \t]*"[A-Za-z0-9_.-]+")`), checkReversed},
+	// a YAML block scalar under a secret-like name, its one word on the next line
+	{"a password in a block of text", regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9_.-]+):[ \t]*[|>][-+]?[ \t]*\r?\n[ \t]+([^\s]{4,})[ \t]*\r?$`), checkNamed},
+	// the default a program falls back to when an env var is unset
+	{"a password as an env default", regexp.MustCompile(`(?:environ\.get|getenv)\([ \t]*["']([A-Za-z0-9_]+)["'][ \t]*,[ \t]*["']([^"'\n]{4,})["']`), checkNamed},
+	// database addresses written without a scheme, and Oracle's user/password@host
+	{"a password in a database address", regexp.MustCompile(`^[A-Za-z0-9_.-]+:([^\s:/@]{4,})@(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+:\d{2,5}(?:/\S*)?$`), last(scriptPassword)},
+	{"a password in an Oracle JDBC URL", regexp.MustCompile(`(?i)jdbc:oracle:[a-z]+:[A-Za-z0-9_$#]+/([^\s@/]{4,})@`), last(scriptPassword)},
 	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
 	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
@@ -742,6 +766,18 @@ var keywords = map[string][]string{
 	"a private key":                        {"-----begin", "putty-user-key-file-"},
 	"an AWS access key":                    {"akia", "asia"},
 	"a JSON web token":                     {"eyj"},
+	"an Adobe client secret":               {"p8e-"},
+	"a Cloudflare origin CA key":           {"v1.0-"},
+	"a PlanetScale token":                  {"pscale_"},
+	"a password on a curl command":         {"curl"},
+	"a credential in a curl header":        {"curl"},
+	"a password after a --password flag":   {"--password"},
+	"a password in a name and value pair":  {"value", "default"},
+	"a password in a value and name pair":  {"value", "default"},
+	"a password in a block of text":        {":"},
+	"a password as an env default":         {"environ.get", "getenv"},
+	"a password in a database address":     {"@"},
+	"a password in an Oracle JDBC URL":     {"jdbc:oracle"},
 	"a URL with a token as its user":       {"@"},
 	"a DSN with a password":                {"@tcp(", "@unix(", "@udp("},
 	"a connection string with a password":  {"password", "pwd"},
@@ -765,6 +801,10 @@ var keywords = map[string][]string{
 	"a token in a URL's path":              {"http"},
 	"a password after a MySQL client's -p": {"mysql", "mariadb"},
 	"a Google API key":                     {"aiza"},
+	"a Google OAuth access token":          {"ya29."},
+	"a Google OAuth refresh token":         {"1//0"},
+	"an AWS session token":                 {"iqojb3jpz2lu", "fwogzxivyxdz"},
+	"an EKS token":                         {"k8s-aws-v1."},
 	"a Google OAuth client secret":         {"gocspx-"},
 	"a Stripe key":                         {"k_live_", "k_test_"},
 	"an npm token":                         {"npm_"},
@@ -1797,6 +1837,46 @@ func randomPiece(part string) (start, end int, ok bool) {
 	}
 	return 0, 0, false
 }
+
+// namedChecks are set once the package is initialized, a name is judged by checks that themselves read the patterns, which Go wont initialize in a cycle
+var (
+	namedCheck    func(m []string) bool
+	reversedCheck func(m []string) bool
+)
+
+func init() { namedCheck, reversedCheck = namedValue, reversedPair }
+
+// checkReversed is a pattern's check by the name after the value, invoking reversedPair through reversedCheck
+func checkReversed(m []string) bool { return reversedCheck(m) }
+
+// checkNamed is a pattern's check by name, invoking namedValue through namedCheck
+func checkNamed(m []string) bool { return namedCheck(m) }
+
+// namedValue tells if a match's first group is a secret-like name and its second a value that could be the secret
+func namedValue(m []string) bool {
+	name, v := m[len(m)-2], m[len(m)-1]
+	return namedSecret(name, v) && scriptPassword(v)
+}
+
+// valueThenName reads a JSON pair written value first
+var valueThenName = regexp.MustCompile(`^"(?:value|default)"[ \t]*:[ \t]*"([^"]*)"[ \t]*,[ \t]*"(?:name|key)"[ \t]*:[ \t]*"([^"]*)"$`)
+
+// reversedPair tells if the name after a value in a pair is secret-like and the value could be the secret
+func reversedPair(m []string) bool {
+	g := valueThenName.FindStringSubmatch(m[len(m)-1])
+	return g != nil && namedValue([]string{g[2], g[1]})
+}
+
+// reference to a shell variable or a command's output, $VAR, ${VAR} or $(cmd), in one case only, a password like $Tr0ub4dor isnt one
+var shellReference = regexp.MustCompile(`^\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*|\{(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}|\([^()]*\))$`)
+
+// readsShell tells if v only reads from the shell, whatever ends the command after it left off
+func readsShell(v string) bool {
+	return shellReference.MatchString(strings.TrimRight(v, ";&|`")) || shellReference.MatchString(strings.TrimRight(v, ");&|`"))
+}
+
+// scriptPassword is mysqlPassword that also takes any shell reference for no password, whatever the variable is called
+func scriptPassword(v string) bool { return mysqlPassword(v) && !readsShell(v) }
 
 // mysqlPassword tells if what follows a MySQL client's -p is a password, not a variable like $MYSQL_PASSWORD or ${PW}, invoking plausibleAssigned and shellVariable, theyre defined above and in assign.go
 func mysqlPassword(v string) bool { return plausibleAssigned(v) && !shellVariable(v) }

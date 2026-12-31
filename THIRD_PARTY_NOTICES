@@ -3870,3 +3870,13 @@ Apache license:
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+
+================================================================================
+Test data in the source repository, not in the binary or the image
+================================================================================
+
+testdata/corpus/secret-bar/mozilla-ca-bundle.pem is Mozilla's root certificates
+as extracted by curl (https://curl.se/docs/caextract.html), unchanged, under the
+Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/). The file keeps its
+own license header.
