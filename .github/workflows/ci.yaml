@@ -85,6 +85,64 @@ jobs:
           echo "helm=$helm" | tee -a "$GITHUB_OUTPUT"
           echo "proto=$proto" | tee -a "$GITHUB_OUTPUT"
 
+  # the door, a glance that fails a pull request in seconds on what anyone could see, so the jobs that take minutes never start for it
+  # it runs the Bouncer when the change touches a test, then checks the code is formatted, builds and vets clean in the packages the change touched, the full lint stays in checks
+  # race, heavy and release-build wait for it, the installs wait for release-build, and ci-result fails unless it passed
+  door:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # the merge commit and its base-branch parent, the change is the difference
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # the Bouncer first, on a pull request that changes a test, it scans the tests in under a second
+      # make door is internal/testguard's TestDoor, a checkout without the target yet skips it
+      - name: Bouncer
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if ! git diff --no-renames --name-only HEAD^1 HEAD | grep -qE '_test\.go$|_test\.sh$|^test/.*\.sh$'; then
+            echo "no test changed"
+          elif make -n door >/dev/null 2>&1; then
+            make door
+          else
+            echo "make door isnt here yet"
+          fi
+      # before the cache, it needs none
+      - name: Formatted
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "$files"
+            echo "error: run gofmt -w on these" >&2
+            exit 1
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+          restore-keys: go-test-
+      - name: Builds
+        run: go build ./...
+      # each folder with a changed Go file, testdata aside, every package on main and the release tag, where checks vets them all too
+      - name: Vet the changed packages
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          pkgs=()
+          while IFS= read -r d; do
+            if [ -d "$d" ]; then pkgs+=("./$d"); fi
+          done < <(git diff --no-renames --name-only HEAD^1 HEAD -- '*.go' | grep -v '/testdata/' | sed 's#/[^/]*$##; s#^[^/]*\.go$#.#' | sort -u)
+          echo "vetting ${pkgs[*]-nothing}"
+          if [ ${#pkgs[@]} -gt 0 ]; then go vet "${pkgs[@]}"; fi
+
   # lint, the chart checks and the generated files, the tests run in race and heavy below
   checks:
     runs-on: ubuntu-latest
@@ -217,6 +275,7 @@ jobs:
           - shard: rest
             packages: rest
             timeout: 15m
+    needs: door
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -260,9 +319,10 @@ jobs:
 
   # the tests testguard.Heavy skips under -race, which finds nothing in their one goroutine and runs them about ten times slower, so they run here without it
   # every test of these packages runs, the heavy ones with them, so a skipped test is never left untested
-  # it runs whatever happened in the other jobs, and ci-result requires it
+  # it runs whatever happened in the other jobs once door passed, and ci-result requires it
   heavy:
-    if: ${{ !cancelled() }}
+    needs: door
+    if: ${{ !cancelled() && needs.door.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -324,10 +384,10 @@ jobs:
   # this is the one place CI compiles for each OS and CPU, so an OS-specific build break shows up here rather than at release time
   # make size then checks those binaries against the size budget, and the archives go to the install jobs below
   release-build:
-    needs: changes
+    needs: [changes, door]
     # skipped only when the changes job says docs only
     # if that job failed this still runs, so a broken check cant skip the build
-    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+    if: ${{ !cancelled() && needs.door.result == 'success' && needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -563,10 +623,19 @@ jobs:
   # a skipped matrix job reports under its bare name, like install-unix, never under the names its matrix would have given it
   # so requiring the matrix names blocked every docs-only pull request
   ci-result:
-    needs: [changes, checks, race, heavy, release-build, install-unix, install-windows, helm-windows]
+    needs: [changes, door, checks, race, heavy, release-build, install-unix, install-windows, helm-windows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
+      # door never skips, so a skipped door means it never ran
+      - name: Door passed
+        env:
+          DOOR: ${{ needs.door.result }}
+        run: |
+          if [ "$DOOR" != success ]; then
+            echo "::error::door ended $DOOR"
+            exit 1
+          fi
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
