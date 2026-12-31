@@ -71,7 +71,10 @@ func Cases() []Case {
 		// a member that ends, with bytes after it that arent another, is still encoded, what follows is never read
 		{"an empty gzip member and text after", append(gzipped(""), text...), Deep},
 		{"an empty zstd frame and text after", append(zstded(""), text...), Deep},
+		{"an empty gzip member and a short tail", append(gzipped(""), "a: b=c"...), Deep},
+		{"an empty gzip member, a gzip header with a bad body, and text", append(append(gzipped(""), gzipped(text)[:12]...), text...), Deep},
 		{"an empty bzip2 stream and text after", append(slices.Clone(bzEmpty), text...), Deep},
+		{"an empty bzip2 stream, a bzip2 header with a bad body, and text", append(append(slices.Clone(bzEmpty), "BZh91AY&SY\x00\x01"...), text...), Deep},
 		// a cut stream whose text has a control byte or ends inside a rune is still text, the base64 in it unread
 		{"cut gzip of base64 with an escape", cut(gzipped(b64 + "\x1b" + b64)), Deep},
 		{"cut gzip of base64 ending in a split rune", cut(gzipped(b64 + "\xc3")), Deep},

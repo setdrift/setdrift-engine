@@ -156,6 +156,7 @@ func (c *checker) stream(b []byte) inflated {
 	var r io.Reader
 	in := bytes.NewReader(b)
 	var s inflated
+	var members *gzipMembers
 	// checking how it starts
 	switch {
 	case len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b:
@@ -164,7 +165,10 @@ func (c *checker) stream(b []byte) inflated {
 		if err != nil {
 			return s
 		}
-		r, s.strong = g, true
+		// read a member at a time, invoking gzipMembers, its defined below
+		g.Multistream(false)
+		members = &gzipMembers{g: g, in: in}
+		r, s.strong = members, true
 	case bzip2Start(b):
 		r, s.strong = bzip2.NewReader(in), true
 	case len(b) >= 6 && string(b[:6]) == "\xfd7zXZ\x00":
@@ -201,8 +205,70 @@ func (c *checker) stream(b []byte) inflated {
 	c.inflate -= len(out)
 	c.total -= len(out)
 	s.out, s.whole = out, err == nil && in.Len() == 0
-	s.follows = s.strong && memberEnded(err)
+	s.follows = s.strong && (memberEnded(err) || members != nil && members.follows)
+	// checking if bzip2 that failed ended a stream first, invoking bzip2Ended, its defined below
+	if s.strong && err != nil && !s.follows && bzip2Start(b) {
+		s.follows = bzip2Ended(b, len(out))
+	}
 	return s
+}
+
+// bzip2Ended tells if bzip2 bytes hold a whole stream before a later one's start, BZh and a block size, so what fails after it follows a stream that ended
+// the decoder reads the streams one after another without saying where one ended, so the bytes before each of the first 3 later starts are decoded alone, each at most limit bytes, what came out of all of them
+func bzip2Ended(b []byte, limit int) bool {
+	tries := 0
+	for i := 4; tries < 3 && i < len(b); {
+		j := bytes.Index(b[i:], []byte("BZh"))
+		if j < 0 {
+			return false
+		}
+		k := i + j
+		if k+3 < len(b) && '1' <= b[k+3] && b[k+3] <= '9' {
+			tries++
+			n, err := io.Copy(io.Discard, io.LimitReader(bzip2.NewReader(bytes.NewReader(b[:k])), int64(limit)+1))
+			if err == nil && n <= int64(limit) {
+				return true
+			}
+		}
+		i = k + 1
+	}
+	return false
+}
+
+// gzipMembers reads gzip one member at a time, so the bytes after a member that ended are told apart from a member cut short
+// follows is set when bytes after an ended member end early, dont start another member or dont decode, none of which the check reads past
+type gzipMembers struct {
+	g              *gzip.Reader
+	in             *bytes.Reader
+	ended, follows bool
+}
+
+// Read gives what the members inflate to, one after another, going on to the next member when one ends and bytes are left
+func (m *gzipMembers) Read(p []byte) (int, error) {
+	for {
+		n, err := m.g.Read(p)
+		if err == io.EOF {
+			m.ended = true
+			if m.in.Len() == 0 {
+				return n, io.EOF
+			}
+			// checking if the bytes after it start another member, if not they follow it unread
+			if rerr := m.g.Reset(m.in); rerr != nil {
+				m.follows = true
+				return n, rerr
+			}
+			m.g.Multistream(false)
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		// a member after one that ended that doesnt decode follows it unread too
+		if err != nil && m.ended {
+			m.follows = true
+		}
+		return n, err
+	}
 }
 
 // memberEnded tells if a strong decoder's error says a gzip member, zstd frame or bzip2 stream ended whole and what follows it doesnt start another
