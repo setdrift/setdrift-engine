@@ -8,6 +8,7 @@ package redact
 
 import (
 	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -19,17 +20,17 @@ const gkeImageKey = "kubedns.token-broker-adc-init"
 var (
 	// googleRegistry matches the start of an image reference in a Google registry, gcr.io, gke.gcr.io, or a multi-region or regional *.gcr.io, *-docker.pkg.dev or *-artifactregistry.gcr.io
 	// its group is the rest of the reference, the location is a GCP multi-region like us or europe or a region like us-central1, so a random host label isnt one
-	googleRegistry = regexp.MustCompile(`^(?:gcr\.io|gke\.gcr\.io|` + gcpLocation + `(?:\.gcr\.io|-docker\.pkg\.dev|-artifactregistry\.gcr\.io))/(.+)$`)
+	googleRegistry = workcount.MustCompile(`^(?:gcr\.io|gke\.gcr\.io|` + gcpLocation + `(?:\.gcr\.io|-docker\.pkg\.dev|-artifactregistry\.gcr\.io))/(.+)$`)
 	// refPiece splits an image reference's path components and tag into the words they are made of
-	refPiece = regexp.MustCompile(`[._/-]+`)
+	refPiece = workcount.MustCompile(`[._/-]+`)
 	// hexPiece matches a word that is hex alone, digits and the letters a to f
-	hexPiece = regexp.MustCompile(`^[0-9a-f]+$`)
+	hexPiece = workcount.MustCompile(`^[0-9a-f]+$`)
 	// digitPiece matches a word of digits alone, like the date 20250407 in a GKE tag
-	digitPiece = regexp.MustCompile(`^[0-9]+$`)
+	digitPiece = workcount.MustCompile(`^[0-9]+$`)
 	// letterPiece matches a word of lower-case letters alone
-	letterPiece = regexp.MustCompile(`^[a-z]+$`)
+	letterPiece = workcount.MustCompile(`^[a-z]+$`)
 	// imageComponent matches one path component of an image reference, two characters or more
-	imageComponent = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*[a-z0-9]$`)
+	imageComponent = workcount.MustCompile(`^[a-z0-9][a-z0-9._-]*[a-z0-9]$`)
 )
 
 // gcpLocation matches a GCP multi-region, like us, eu or europe, or a region, one of those then a direction and a number, like us-central1, europe-west4 or northamerica-northeast2
@@ -96,15 +97,16 @@ func pinnedImage(value string) bool {
 
 var (
 	// lowerTag matches an image tag in lower case, like gke_node_token_broker_init_20250407.00_p0, so a password with capitals in the tag isnt kept
-	lowerTag = regexp.MustCompile(`^[a-z0-9_.-]*$`)
+	lowerTag = workcount.MustCompile(`^[a-z0-9_.-]*$`)
 	// longDigits matches a run of more than 8 digits
-	longDigits = regexp.MustCompile(`[0-9]{9,}`)
+	longDigits = workcount.MustCompile(`[0-9]{9,}`)
 )
 
 // plainWords takes a path component or a tag and tells if each of its words reads as a name or a version
 // a word of digits alone, like a date, is up to 14 long, one of letters alone up to 12, one mixing letters and digits, like v1, p0 or k8s, up to 4, and none is a hex run of 16 or more
 // at most 3 words mix letters and digits
 func plainWords(s string) bool {
+	workcount.Add(len(s))
 	mixed := 0
 	// checking each word
 	for _, w := range refPiece.Split(s, -1) {
@@ -132,11 +134,11 @@ func plainWords(s string) bool {
 var (
 	// authExtensionID matches the ID of an OpenTelemetry Collector auth extension the CloudWatch agent chains, like sigv4auth/cw_k8s_otlp_logs_dest
 	// its name is two to eight short words joined by underscores, the first of letters alone
-	authExtensionID = regexp.MustCompile(`^(?:sigv4auth|awscloudwatchlogsprovisioner)/[a-z]{1,10}(?:_[a-z0-9]{1,10}){1,7}$`)
+	authExtensionID = workcount.MustCompile(`^(?:sigv4auth|awscloudwatchlogsprovisioner)/[a-z]{1,10}(?:_[a-z0-9]{1,10}){1,7}$`)
 	// chainingExtension matches the key of an extension that chains another by additional_auth, headers_setter, the CloudWatch agent's awscloudwatchlogsprovisioner or agenthealth
-	chainingExtension = regexp.MustCompile(`^(?:headers_setter|awscloudwatchlogsprovisioner|agenthealth)(?:/[A-Za-z0-9_.-]+)?:$`)
+	chainingExtension = workcount.MustCompile(`^(?:headers_setter|awscloudwatchlogsprovisioner|agenthealth)(?:/[A-Za-z0-9_.-]+)?:$`)
 	// manyDigits matches a word mixing letters with 3 digits or more
-	manyDigits = regexp.MustCompile(`[0-9].*[0-9].*[0-9]`)
+	manyDigits = workcount.MustCompile(`[0-9].*[0-9].*[0-9]`)
 )
 
 // chainedAuth takes multi-line config text, the start of a line in it, and the name and value that line sets, and tells if its an extension's additional_auth naming another auth extension
@@ -166,7 +168,7 @@ func chainedAuth(text string, start int, name, value string) bool {
 		return false
 	}
 	// checking if the extension it names is declared as a key in the same text
-	declared := regexp.MustCompile(`(?m)^[ \t]+` + regexp.QuoteMeta(value) + `:[ \t]*$`)
+	declared := workcount.MustCompile(`(?m)^[ \t]+` + regexp.QuoteMeta(value) + `:[ \t]*$`)
 	return declared.MatchString(text)
 }
 
@@ -181,9 +183,9 @@ const (
 
 var (
 	// profileService matches a Service's key in a target profile's objects, Service/<namespace>/<name>, both DNS labels
-	profileService = regexp.MustCompile(`^Service/([a-z0-9]([a-z0-9-]*[a-z0-9])?)/([a-z0-9]([a-z0-9-]*[a-z0-9])?)$`)
+	profileService = workcount.MustCompile(`^Service/([a-z0-9]([a-z0-9-]*[a-z0-9])?)/([a-z0-9]([a-z0-9-]*[a-z0-9])?)$`)
 	// gitCommit matches a Git commit hash as Config Sync writes it, 40 lower-case hex digits
-	gitCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	gitCommit = workcount.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // ProfileValues takes a target profile parsed from YAML and drops its secret values like Values does, giving back v and the paths it replaced

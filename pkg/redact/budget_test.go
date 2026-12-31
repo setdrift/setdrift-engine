@@ -4,6 +4,7 @@ package redact
 
 import (
 	"fmt"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func TestMegabyteOfLongKeys(t *testing.T) {
 		Scan(obj)
 		Object(resource.New(&unstructured.Unstructured{Object: deepCopy(obj).(map[string]any)}))
 	})
-	if took > maxTook {
+	if took > testguard.Within(maxTook) {
 		t.Errorf("a 1 MB object of 4 KB keys took %.2fs of CPU, the cap is %s", took.Seconds(), maxTook)
 	}
 }

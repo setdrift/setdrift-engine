@@ -4,6 +4,7 @@ package redact
 
 import (
 	"net/url"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 
@@ -116,6 +117,7 @@ func shownPath(r string) string {
 // a part is judged in each form it reads as, unescaped up to maxUnescapes times and folded by NFKC, so a doubly escaped or fullwidth token is judged as the token
 // one like token=x is judged by its name, as /token/x is by the part before it, and that part is unescaped and folded the same way
 func hiddenPart(prev, part string) bool {
+	workcount.Add(len(part))
 	if part == "" || part == Placeholder {
 		return false
 	}
@@ -209,6 +211,7 @@ func tooEscaped(part string) bool {
 // the pieces between them that read as a credential on their own are left out first, the parts are judged one by one for those, so a name before one isnt hidden with it
 // a ; tail is joined too, its dropped from what ShownURL gives, but a token split by one would show its first half
 func hiddenSegment(seg string) bool {
+	workcount.Add(len(seg))
 	// checking if theres a , : or ;, if not the segment is a single part and judged as one
 	if !strings.ContainsAny(seg, ",:;") {
 		return false

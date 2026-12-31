@@ -7,7 +7,7 @@ import (
 	"encoding/base64"
 	"maps"
 	"net/url"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 	"unicode"
@@ -19,7 +19,7 @@ type valuePattern struct {
 	// the description the finding shows
 	what string
 	// the pattern a value of this kind matches
-	re *regexp.Regexp
+	re *workcount.Regexp
 	// check takes the match and its groups and tells if its really a credential, nil means any match is
 	check func(m []string) bool
 }
@@ -33,9 +33,9 @@ var locators = map[string]func(m []string) (start, end int, ok bool){
 
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
-	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|-----BEGIN (?i:OpenVPN Static key V1)-----|PuTTY-User-Key-File-\d+:`), nil},
+	{"a private key", workcount.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|-----BEGIN (?i:OpenVPN Static key V1)-----|PuTTY-User-Key-File-\d+:`), nil},
 	// a key is upper case and digits, so a lower-case letter on either side is a boundary too, like prodAKIA…, as the gatekeeper has it, which would block a snapshot holding one it doesnt replace
-	{"an AWS access key", regexp.MustCompile(`(?:^|[^0-9A-Z])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^0-9A-Z]|$)`), nil},
+	{"an AWS access key", workcount.MustCompile(`(?:^|[^0-9A-Z])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^0-9A-Z]|$)`), nil},
 	// its header and payload are as short as the gatekeeper takes them, so a token it refuses is never kept, TestDetectorParity checks every shape against the gatekeeper
 	{"a JSON web token", alnumBound(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}`, false), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
@@ -61,41 +61,41 @@ var valuePatterns = []valuePattern{
 	{"a URL with a token as its user", scpTokenUserPattern, last(tokenUser)},
 	// a URL whose userinfo holds a quote anywhere, like a shell's 'postgres://app:<password>'"'"'<password>@db or a " or backtick in a password, replaced scheme to host (quotedURL)
 	{"a URL with a password", quotedURLPattern, quotedURL},
-	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
-	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
-	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
-	{"an Azure SAS signature", regexp.MustCompile(`[?&;]sig=[A-Za-z0-9%+/=]{20,}`), nil},
-	{"an Azure shared access key", regexp.MustCompile(`(?i)SharedAccessKey=[A-Za-z0-9+/]{40,}={0,2}`), nil},
-	{"an Azure storage account key", regexp.MustCompile(`AccountKey=[A-Za-z0-9+/]{86}==`), nil},
-	{"an Azure AD client secret", regexp.MustCompile(`(?:^|[^A-Za-z0-9_~.])[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.-]{31,34}`), nil},
-	{"a bearer token", regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`), last(mixedToken)},
-	{"a basic auth credential", regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{6,}={0,2})`), last(userPassword)},
-	{"a registry auth", regexp.MustCompile(`"auth"\s*:\s*"([A-Za-z0-9+/]{6,}={0,2})"`), last(userPassword)},
-	{"a password hash", regexp.MustCompile(`\$(?:2[abxy]?|apr1|1|5|6|y|7|argon2(?:id|i|d)|scrypt|pbkdf2[-_a-z0-9]*)\$[./A-Za-z0-9$=,+-]{16,}`), nil},
+	{"a DSN with a password", workcount.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
+	{"a connection string with a password", workcount.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
+	{"a .pgpass line", workcount.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
+	{"an Azure SAS signature", workcount.MustCompile(`[?&;]sig=[A-Za-z0-9%+/=]{20,}`), nil},
+	{"an Azure shared access key", workcount.MustCompile(`(?i)SharedAccessKey=[A-Za-z0-9+/]{40,}={0,2}`), nil},
+	{"an Azure storage account key", workcount.MustCompile(`AccountKey=[A-Za-z0-9+/]{86}==`), nil},
+	{"an Azure AD client secret", workcount.MustCompile(`(?:^|[^A-Za-z0-9_~.])[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.-]{31,34}`), nil},
+	{"a bearer token", workcount.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`), last(mixedToken)},
+	{"a basic auth credential", workcount.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{6,}={0,2})`), last(userPassword)},
+	{"a registry auth", workcount.MustCompile(`"auth"\s*:\s*"([A-Za-z0-9+/]{6,}={0,2})"`), last(userPassword)},
+	{"a password hash", workcount.MustCompile(`\$(?:2[abxy]?|apr1|1|5|6|y|7|argon2(?:id|i|d)|scrypt|pbkdf2[-_a-z0-9]*)\$[./A-Za-z0-9$=,+-]{16,}`), nil},
 	// a token in a repo or chart URL's query, like GitLab's ?private_token= or the session token of an S3 presigned URL, a parameter like ?ref=main isnt one
-	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|private_token|job_token|oauth_token|refresh_token|x-amz-security-token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
+	{"a credential in a URL query", workcount.MustCompile(`(?i)[?&](?:access_token|private_token|job_token|oauth_token|refresh_token|x-amz-security-token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
 	// the signature of an S3 or Google Cloud Storage presigned URL, or a CloudFront signed URL, which grants access to whoever holds the URL
-	{"a signed URL signature", regexp.MustCompile(`(?i)[?&](?:x-amz-signature|x-goog-signature|signature)=([^&\s#"']{16,})`), last(notReference)},
+	{"a signed URL signature", workcount.MustCompile(`(?i)[?&](?:x-amz-signature|x-goog-signature|signature)=([^&\s#"']{16,})`), last(notReference)},
 	{"a GitHub token", alnumBound(`gh[pousr]_[A-Za-z0-9]{36,}`, true), nil},
 	{"a GitHub fine-grained token", alnumBound(`github_pat_[A-Za-z0-9_]{50,}`, false), nil},
 	{"a GitLab token", alnumBound(`gl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`, false), nil},
 	{"a Slack token", alnumBound(`xox[abeoprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`, false), nil},
 	// a slash before each part can be escaped, as JSON text writes it, like https:\/\/hooks.slack.com\/services\/T…\/B…\/<token>, and the host can be in any case and end in a dot
-	{"a Slack webhook URL", regexp.MustCompile(`https:\\?/\\?/(?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,}`), nil},
+	{"a Slack webhook URL", workcount.MustCompile(`https:\\?/\\?/(?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,}`), nil},
 	// the same without its scheme, like curl -X POST hooks.slack.com/services/T…/B…/<token>, with nothing like a letter or dot before it, so its not part of a longer host
 	// a slash can be before it, a proxy can take the webhook's URL in its path, like https://proxy.shop.example/forward/hooks.slack.com/services/T…/B…/<token>
-	{"a Slack webhook URL", regexp.MustCompile(`(?:^|[^A-Za-z0-9._-])((?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,})`), nil},
+	{"a Slack webhook URL", workcount.MustCompile(`(?:^|[^A-Za-z0-9._-])((?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,})`), nil},
 	// a webhook URL on a hooks or webhooks host, like https://hooks.shop.example:8443/<token>, holds its token in the path, whoever has the URL can post to it
 	// its first group is the host and its second the path, each part of the path is judged by hookToken, a cluster's own .svc host is an admission webhook and never holds one (hookPath)
 	// a slash can be escaped, as JSON text writes it, and the path can hold a comma, like notify,<token>, so a list of URLs split by commas is one match whose path holds the next URL
-	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
+	{"a webhook URL token", workcount.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	// a webhook URL without its scheme, like curl -X POST hook.eu1.make.com/<token>, is taken only on the hosts known to give webhooks, so a host named in text isnt judged
 	// it needs a path after the host, and nothing like a letter, dot or slash before it, so its not the end of a longer host
 	// a slash can be before it when its a proxy's path holding the URL, like forward/ or forward\/, not the scheme's, that URL is the one above
-	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
+	{"a webhook URL token", workcount.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	// a URL on any host whose path holds a token, like https://discord.com/api/webhooks/<id>/<token> or https://api.telegram.org/bot<id>:<token>/sendMessage, whoever has the URL can use it
 	// its first group is the host and its second the path, the path is judged part by part (urlPathToken), a webhook host is judged by the patterns above first
-	{"a token in a URL's path", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?([a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
+	{"a token in a URL's path", workcount.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?([a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", alnumBound(`AIza[0-9A-Za-z_-]{35}`, false), nil},
 	{"a Google OAuth client secret", alnumBound(`GOCSPX-[A-Za-z0-9_-]{28}`, false), nil},
 	// cloud tokens known by their own prefix, so error text, which gives no name to go on, is caught too
@@ -114,7 +114,7 @@ var valuePatterns = []valuePattern{
 	{"a Hugging Face token", alnumBound(`hf_[A-Za-z]{34,}`, false), nil},
 	{"a HashiCorp Vault token", alnumBound(`hv[sbr]\.[A-Za-z0-9_-]{24,}`, false), nil},
 	// it starts with 14 random characters, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer word
-	{"a Terraform Cloud token", regexp.MustCompile(`\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}`), nil},
+	{"a Terraform Cloud token", workcount.MustCompile(`\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}`), nil},
 	{"a DigitalOcean token", alnumBound(`do[por]_v1_[a-f0-9]{64}`, false), nil},
 	{"a Shopify token", alnumBound(`shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}`, false), nil},
 	{"a Doppler token", alnumBound(`dp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,}`, false), nil},
@@ -125,7 +125,7 @@ var valuePatterns = []valuePattern{
 	{"a New Relic key", alnumBound(`NRAK-[A-Z0-9]{27}`, false), nil},
 	{"a Sentry token", alnumBound(`sntr[ysu]_[A-Za-z0-9_=+/-]{40,}`, false), nil},
 	// it starts with digits, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer ID
-	{"a Telegram bot token", regexp.MustCompile(`\b\d{8,10}:AA[A-Za-z0-9_-]{32,33}\b`), nil},
+	{"a Telegram bot token", workcount.MustCompile(`\b\d{8,10}:AA[A-Za-z0-9_-]{32,33}\b`), nil},
 	{"a Square token", alnumBound(`(?:EAAA|sq0atp-|sq0csp-)[A-Za-z0-9_-]{22,60}`, false), nil},
 	{"a Mailchimp API key", alnumBound(`[0-9a-f]{32}-us\d{1,2}`, true), nil},
 	{"a Mailgun API key", alnumBound(`key-[0-9a-f]{32}`, true), nil},
@@ -134,43 +134,43 @@ var valuePatterns = []valuePattern{
 	{"an Alibaba Cloud access key", alnumBound(`LTAI[A-Za-z0-9]{20}`, true), nil},
 	// an org API token the SetDrift platform issues, matching its own scan, a 44th token character means its some other value
 	// it keeps \b, as the gatekeeper and the platform's scan do, so one after an _, like shop_ then a token, isnt one
-	{"a SetDrift API token", regexp.MustCompile(`\b(sdt_[A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])`), nil},
-	{"an age secret key", regexp.MustCompile(`AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), nil},
+	{"a SetDrift API token", workcount.MustCompile(`\b(sdt_[A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])`), nil},
+	{"an age secret key", workcount.MustCompile(`AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), nil},
 	// it starts with 6 random characters, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer word
-	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
-	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
+	{"a Kubernetes bootstrap token", workcount.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
+	{"a password in a config file", workcount.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
 	// a MySQL or MariaDB client given its password joined to -p, like mysql -uroot -p<password> shop in a shell command, not one read from a variable
-	{"a password after a MySQL client's -p", regexp.MustCompile(`(?:^|[\s;&|(\x60'"])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
+	{"a password after a MySQL client's -p", workcount.MustCompile(`(?:^|[\s;&|(\x60'"])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
 	{"an Adobe client secret", alnumBound(`p8e-[A-Za-z0-9]{32}`, true), nil},
 	{"a Cloudflare origin CA key", alnumBound(`v1\.0-[a-f0-9]{24}-[a-f0-9]{146}`, true), nil},
 	{"a PlanetScale token", alnumBound(`pscale_(?:pw|tkn|oauth)_[A-Za-z0-9_=.-]{32,64}`, false), nil},
 	// curl given its user and password, or an Authorization header with no scheme word before the credential
-	{"a password on a curl command", regexp.MustCompile(`\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]+["']?[^\s:"']+:([^\s"']{4,})`), last(scriptPassword)},
-	{"a credential in a curl header", regexp.MustCompile(`\bcurl\b[^\n]*?Authorization:[ \t]*([A-Za-z0-9._~+/=-]{16,})["']`), last(plausibleAssigned)},
-	{"a password after a --password flag", regexp.MustCompile(`(?m)^[ \t]*(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]--password[ \t]+([^\s;&|'"-][^\s;&|'"]{3,})`), last(scriptPassword)},
+	{"a password on a curl command", workcount.MustCompile(`\bcurl\b[^\n]*?[ \t](?:-u|--user)[ \t=]+["']?[^\s:"']+:([^\s"']{4,})`), last(scriptPassword)},
+	{"a credential in a curl header", workcount.MustCompile(`\bcurl\b[^\n]*?Authorization:[ \t]*([A-Za-z0-9._~+/=-]{16,})["']`), last(plausibleAssigned)},
+	{"a password after a --password flag", workcount.MustCompile(`(?m)^[ \t]*(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]--password[ \t]+([^\s;&|'"-][^\s;&|'"]{3,})`), last(scriptPassword)},
 	// a name and its value on two lines of YAML, like a container's env list in a config file
-	{"a password in a name and value pair", regexp.MustCompile(`\bname:[ \t]*["']?([A-Za-z0-9_.-]+)["']?[ \t]*\r?\n[ \t]*value:[ \t]*["']?([^\s"']{4,})`), checkNamed},
+	{"a password in a name and value pair", workcount.MustCompile(`\bname:[ \t]*["']?([A-Za-z0-9_.-]+)["']?[ \t]*\r?\n[ \t]*value:[ \t]*["']?([^\s"']{4,})`), checkNamed},
 	// the same in JSON, in either order
-	{"a password in a name and value pair", regexp.MustCompile(`"(?:name|key)"[ \t]*:[ \t]*"([A-Za-z0-9_.-]+)"[ \t]*,[ \t]*"(?:value|default)"[ \t]*:[ \t]*"([^"\\\n]{4,})"`), checkNamed},
-	{"a password in a value and name pair", regexp.MustCompile(`("(?:value|default)"[ \t]*:[ \t]*"[^"\\\n]{4,}"[ \t]*,[ \t]*"(?:name|key)"[ \t]*:[ \t]*"[A-Za-z0-9_.-]+")`), checkReversed},
+	{"a password in a name and value pair", workcount.MustCompile(`"(?:name|key)"[ \t]*:[ \t]*"([A-Za-z0-9_.-]+)"[ \t]*,[ \t]*"(?:value|default)"[ \t]*:[ \t]*"([^"\\\n]{4,})"`), checkNamed},
+	{"a password in a value and name pair", workcount.MustCompile(`("(?:value|default)"[ \t]*:[ \t]*"[^"\\\n]{4,}"[ \t]*,[ \t]*"(?:name|key)"[ \t]*:[ \t]*"[A-Za-z0-9_.-]+")`), checkReversed},
 	// a YAML block scalar under a secret-like name, its one word on the next line
-	{"a password in a block of text", regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9_.-]+):[ \t]*[|>][-+]?[ \t]*\r?\n[ \t]+([^\s]{4,})[ \t]*\r?$`), checkNamed},
+	{"a password in a block of text", workcount.MustCompile(`(?m)^[ \t]*([A-Za-z0-9_.-]+):[ \t]*[|>][-+]?[ \t]*\r?\n[ \t]+([^\s]{4,})[ \t]*\r?$`), checkNamed},
 	// the default a program falls back to when an env var is unset
-	{"a password as an env default", regexp.MustCompile(`(?:environ\.get|getenv)\([ \t]*["']([A-Za-z0-9_]+)["'][ \t]*,[ \t]*["']([^"'\n]{4,})["']`), checkNamed},
+	{"a password as an env default", workcount.MustCompile(`(?:environ\.get|getenv)\([ \t]*["']([A-Za-z0-9_]+)["'][ \t]*,[ \t]*["']([^"'\n]{4,})["']`), checkNamed},
 	// database addresses written without a scheme, and Oracle's user/password@host
-	{"a password in a database address", regexp.MustCompile(`^[A-Za-z0-9_.-]+:([^\s:/@]{4,})@(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+:\d{2,5}(?:/\S*)?$`), last(scriptPassword)},
-	{"a password in an Oracle JDBC URL", regexp.MustCompile(`(?i)jdbc:oracle:[a-z]+:[A-Za-z0-9_$#]+/([^\s@/]{4,})@`), last(scriptPassword)},
-	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
-	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
+	{"a password in a database address", workcount.MustCompile(`^[A-Za-z0-9_.-]+:([^\s:/@]{4,})@(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+:\d{2,5}(?:/\S*)?$`), last(scriptPassword)},
+	{"a password in an Oracle JDBC URL", workcount.MustCompile(`(?i)jdbc:oracle:[a-z]+:[A-Za-z0-9_$#]+/([^\s@/]{4,})@`), last(scriptPassword)},
+	{"a password in a .netrc file", workcount.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
+	{"a password in an XML file", workcount.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
 	// a word after a colon isnt a name, the :secret: in an ARN like arn:aws:secretsmanager:...:secret:shop-db is part of a pointer
 	// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
-	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	{"a password in a config file", workcount.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
 	// the same names with a space before the value, not = or :, like token <value>, --password <value> or export API_TOKEN <value> in a shell line, a log or a config file
 	// a word after a space is as often prose or a name, like token expired, secret shop-db-7f9c2 or --password $DB_PASSWORD, so only a value shaped like a password is one (afterSpace)
-	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:A-Za-z0-9_-])([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?[ \t]+["'\x60]?([^\s"'\x60,;]{8,})`), afterSpace},
+	{"a password in a config file", workcount.MustCompile(`(?i)(?:^|[^:A-Za-z0-9_-])([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?[ \t]+["'\x60]?([^\s"'\x60,;]{8,})`), afterSpace},
 }
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
@@ -178,13 +178,13 @@ var valuePatterns = []valuePattern{
 // the token is the pattern's group, so the character on either side, matched as the boundary, isnt part of the span replaced
 // a token whose characters can hold an _, like a Google API key, is still found after one, its prefix is where it starts, but trail is false for it, an _ after it could be its own
 // a token without a fixed prefix, like a Telegram bot token's digits, keeps \b, the _ before it could be part of a longer run of the same characters
-func alnumBound(token string, trail bool) *regexp.Regexp {
+func alnumBound(token string, trail bool) *workcount.Regexp {
 	end := ""
 	// checking if the token cant be followed by a letter or digit, as a \b after it said
 	if trail {
 		end = `(?:[^0-9A-Za-z]|$)`
 	}
-	return regexp.MustCompile(`(?:^|[^0-9A-Za-z])(` + token + `)` + end)
+	return workcount.MustCompile(`(?:^|[^0-9A-Za-z])(` + token + `)` + end)
 }
 
 // patternSet is a list of value patterns and how to find the credential inside a match, the current one or the narrow one, the webhook patterns as they were before they judged more shapes
@@ -342,7 +342,7 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 
 // everyMatch are the URL patterns whose every match is checked, as the gatekeeper checks them, so a URL with a password after more than 32 with a reference, like ${PW}, is still found
 // each is searched once whatever its number of matches, one with matches to pass over one match at a time from where the last ended, so none of those can start with ^
-var everyMatch = map[*regexp.Regexp]bool{
+var everyMatch = map[*workcount.Regexp]bool{
 	urlPasswordPattern:      true,
 	urlTokenUserPattern:     true,
 	scpTokenUserPattern:     true,
@@ -442,7 +442,7 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 
 // strayTail matches a host's end at a %, an escape plain or with its % encoded, or a % that starts no escape, with what the end takes after it, at the end of a match
 // like the %2F of db%2Fs3%3A%2F%2F or the %Fs of db%Fs3%3A%2F%2F, each taking what starts the next URL's scheme
-var strayTail = regexp.MustCompile(`(?:%25|%)(?:[0-9a-fA-F]{2}|[^0-9a-fA-F]|[0-9a-fA-F](?:[^0-9a-fA-F]|$)|$)$`)
+var strayTail = workcount.MustCompile(`(?:%25|%)(?:[0-9a-fA-F]{2}|[^0-9a-fA-F]|[0-9a-fA-F](?:[^0-9a-fA-F]|$)|$)$`)
 
 // maxStrayTail is the longest a host's end at a % can be, %25, a hex digit and a character of 4 bytes
 const maxStrayTail = 8
@@ -460,13 +460,13 @@ func nextFrom(v string, start, stop int) int {
 
 // passwordPattern is a URL pattern whose last group is a password, with the same pattern anchored at the start and whether its an encoded URL's, whose colon can be encoded too
 type passwordPattern struct {
-	anchor  *regexp.Regexp
+	anchor  *workcount.Regexp
 	encoded bool
 }
 
 // passwordPatterns are the URL patterns whose last group is a password, each searched again from a URL inside a match judged as it is (resumeAt)
 // a URL whose userinfo alone is encoded isnt one, its password holds no slash, so no URL starts inside it
-var passwordPatterns = map[*regexp.Regexp]*passwordPattern{
+var passwordPatterns = map[*workcount.Regexp]*passwordPattern{
 	urlPasswordPattern:     anchored(urlPasswordPattern, false),
 	percentPasswordPattern: anchored(percentPasswordPattern, true),
 	twicePasswordPattern:   anchored(twicePasswordPattern, true),
@@ -474,8 +474,8 @@ var passwordPatterns = map[*regexp.Regexp]*passwordPattern{
 }
 
 // anchored takes a URL pattern and whether its an encoded URL's, and gives back its passwordPattern, the anchored copy made once
-func anchored(re *regexp.Regexp, encoded bool) *passwordPattern {
-	return &passwordPattern{anchor: regexp.MustCompile(`^(?:` + re.String() + `)`), encoded: encoded}
+func anchored(re *workcount.Regexp, encoded bool) *passwordPattern {
+	return &passwordPattern{anchor: workcount.MustCompile(`^(?:` + re.String() + `)`), encoded: encoded}
 }
 
 // maxResumeTries is how many URLs that start inside a password resumeAt tries, from the last, so a password full of colons costs a bounded number of tries
@@ -489,6 +489,8 @@ const maxScheme = 21
 // from the last URL that starts inside the password and makes a match there, else the first that starts inside the host, else the match's end, the gatekeeper has it alike
 func resumeAt(p *passwordPattern, v string, ix []int) int {
 	start, end, stop := ix[len(ix)-2], ix[len(ix)-1], ix[1]
+	// counting the password and host, the most its loops go through, for the tests that bound how work grows
+	workcount.Add(stop - start)
 	// going through the URLs that start inside the password, from the last, checking if one makes a match before the end
 	tries := 0
 	for c := end - 1; c >= start && tries < maxResumeTries; c-- {
@@ -522,7 +524,7 @@ func schemeColon(v string, c int, encoded bool) bool {
 }
 
 // encodedSchemeAt matches what encodedSchemeStart does at the start of a string
-var encodedSchemeAt = regexp.MustCompile(`^(?:` + encodedSchemeStart.String() + `)`)
+var encodedSchemeAt = workcount.MustCompile(`^(?:` + encodedSchemeStart.String() + `)`)
 
 // startsMatch takes a URL pattern whose last group is a password, a value, where the password starts, a scheme's colon inside it and where the judged match ends,
 // a match from there can run up to maxPassedLen past that end, like redis://u:@<password>@cache, whose password the judged match ended inside
@@ -586,7 +588,7 @@ func nextScheme(s string, from, to int) bool {
 }
 
 // encodedPatterns are the patterns of a URL encoded whole, encoded twice or with its userinfo alone encoded, each one's first group is its user
-var encodedPatterns = map[*regexp.Regexp]bool{
+var encodedPatterns = map[*workcount.Regexp]bool{
 	percentPasswordPattern:  true,
 	twicePasswordPattern:    true,
 	userinfoPasswordPattern: true,
@@ -599,10 +601,10 @@ func encodedScheme(s string) bool {
 }
 
 // encodedSchemeStart matches an encoded colon then a slash, plain or encoded, or both encoded twice
-var encodedSchemeStart = regexp.MustCompile(`(?i)%3a(?:/|%2f)|%253a%252f`)
+var encodedSchemeStart = workcount.MustCompile(`(?i)%3a(?:/|%2f)|%253a%252f`)
 
 // oneSlash matches a slash in any of the forms schemeSlash takes at the start of a string
-var oneSlash = regexp.MustCompile(`^` + schemeSlash)
+var oneSlash = workcount.MustCompile(`^` + schemeSlash)
 
 // maxSlash is the longest a slash in schemeSlash's forms can be, 7 backslashes then u002f
 const maxSlash = 12
@@ -618,6 +620,7 @@ const maxPassedLen = 4096
 // a webhook URL holds no space and holds hook, so only the runs between spaces that hold hook, or a character a hook could be written with without case, are searched, each on its own
 // the span is from the credential to the end of its URL's path, or to a comma before that, which starts the next item of a list, the slash before the credential is kept
 func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool), v string) (start, end int, ok bool) {
+	workcount.Add(len(v))
 	var buf []string
 	// going through the runs between spaces
 	for i := 0; i < len(v); {
@@ -686,6 +689,7 @@ func spaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == 
 
 // mayHoldHook tells if a run holds hook in any case, or a character beyond ASCII, which can match a letter of it without case, like a Kelvin sign for k
 func mayHoldHook(run string) bool {
+	workcount.Add(len(run))
 	// going through each byte
 	for k := 0; k < len(run); k++ {
 		c := run[k]
@@ -728,6 +732,7 @@ func wordByte(c byte) bool {
 
 // mayHoldURL tells if a run holds http in any case, or a character beyond ASCII, which can match a letter of it without case
 func mayHoldURL(run string) bool {
+	workcount.Add(len(run))
 	// going through each byte
 	for k := 0; k < len(run); k++ {
 		c := run[k]
@@ -863,7 +868,7 @@ var prechecks = map[string]func(string) bool{
 const schemeSlash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF];|&#0{0,4}47;)`
 
 // twoSlashes matches the two slashes after a scheme at the start of a string, in any of the forms schemeSlash takes
-var twoSlashes = regexp.MustCompile(`^` + schemeSlash + `{2}`)
+var twoSlashes = workcount.MustCompile(`^` + schemeSlash + `{2}`)
 
 // maxTwoSlashes is the longest two slashes in schemeSlash's forms can be, 7 backslashes then u002f, twice
 const maxTwoSlashes = 24
@@ -871,6 +876,7 @@ const maxTwoSlashes = 24
 // schemeSlashes tells if a value has a colon then two slashes in any of the forms schemeSlash takes, or the %3A%2F%2F of a URL encoded whole, a URL's pattern can match only then
 // its checked at each colon, and only after one followed by what a form starts with, so a value with many colons, like a list of images, is read fast
 func schemeSlashes(lower string) bool {
+	workcount.Add(len(lower))
 	// checking if its a URL encoded whole, percentPasswordPattern can match only then
 	if strings.Contains(lower, "%3a%2f%2f") {
 		return true
@@ -896,6 +902,7 @@ func schemeSlashes(lower string) bool {
 // the pattern takes a whole line, so that line has four colons exactly, no space, tab, carriage return or form feed, and no # before its first colon
 // a long JSON line with many colons, like a dashboard's, is read once and never given to the pattern
 func pgpassShape(lower string) bool {
+	workcount.Add(len(lower))
 	colons, blank := 0, false
 	// going through each byte and one past the end, judging each line as it ends
 	for i := 0; i <= len(lower); i++ {
@@ -923,6 +930,7 @@ func pgpassShape(lower string) bool {
 
 // bootstrapShape tells if a value has a dot with 6 lower-case letters or digits before it and 16 after, the shape of a bootstrap token, without a regular expression
 func bootstrapShape(lower string) bool {
+	workcount.Add(len(lower))
 	// going through each dot
 	for i := strings.IndexByte(lower, '.'); i >= 0; {
 		// checking if the 6 before and the 16 after are lower-case letters or digits
@@ -941,6 +949,7 @@ func bootstrapShape(lower string) bool {
 
 // alnumRun tells if s is all lower-case letters and digits
 func alnumRun(s string) bool {
+	workcount.Add(len(s))
 	// checking each byte
 	for i := range len(s) {
 		if c := s[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') {
@@ -1032,6 +1041,8 @@ func presentKeywordsInto(buf []bool, lower string) []bool {
 		present = present[:len(allKeywords)]
 		clear(present)
 	}
+	// counting the pass for the tests that bound how work grows, invoking workcount.Add, it does nothing unless a test counts
+	workcount.Add(len(lower))
 	// going through each byte, checking the keywords that start with it
 	for i := range len(lower) {
 		for _, k := range keywordsByByte[lower[i]] {
@@ -1078,6 +1089,7 @@ func afterSpace(m []string) bool {
 // it doesnt start like a sign, a flag, a variable or a template, like =, --stdin, $DB_PASSWORD or {{, and holds no slash, as a path or a Secret's namespace/name does
 // prose punctuation, a bracket, a period or a star, isnt a password symbol, so default), Deployments). and *.example.com read as words
 func passwordShape(v string) bool {
+	workcount.Add(len(v))
 	if len(v) < 8 || len(v) > 128 || strings.IndexByte("=:<>|&-$({[%*^", v[0]) >= 0 || strings.IndexByte(v, '/') >= 0 {
 		return false
 	}
@@ -1129,13 +1141,13 @@ const (
 // urlPasswordPattern finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 // the user and the password can hold a run of ' (withQuotes), like postgres://o'brien:q'Z7<password>@db or postgres://app:'Z7<password>@db
-var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}((?:` + withQuotes(userChar, userNear, quoteRun, "+") + `)?):(` + withQuotes(passwordChar, passwordNear, quoteRun, "+?") + `)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
+var urlPasswordPattern = workcount.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}((?:` + withQuotes(userChar, userNear, quoteRun, "+") + `)?):(` + withQuotes(passwordChar, passwordNear, quoteRun, "+?") + `)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
 
 // scpTokenUserPattern finds git's scp form, user@host:path, its group is the user
-var scpTokenUserPattern = regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
+var scpTokenUserPattern = workcount.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
 
 // urlTokenUserPattern finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash and the user
-var urlTokenUserPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
+var urlTokenUserPattern = workcount.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
 
 // the patterns of a URL encoded whole write each escape's % as \x25, so the same URL encoded twice, its escapes written %25, has its pattern made from them (twice)
 // a plain % inside brackets stays %, a URL encoded twice holds none
@@ -1195,22 +1207,23 @@ const strayEnd = `\x25(?:[^0-9a-fA-F]|[0-9a-fA-F](?:[^0-9a-fA-F]|$)|$)`
 var percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF]((?:` + withQuotes(percentUser, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(percentPasswordChar, percentPasswordNear, encodedQuoteRun, "+?") + `)\x2540` + percentHost + `+` + percentWholeHostEnd
 
 // percentPasswordPattern finds a URL encoded whole with a password, as percentURL has it
-var percentPasswordPattern = regexp.MustCompile(percentURL)
+var percentPasswordPattern = workcount.MustCompile(percentURL)
 
 // twicePasswordPattern finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
 // its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once,
 // or at a plain % that starts no escape, like the %Z of x%253A%252F%252Fu%253A<password>%2540cache,%Zfoo
-var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentWholeHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentWholeHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F])|` + strayEnd + `)`)
+var twicePasswordPattern = workcount.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentWholeHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentWholeHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F])|` + strayEnd + `)`)
 
 // partPasswordPattern finds a URL encoded in part, each of its scheme's colon, two slashes, userinfo's colon and @ plain or encoded, its groups are the user and the password, judged decoded
 // a password holds no plain slash, ?, # or @, so a port before a path, like https%3A//git.acme.io:8443/acme/shop.git@v1.2.3, isnt one, the gatekeeper has it alike
 // the forms the other patterns take, plain or encoded throughout, it takes too, they come first
-var partPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*(?::|\x253[aA])(?:/|\x252[fF]){2}((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)(?::|\x253[aA])(` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:@|\x2540)` + percentHost + `+` + percentWholeHostEnd)
+var partPasswordPattern = workcount.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*(?::|\x253[aA])(?:/|\x252[fF]){2}((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)(?::|\x253[aA])(` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:@|\x2540)` + percentHost + `+` + percentWholeHostEnd)
 
 // partMixed takes a match of a URL encoded in part, its user and its password, and tells if its delimiters are mixed in a way no other URL pattern takes
 // a plain colon after the scheme and plain colon and @ in the userinfo are a plain URL's, a plain :// with an encoded colon in the userinfo is one whose userinfo alone is encoded, every one encoded is a URL encoded whole
 // so a URL those judge is judged once, as before, the gatekeeper has it alike
 func partMixed(whole, user, password string) bool {
+	workcount.Add(len(whole))
 	i := 0
 	for i < len(whole) && strings.IndexByte(schemeChars, whole[i]) >= 0 {
 		i++
@@ -1249,7 +1262,7 @@ func partShape(lower string) bool {
 // userinfoPasswordPattern finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
 // the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the user and the password a ' plain or %27, as withQuotes has it
-var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:@` + percentHostStart + percentHost + `*` + percentHostEnd + `|(?:\x2540|\x252540)(?:` + percentHostStart + percentHost + `*` + percentHostEnd + `)?)`)
+var userinfoPasswordPattern = workcount.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:@` + percentHostStart + percentHost + `*` + percentHostEnd + `|(?:\x2540|\x252540)(?:` + percentHostStart + percentHost + `*` + percentHostEnd + `)?)`)
 
 // userinfoLastAt takes a value and the places of a match of userinfoPasswordPattern, and when the @ that ends its password is encoded, %40 or %2540, moves the password's end to the last @ before the URL ends (urlEnd)
 // thats the real host, so a password holding an encoded @ then what ends a host, like the ab mK2 after the first %40 of app%3Az7%40ab mK2%40db, is judged whole, the gatekeeper has it alike, and replaced as userinfoSpanEnd tells
@@ -1274,6 +1287,8 @@ func userinfoLastAt(v string, ix []int) {
 // hostRun takes the run from a placeholder's encoded @ to its URL's last @ and tells if it could be a host, up to a plain slash, ? or #, it holds only a letter, digit, ., -, _, ~ or @, plain, %40 or %2540
 // like the db.acme.io before /shop then an email, what scrub gives back, so its kept, but not the Pb2q Pc3q before a %40 then db.acme.io, which is more of the password
 func hostRun(s string) bool {
+	// counting the run, the most it goes through, for the tests that bound how work grows
+	workcount.Add(len(s))
 	if i := strings.IndexAny(s, "/?#"); i >= 0 {
 		s = s[:i]
 	}
@@ -1298,12 +1313,15 @@ func userinfoSpanEnd(v string, start, end int) int {
 	// going through the password to its first @, then invoking passwordRun to check the run after it, its defined below
 	for k := start; k < end; k++ {
 		if n := atLen(v[k:]); n > 0 {
+			// counting the bytes gone through, for the tests that bound how work grows
+			workcount.Add(k - start)
 			if passwordRun(v[k+n : end]) {
 				return end
 			}
 			return k
 		}
 	}
+	workcount.Add(end - start)
 	return end
 }
 
@@ -1311,6 +1329,8 @@ func userinfoSpanEnd(v string, start, end int) int {
 // or an escape of a letter, digit, -, _, ~ or ', like %27, so an encoded slash, ?, #, space, comma, ;, & or |, a colon, a pipe or a byte beyond ASCII, like the no-break space, isnt
 // a dot, plain or %2E, isnt either, a run with one reads as a host, like the db.acme.io of db.acme.io.ops or db.acme.io-ops before an email
 func passwordRun(s string) bool {
+	// counting the run, the most it goes through, for the tests that bound how work grows
+	workcount.Add(len(s))
 	// going through the run, each byte or escape
 	for k := 0; k < len(s); {
 		if n := atLen(s[k:]); n > 0 {
@@ -1356,6 +1376,8 @@ func hexDigit(s string, k int) (byte, bool) {
 // a space or tab ends a URL encoded whole, which holds none
 func lastAt(s string, from int, spaces bool) (at, end int) {
 	at = -1
+	// counting the bytes gone through, up to where the URL ends, for the tests that bound how work grows
+	defer func() { workcount.Add(end - from) }()
 	// going through the URL, invoking urlEnd to check if it ends here, its defined below
 	for k := from; k < len(s); k++ {
 		if urlEnd(s, k) || spaces && (s[k] == ' ' || s[k] == '\t') {
@@ -1439,7 +1461,7 @@ func fileScheme(s string) string {
 }
 
 // patternPrechecks are, for a URL's pattern, a quick check it could match, run in place of its kind's precheck, so a pattern for a rare form costs a value without it nothing
-var patternPrechecks = map[*regexp.Regexp]func(string) bool{
+var patternPrechecks = map[*workcount.Regexp]func(string) bool{
 	twicePasswordPattern:    func(lower string) bool { return strings.Contains(lower, "%253a%252f%252f") },
 	userinfoPasswordPattern: func(lower string) bool { return strings.Contains(lower, "%3a") && strings.Contains(lower, "://") },
 	quotedURLPattern:        quotedPrecheck,
@@ -1450,7 +1472,7 @@ var patternPrechecks = map[*regexp.Regexp]func(string) bool{
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, isnt one, invoking sameSlash, its defined below
 // only that form, a slash inside userinfo is encoded one level deeper, like %252F in a %2F URL, so a password is never passed over for it
-var slashSkips = map[*regexp.Regexp]func(v string, ix []int) (restart int, past bool){
+var slashSkips = map[*workcount.Regexp]func(v string, ix []int) (restart int, past bool){
 	urlPasswordPattern:  func(v string, ix []int) (int, bool) { return ix[4], sameSlash(v[ix[2]:ix[3]], v[ix[4]:ix[5]]) },
 	urlTokenUserPattern: func(v string, ix []int) (int, bool) { return ix[6], sameSlash(v[ix[4]:ix[5]], v[ix[6]:ix[1]]) },
 	// a quoted URL never runs past its host, its search goes on from its userinfo when its check fails, invoking quotedUserStart, its defined in quoted.go
@@ -1460,6 +1482,7 @@ var slashSkips = map[*regexp.Regexp]func(v string, ix []int) (restart int, past 
 // sameSlash takes a slash as a scheme writes it and a string, and tells if the string holds that slash, in any case, and for one escaped by backslashes, by just as many
 // a plain slash, escaped or not, is never held, a user and a token's password stop at one
 func sameSlash(form, s string) bool {
+	workcount.Add(len(form) + len(s))
 	// checking if its a plain slash
 	if strings.HasSuffix(form, "/") {
 		return false
@@ -1496,7 +1519,7 @@ func asciiLower(s string) string {
 
 // portPath matches what a URL's pattern takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
 // the slash can be escaped or encoded, as schemeSlash lists, like 8443%2Facme
-var portPath = regexp.MustCompile(`^\d{1,5}(?:` + schemeSlash + `|[?#])`)
+var portPath = workcount.MustCompile(`^\d{1,5}(?:` + schemeSlash + `|[?#])`)
 
 // urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN}, a port before a path or a Windows drive's path
 // the password is judged without the ' that start or end it, invoking unquoted, its defined below, so 'postgres://app:'${PW}'@db' holds none
@@ -1524,10 +1547,10 @@ func unquoted(user, p string) (string, bool) {
 }
 
 // driveSlash matches what a URL's pattern takes for a password when it starts with a slash, as schemeSlash lists them
-var driveSlash = regexp.MustCompile(`^` + schemeSlash)
+var driveSlash = workcount.MustCompile(`^` + schemeSlash)
 
 // driveURL matches a URL a drive can follow, a file URL, or one with three slashes or more after its scheme, like https:///C:/x, a one-letter user elsewhere, like the a of redis://a:/s3cret@db, has a password, as the gatekeeper's detector has it
-var driveURL = regexp.MustCompile(`^(?:(?i:file):|[a-zA-Z][a-zA-Z0-9+.-]*:(?:` + schemeSlash + `){3})`)
+var driveURL = workcount.MustCompile(`^(?:(?i:file):|[a-zA-Z][a-zA-Z0-9+.-]*:(?:` + schemeSlash + `){3})`)
 
 // drivePath tells if a URL's user and password are a Windows drive and the path after it, a one-letter user then a password that starts with a slash,
 // like the C and /app/node_modules/ of file:///C:/app/node_modules/@acme/ui/index.js, the gatekeeper's detector has them alike
@@ -1617,6 +1640,7 @@ const mixedChangePct = 35
 
 // classChanges counts the places in s where a letter or digit follows one of another class, lower case, upper case or digit
 func classChanges(s string) int {
+	workcount.Add(len(s))
 	n := 0
 	// going through each pair of bytes side by side
 	for i := 1; i < len(s); i++ {
@@ -1646,10 +1670,10 @@ var knownShape func(string) string
 func init() { knownShape = matchValue }
 
 // userSeparators split a URL's user into the runs tokenUser measures
-var userSeparators = regexp.MustCompile(`[._~-]+`)
+var userSeparators = workcount.MustCompile(`[._~-]+`)
 
 // lookup matches a value thats an index into a table, like parts[2]
-var lookup = regexp.MustCompile(`^[a-z_][A-Za-z0-9_.]*\[[A-Za-z0-9_]+\]$`)
+var lookup = workcount.MustCompile(`^[a-z_][A-Za-z0-9_.]*\[[A-Za-z0-9_]+\]$`)
 
 // notReference tells if a password caught in a URL or DSN is a value rather than a variable like ${DB_PASSWORD} or $(DB_PASSWORD)
 func notReference(s string) bool {
@@ -1665,12 +1689,12 @@ func plausibleAssigned(s string) bool {
 
 // charClass matches a character class, its group is what it holds, and classRange one range in it like a-z
 var (
-	charClass  = regexp.MustCompile(`\[\^?([^\]]*)\]`)
-	classRange = regexp.MustCompile(`[A-Za-z0-9]-[A-Za-z0-9]`)
+	charClass  = workcount.MustCompile(`\[\^?([^\]]*)\]`)
+	classRange = workcount.MustCompile(`[A-Za-z0-9]-[A-Za-z0-9]`)
 )
 
 // quantifier matches a quantifier, *, +, ?, or a count like {2} or {2,8}, then the end of the value or a ", , or ) that closes the pattern
-var quantifier = regexp.MustCompile(`^(?:[*+?]|\{\d+(?:,\d*)?\})(?:$|["),])`)
+var quantifier = workcount.MustCompile(`^(?:[*+?]|\{\d+(?:,\d*)?\})(?:$|["),])`)
 
 // quantifierEnds tells if rest, what follows a character class, is a quantifier that ends the pattern, like the * of [a-z]*, a password like Hunter2[a-z]+Shop goes on after it
 func quantifierEnds(rest string) bool { return quantifier.MatchString(rest) }
@@ -1678,6 +1702,7 @@ func quantifierEnds(rest string) bool { return quantifier.MatchString(rest) }
 // patternText tells if s is a regular expression or a Lua pattern rather than a value, a character class with a range and a quantifier right after it, like [a-zA-Z0-9._-]*
 // a class alone isnt enough, a password like Hunter2[a-z0-9]Hunter, Summer[24]+Hunter or k9Qx[2]*Lr7 has one
 func patternText(s string) bool {
+	workcount.Add(len(s))
 	// going through the character classes
 	for _, ix := range charClass.FindAllStringSubmatchIndex(s, 8) {
 		// checking if it holds a range and a quantifier follows it, invoking quantifierEnds, its defined below
@@ -1689,10 +1714,11 @@ func patternText(s string) bool {
 }
 
 // code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv(, process.env.X or (USER, PASS), the way a script reads a value rather than holding it
-var code = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\(|\([A-Za-z_][A-Za-z0-9_]*\s*,|(?:os\.environ|process\.env|System\.getenv|ENV\[|env\.)|[A-Za-z_][A-Za-z0-9_]*\[["'])`)
+var code = workcount.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\(|\([A-Za-z_][A-Za-z0-9_]*\s*,|(?:os\.environ|process\.env|System\.getenv|ENV\[|env\.)|[A-Za-z_][A-Za-z0-9_]*\[["'])`)
 
 // mixedToken tells if a word after Bearer, or the secret half of a bootstrap token, looks like a token rather than a plain word, it has a digit or a symbol
 func mixedToken(s string) bool {
+	workcount.Add(len(s))
 	// checking if its the placeholder, a token put in place of one isnt a token
 	if s == Placeholder {
 		return false
@@ -1811,6 +1837,7 @@ func urlPathToken(m []string) (start, end int, ok bool) {
 
 // hookWord tells if a part of a URL's path names a hook, letters only and holding hook, like hooks, webhooks, webhookb2 or IncomingWebhook
 func hookWord(part string) bool {
+	workcount.Add(len(part))
 	// checking each byte is a letter or a digit
 	for i := range len(part) {
 		if c := part[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
@@ -1823,6 +1850,7 @@ func hookWord(part string) bool {
 // randomPiece takes a part of a URL's path and gives back where in it a piece that looks random is, split at the separators a webhook URL's path is split at and at equals signs
 // like the <token> of bot<id>:<token>
 func randomPiece(part string) (start, end int, ok bool) {
+	workcount.Add(len(part))
 	// going through the pieces between separators, keeping where each starts
 	for k := 0; k <= len(part); {
 		e := strings.IndexAny(part[k:], hookSplits+hookMoreSplits+"=")
@@ -1859,7 +1887,7 @@ func namedValue(m []string) bool {
 }
 
 // valueThenName reads a JSON pair written value first
-var valueThenName = regexp.MustCompile(`^"(?:value|default)"[ \t]*:[ \t]*"([^"]*)"[ \t]*,[ \t]*"(?:name|key)"[ \t]*:[ \t]*"([^"]*)"$`)
+var valueThenName = workcount.MustCompile(`^"(?:value|default)"[ \t]*:[ \t]*"([^"]*)"[ \t]*,[ \t]*"(?:name|key)"[ \t]*:[ \t]*"([^"]*)"$`)
 
 // reversedPair tells if the name after a value in a pair is secret-like and the value could be the secret
 func reversedPair(m []string) bool {
@@ -1868,7 +1896,7 @@ func reversedPair(m []string) bool {
 }
 
 // reference to a shell variable or a command's output, $VAR, ${VAR} or $(cmd), in one case only, a password like $Tr0ub4dor isnt one
-var shellReference = regexp.MustCompile(`^\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*|\{(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}|\([^()]*\))$`)
+var shellReference = workcount.MustCompile(`^\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*|\{(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}|\([^()]*\))$`)
 
 // readsShell tells if v only reads from the shell, whatever ends the command after it left off
 func readsShell(v string) bool {
@@ -1908,6 +1936,7 @@ func pathTokenPiece(p string) bool {
 // each piece is judged whole, then, when it holds one of more, each piece of it, so a piece split no further is judged once
 // only the first piece is named by the part before
 func hookPieces(prev, part, seps, more string, lower bool) (start, end int, ok bool) {
+	workcount.Add(len(part))
 	// going through the pieces between separators, keeping where each starts in the part
 	for k, first := 0, true; k <= len(part); first = false {
 		e := strings.IndexAny(part[k:], seps)
@@ -1941,6 +1970,7 @@ func hookPieces(prev, part, seps, more string, lower bool) (start, end int, ok b
 // thats at the part's start or after anything but a letter, digit, dot, underscore or dash, as the pattern for such a URL takes it, so a longer match holding it still judges its token
 // each host is checked once, a cheap look at how it ends before lowerTokenHost, so a part of many hosts is quick
 func lowerHostIn(part string) bool {
+	workcount.Add(len(part))
 	// checking if it holds anything but ASCII, if so its matched without case as the pattern does, a Kelvin sign is a k and a long s an s
 	for i := range len(part) {
 		if part[i] >= 0x80 {
@@ -1970,7 +2000,7 @@ func lowerHostIn(part string) bool {
 }
 
 // lowerHostAt matches a host giving lower-case tokens where a URL without its scheme could start, as lowerHostIn finds one, for a part thats not all ASCII
-var lowerHostAt = regexp.MustCompile(`(?i)(?:^|[^a-z0-9._-])` + makeHosts + `\.?(?:$|[^a-z0-9.-])`)
+var lowerHostAt = workcount.MustCompile(`(?i)(?:^|[^a-z0-9._-])` + makeHosts + `\.?(?:$|[^a-z0-9.-])`)
 
 // hostByte tells if c is a letter, digit, dot, underscore or dash, what can come before a host thats part of a longer name
 func hostByte(c byte) bool {
@@ -1982,6 +2012,7 @@ func hostByte(c byte) bool {
 // the part before names only the whole piece and its first value, so commit/id=<git ID> is judged, as a token could be put there
 // a setting like retry=3 is too short to be one, and each value is judged once, which keeps a piece of many equals signs quick
 func hookPiece(prev, piece string, lower bool) (start, end int, ok bool) {
+	workcount.Add(len(piece) + len(prev))
 	// invoking hookValue to check the whole piece, its defined below
 	if hookValue(prev, piece, lower) {
 		return 0, len(piece), true
@@ -2022,7 +2053,7 @@ const minHookToken = 20
 
 // lowerTokenHosts are the hosts whose webhook tokens are lower-case letters and digits, which mixedCase cant tell from a word, like hook.eu1.make.com/<32 of them>
 // Make, once Integromat, names its hosts hook.<zone>.make.com, and hook.<zone>.make.celonis.com for Celonis
-var lowerTokenHosts = regexp.MustCompile(`(?i)^` + makeHosts + `$`)
+var lowerTokenHosts = workcount.MustCompile(`(?i)^` + makeHosts + `$`)
 
 // makeHosts matches the hosts of Make's webhooks
 const makeHosts = `hook\.(?:[a-z0-9-]+\.)*(?:make\.com|make\.celonis\.com|integromat\.com)`
@@ -2055,12 +2086,13 @@ var hookIDs = map[string][]int{
 }
 
 // hookFile matches the extension of a part of a webhook URL's path that names a file, like main.3Fa9KxQ2bZ7Lm.chunk.js
-var hookFile = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|json|html?|xml|txt|md|ya?ml|svg|png|jpe?g|gif|ico|webp|woff2?|ttf|wasm)$`)
+var hookFile = workcount.MustCompile(`(?i)\.(?:js|mjs|css|map|json|html?|xml|txt|md|ya?ml|svg|png|jpe?g|gif|ico|webp|woff2?|ttf|wasm)$`)
 
 // hookToken takes a part of a webhook URL's path and the part before it, and tells if its the token, hex of 16 bytes or more, or a random run of letters and digits
 // a word like order-notifications-v2, a name in camel case like K8sClusterHealthV2Alerts, a UUID, a file named by a build hash, and an ID after commit or trace arent one
 // an ID with a prefix, like evt_ then letters and digits, is taken for one, a credential can have the same shape, like whsec_ then letters and digits
 func hookToken(prev, part string) bool {
+	workcount.Add(len(part))
 	part = strings.TrimRight(part, "=")
 	// checking if its too short to be a token, minHookToken is the fewest a random run has, a hex one has 32, and each part of a file's name is shorter
 	if len(part) < minHookToken {
@@ -2120,6 +2152,7 @@ func hookFileExt(part string) int {
 
 // urlTokenChars tells if s is made of the characters a token in a URL's path is, base64url, a dot and a tilde
 func urlTokenChars(s string) bool {
+	workcount.Add(len(s))
 	// checking each byte
 	for i := range len(s) {
 		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '~' || c == '-') {
@@ -2147,6 +2180,7 @@ func userPassword(s string) bool {
 
 // printable tells if s is text a person could read, with no control characters but tabs and line breaks
 func printable(s string) bool {
+	workcount.Add(len(s))
 	// going through the runes, any control character but a tab or line break means its binary
 	for _, r := range s {
 		// checking if its a control character other than a tab or line break, or a rune that didnt decode

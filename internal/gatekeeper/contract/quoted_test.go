@@ -3,11 +3,11 @@
 package contract
 
 import (
+	"fmt"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"testing"
 	"time"
-
-	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // quotedCases are the collector's, each password split at its @ so secret scanners dont flag this file
@@ -96,21 +96,18 @@ func TestDetectURLAfterUserAt(t *testing.T) {
 	}
 }
 
-// check that strings dense with quotes, colons and @ after one URL start are judged in linear time, as the collector's test has them
+// check that strings dense with quotes, colons and @ after one URL start are judged in linear time, by the work counted, invoking testguard.Linear, which no load on the machine changes
+// 8 times the units does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails
 func TestDetectQuotedURLLinear(t *testing.T) {
 	heavy(t)
-	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	// detecting gives back detecting on a string of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	const small, large, maxRatio = 1_250, 10_000, 12.0
+	// detecting gives back detecting on a string of n units
 	detecting := func(unit string, n int) func() {
 		v := "a://" + strings.Repeat(unit, n)
 		return func() { detect(v) }
 	}
 	for _, unit := range []string{"'@", "',',", "\"@:", "'a://", "%27%40", "',%40", "x'\"`:", "u@a://"} {
-		ratio, base, took := cputime.Growth(detecting(unit, small), detecting(unit, large), 5, maxRatio)
-		t.Logf("%q: %d units %.1fms, %d units %.1fms, ratio %.1f", unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
-		if ratio > maxRatio || took > maxLarge {
-			t.Errorf("%q took %.2fs at %d units, %.1f times as long as at %d", unit, took.Seconds(), large, ratio, small)
-		}
+		testguard.Linear(t, fmt.Sprintf("%d then %d of %q", small, large, unit), detecting(unit, small), detecting(unit, large), maxRatio, 512<<20, 10*time.Second)
 	}
 }
 

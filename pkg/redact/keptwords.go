@@ -4,21 +4,21 @@
 package redact
 
 import (
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 )
 
 var (
 	// query is a query after a path or a host with no scheme, like /blob?sv=2020&sig=x, its group is what comes before the ?
-	query = regexp.MustCompile(`([^\s"'<>?]*)\?[^\s"'<>?]*=[^\s"'<>]*`)
+	query = workcount.MustCompile(`([^\s"'<>?]*)\?[^\s"'<>?]*=[^\s"'<>]*`)
 	// signedKey is a URL signature's key and value, like ?sig=x, &sig=x or X-Amz-Signature=x on its own
-	signedKey = regexp.MustCompile(`(?i)((?:^|[\s?&;,"'(])(?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|skoid|sktid)=)[^\s&;,"'<>)]*`)
+	signedKey = workcount.MustCompile(`(?i)((?:^|[\s?&;,"'(])(?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|skoid|sktid)=)[^\s&;,"'<>)]*`)
 	// bareUserinfo is userinfo with no scheme before it, a user and a password then an @ and the host, the groups are what comes before it and the host
-	bareUserinfo = regexp.MustCompile(`(^|[\s"'(=<,])[^\s:/@"'<>]+:[^\s/@"'<>]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]{1,5})?)`)
+	bareUserinfo = workcount.MustCompile(`(^|[\s"'(=<,])[^\s:/@"'<>]+:[^\s/@"'<>]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]{1,5})?)`)
 	// digestHost is a host bareUserinfo found that is an image digest's algorithm, like the sha256 of shop:1.0@sha256:x, which is no userinfo
-	digestHost = regexp.MustCompile(`(?i)^sha(?:1|224|256|384|512)$`)
+	digestHost = workcount.MustCompile(`(?i)^sha(?:1|224|256|384|512)$`)
 	// spacedPassword is a password's key with its value after a space, password hunter2, the group is the key with the space
-	spacedPassword = regexp.MustCompile(`(?i)(\b(?:passw(?:or)?d|passphrase|pwd)\s+)(\S+)`)
+	spacedPassword = workcount.MustCompile(`(?i)(\b(?:passw(?:or)?d|passphrase|pwd)\s+)(\S+)`)
 )
 
 // passwordWords are the words after password that are SetDrift's own wording, never its value, like password is wrong or password for the user
@@ -86,6 +86,7 @@ func keptKeyWords(s string) string {
 // a word with a domain, like acme.com/<name>, keeps its domain or its name when only the other holds a range, any other word is hidden whole, so no piece of a secret that holds slashes is shown
 // a word already holding Placeholder is judged by the pieces either side of it, and hidden whole when one holds a range
 func scrubWord(b *labelBudget, w string) string {
+	workcount.Add(len(w))
 	if w == Placeholder {
 		return w
 	}

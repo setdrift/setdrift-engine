@@ -6,7 +6,7 @@
 package redact
 
 import (
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -16,9 +16,9 @@ import (
 
 var (
 	// celIdentifier matches a CEL identifier, the API server refuses a policy variable name of any other shape
-	celIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	celIdentifier = workcount.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	// policyVariable matches the path of an item in an admission policy's spec.variables, labelled by its name as walk labels list items
-	policyVariable = regexp.MustCompile(`^spec\.variables\[([^\]]*)\]$`)
+	policyVariable = workcount.MustCompile(`^spec\.variables\[([^\]]*)\]$`)
 )
 
 // variableName takes the path of a map and a key and value in it and tells if the value is the name of an admission policy variable

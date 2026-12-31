@@ -11,7 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 
@@ -40,7 +40,7 @@ var referenceKeys = map[string]map[string]bool{
 // it names an object, so its never a secret, but a kind like ExternalSecret followed by a colon reads as an assigned secret, and without it provenance cant tell Argo CD manages the object
 const argoTrackingID = "argocd.argoproj.io/tracking-id"
 
-var trackingIDShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?:[a-z0-9.-]*/[A-Za-z][A-Za-z0-9]*:[a-z0-9-]*/[a-z0-9]([a-z0-9.:-]*[a-z0-9])?$`)
+var trackingIDShape = workcount.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?:[a-z0-9.-]*/[A-Za-z][A-Za-z0-9]*:[a-z0-9-]*/[a-z0-9]([a-z0-9.:-]*[a-z0-9])?$`)
 
 // HasCredential tells if s holds a value thats unmistakably a credential, by valuePatterns, for text from outside like an error message
 func HasCredential(s string) bool { return matchValue(s) != "" }
@@ -258,7 +258,7 @@ var shapeKinds = map[string]bool{
 
 // keyStart matches a private key as the gatekeeper does, its BEGIN line and the start of the key itself, base64 after any PEM header lines, raw or with JSON's escaped newlines
 // so a placeholder after the BEGIN line, like the <private-key> in a CRD description's example layout, isnt one, valuePatterns' private key takes the BEGIN line alone
-var keyStart = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z-]{2,20}: [^\n\\]{1,200}(?:\s|\\[nr])+)*[A-Za-z0-9+/]{32}`)
+var keyStart = workcount.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z-]{2,20}: [^\n\\]{1,200}(?:\s|\\[nr])+)*[A-Za-z0-9+/]{32}`)
 
 // shapeSet is the patterns of shapeKinds, from valuePatterns, a private key by keyStart
 var shapeSet = func() *patternSet {
@@ -478,7 +478,7 @@ func Scan(obj map[string]any) []Hit {
 }
 
 // wordsKey matches a key of lower-case words run together in camel case, the last one maybe ending in digits, like previousSnapshotSha256
-var wordsKey = regexp.MustCompile(`^[a-z]{2,}(?:[A-Z][a-z]{2,})*(?:[A-Z][a-z]*[0-9]+)?$`)
+var wordsKey = workcount.MustCompile(`^[a-z]{2,}(?:[A-Z][a-z]{2,})*(?:[A-Z][a-z]*[0-9]+)?$`)
 
 // keyHits takes a value and the Labeler its paths are shown with, and gives back a hit for each key in it that looks like a credential itself, as the redactor keeps keys
 func keyHits(root any, labels *Labeler) []Hit {
@@ -1044,6 +1044,7 @@ func protected(key string) bool {
 // underProtected takes a field's path, as diff writes them, and tells if one of its keys holds protected settings, by protected above
 // a key can hold dots itself, like protected.settings, so every run of dotted parts is tried, and a CRD's schema, whose properties only describe fields, never counts
 func underProtected(path string) bool {
+	workcount.Add(len(path))
 	// checking if its a path in a CRD's schema
 	if strings.Contains(path, "openAPIV3Schema") {
 		return false

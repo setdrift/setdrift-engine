@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/rand/v2"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 	"testing"
 )
@@ -662,12 +662,12 @@ func TestDetectURLPasswordAfterStrayHostEnd(t *testing.T) {
 // check that every pattern detectPercent searches with percentFind is in passwordPatterns as an encoded URL's pattern, so a judged match is searched again from a URL inside it
 // and that a pattern outside it is searched without that, not failing, on a match longer than maxPassedLen
 func TestPercentFindPatternsInTable(t *testing.T) {
-	for _, re := range []*regexp.Regexp{urlPercentPassword, urlTwicePassword, urlPartPassword} {
+	for _, re := range []*workcount.Regexp{urlPercentPassword, urlTwicePassword, urlPartPassword} {
 		if p := passwordPatterns[re]; p == nil || !p.encoded {
 			t.Errorf("%s isnt in passwordPatterns as an encoded URL's pattern", re)
 		}
 	}
-	other := regexp.MustCompile(percentURL)
+	other := workcount.MustCompile(percentURL)
 	long := "x%3A%2F%2Fu%3A%24%7BPW%7D" + strings.Repeat("a", maxPassedLen) + "%40db"
 	if percentFind(other, long, 1) {
 		t.Errorf("percentFind found a password in %q", long)
