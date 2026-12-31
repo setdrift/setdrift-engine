@@ -3,6 +3,10 @@
 #
 #   footprint-watch-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
 set -euo pipefail
+# the test runs again under timeout, so a hang fails it after 300 seconds rather than holding the job, TEST_DEADLINE marks the run under it
+if [ -z "${TEST_DEADLINE:-}" ] && command -v timeout >/dev/null; then
+  TEST_DEADLINE=300 exec timeout -k 10 300 bash "$0" "$@"
+fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 say() { printf '==> %s\n' "$*" >&2; }

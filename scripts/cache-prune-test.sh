@@ -6,6 +6,10 @@
 # needs bash and jq, which github-hosted runners have; cache-pitcrew.yaml runs
 # it on each pull request that changes the script
 set -euo pipefail
+# the test runs again under timeout, so a hang fails it after 60 seconds rather than holding the job, TEST_DEADLINE marks the run under it
+if [ -z "${TEST_DEADLINE:-}" ] && command -v timeout >/dev/null; then
+  TEST_DEADLINE=60 exec timeout -k 10 60 bash "$0" "$@"
+fi
 
 cd "$(dirname "$0")/.."
 command -v jq >/dev/null || { echo "cache-prune-test.sh needs jq" >&2; exit 1; }
