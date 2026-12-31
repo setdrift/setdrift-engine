@@ -49,6 +49,8 @@ done
 "$here/fixture-test.sh" >/dev/null 2>&1 || problem "fixture-test.sh fails"
 "$here/testclusters-test.sh" >/dev/null 2>&1 || problem "testclusters-test.sh fails"
 "$here/e2e-lib-test.sh" >/dev/null 2>&1 || problem "e2e-lib-test.sh fails"
+# the goose check, the static tells like a chart container without a limit that fail a run's footprint check late, in seconds
+"$e2e_root/scripts/goose.sh" >/dev/null 2>&1 || problem "the goose check fails, run: scripts/goose.sh"
 # invoking e2e_build and e2e_fetch_inputs, theyre defined in cloud-run.sh and e2e-lib.sh
 e2e_build || problem "the build failed or names another commit"
 e2e_fetch_inputs || problem "the pinned manifests or chart couldnt be fetched or dont match inputs.sha256"
