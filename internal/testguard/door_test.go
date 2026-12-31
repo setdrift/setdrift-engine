@@ -12,12 +12,14 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // doorChecks are the door's checks, by name, each with the one-line reason a test showing it fails the door
@@ -60,10 +62,8 @@ func TestDoor(t *testing.T) {
 		writeBouncerFile(t, all)
 		return
 	}
-	since, rows := readBouncer(t)
-	if since == "" {
-		t.Errorf("%s has no bouncer_since line, the time the Bouncer started", bouncerFile)
-	}
+	rows := readBouncer(t)
+	t.Logf("the Bouncer started %s", bouncerSince(root))
 	older := map[string]bool{}
 	for _, r := range rows {
 		for _, c := range strings.Split(r.checks, ",") {
@@ -83,19 +83,38 @@ func TestDoor(t *testing.T) {
 // bouncerRow is one test older than the Bouncer, by its package folder and test, the checks it failed then, comma separated, whether it guards secrets, and its fingerprint
 type bouncerRow struct{ dir, test, checks, security, sum string }
 
-// readBouncer reads bouncer.tsv, its bouncer_since line and its rows
-func readBouncer(t *testing.T) (string, []bouncerRow) {
+// bouncerSince gives back when the Bouncer started, the commit time of the commit on main that added bouncer.tsv, which the squash merge of its pull request made
+// on a branch where main doesnt have the file yet it's now, and a clone without main's history can't tell, it only reports, nothing is judged by it
+func bouncerSince(root string) string {
+	const path = "internal/testguard/" + bouncerFile
+	git := func(args ...string) (string, error) {
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	if out, err := git("rev-parse", "--is-shallow-repository"); err != nil || out != "false" {
+		return "unknown, this clone doesnt have main's history"
+	}
+	for _, main := range []string{"origin/main", "main"} {
+		if _, err := git("cat-file", "-e", main+":"+path); err != nil {
+			continue
+		}
+		out, err := git("log", "--diff-filter=A", "--format=%cI", main, "--", path)
+		if lines := strings.Split(out, "\n"); err == nil && out != "" {
+			return lines[len(lines)-1]
+		}
+	}
+	return "now, " + time.Now().UTC().Format(time.RFC3339) + ", main doesnt have " + bouncerFile + " yet"
+}
+
+// readBouncer reads bouncer.tsv's rows
+func readBouncer(t *testing.T) []bouncerRow {
 	t.Helper()
 	b, err := os.ReadFile(bouncerFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var since string
 	var rows []bouncerRow
 	for i, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
-		if v, ok := strings.CutPrefix(line, "# bouncer_since: "); ok {
-			since = strings.TrimSpace(v)
-		}
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "package\t") {
 			continue
 		}
@@ -105,13 +124,13 @@ func readBouncer(t *testing.T) (string, []bouncerRow) {
 		}
 		rows = append(rows, bouncerRow{f[0], f[1], f[2], f[3], f[4]})
 	}
-	return since, rows
+	return rows
 }
 
 // writeBouncerFile writes one row per test, with the checks it fails, its security flag, and its fingerprint when it fails any, the security rows first
 func writeBouncerFile(t *testing.T, all []doorFinding) {
 	t.Helper()
-	if _, rows := readBouncer(t); len(rows) > 0 {
+	if rows := readBouncer(t); len(rows) > 0 {
 		t.Fatalf("%s already has rows, writing it again would let every failing test in", bouncerFile)
 	}
 	type acc struct {
@@ -153,7 +172,7 @@ func writeBouncerFile(t *testing.T, all []doorFinding) {
 	b.WriteString("# the tests older than the Bouncer, one a row, each keeps its seat until a pull request changes it, then it passes the door like a new test, internal/testguard's TestDoor\n")
 	b.WriteString("# checks are the door checks it failed when the Bouncer started, the to-do list for evaluating it, security rows first, then the ones failing a check\n")
 	b.WriteString("# sum is a fingerprint of the test's source, a change to the test changes it, written only for a test failing a check\n")
-	b.WriteString("# bouncer_since: pending, the merge time of the pull request that adds this file\n")
+	b.WriteString("# the Bouncer started when the commit adding this file landed on main, TestDoor prints the time\n")
 	b.WriteString("package\ttest\tchecks\tsecurity\tsum\n")
 	for _, k := range keys {
 		a := byKey[k]

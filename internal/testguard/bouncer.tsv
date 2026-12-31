@@ -1,7 +1,7 @@
 # the tests older than the Bouncer, one a row, each keeps its seat until a pull request changes it, then it passes the door like a new test, internal/testguard's TestDoor
 # checks are the door checks it failed when the Bouncer started, the to-do list for evaluating it, security rows first, then the ones failing a check
 # sum is a fingerprint of the test's source, a change to the test changes it, written only for a test failing a check
-# bouncer_since: pending, the merge time of the pull request that adds this file
+# the Bouncer started when the commit adding this file landed on main, TestDoor prints the time
 package	test	checks	security	sum
 cmd/gatekeeper	TestListensBeforeIngestAnswers	unseeded(allowed dhselman until 2027-03-31)	yes	ac51092b9f73
 internal/gatekeeper	TestAcknowledgeWithoutRecord	unseeded(allowed dhselman until 2027-03-31)	yes	43e13d30cc5a
