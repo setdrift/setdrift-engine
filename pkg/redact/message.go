@@ -5,7 +5,7 @@ package redact
 
 import (
 	"encoding/base64"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 	"unicode/utf8"
 )
@@ -34,13 +34,13 @@ const (
 
 // messageKey matches where a credential starts on a line, the group that matched ends where the value starts
 // the second and third are the Digest and Basic schemes, which need the value's shape after them, Digest username=x and Basic with a base64 value, as both are ordinary words too
-var messageKey = regexp.MustCompile(`(?i)(` + flags + `|(?:` + longKeys + `|` + shortKeys + `)` + quote + sep + scheme + `|` + spaced + `|` + schemes + `)|(\bdigest\s+)[a-z]+=|(\bbasic\s+)[a-z0-9+/]{8,}`)
+var messageKey = workcount.MustCompile(`(?i)(` + flags + `|(?:` + longKeys + `|` + shortKeys + `)` + quote + sep + scheme + `|` + spaced + `|` + schemes + `)|(\bdigest\s+)[a-z]+=|(\bbasic\s+)[a-z0-9+/]{8,}`)
 
 // blockScalar matches what is left after a key that starts a YAML block, | or >, with its chomping and indent indicators
-var blockScalar = regexp.MustCompile(`^\s*["']?\s*(?:[|>][+-]?[0-9]?[+-]?)?\s*$`)
+var blockScalar = workcount.MustCompile(`^\s*["']?\s*(?:[|>][+-]?[0-9]?[+-]?)?\s*$`)
 
 // base64Word matches a word that can be base64, standard or URL-safe, padded or not
-var base64Word = regexp.MustCompile(`^[A-Za-z0-9+/_-]{16,}={0,2}$`)
+var base64Word = workcount.MustCompile(`^[A-Za-z0-9+/_-]{16,}={0,2}$`)
 
 // Message takes text from outside, like an error a cluster gave, and gives it back with each credential in it replaced by Placeholder
 // a line that names a credential-like key, flag or auth scheme keeps what comes before the value and loses the rest, so a value split across words, quoted or encoded never shows
@@ -60,13 +60,13 @@ func plainMessage(msg string) string {
 // envName matches an env entry, or any name and value pair, whose name is credential-like, like {"name":"DB_PASSWORD"} or name: DB_PASSWORD, its end is where the rest of the line goes
 // the group is where the name starts, so the column of the name key says which value is its own on the lines around it
 // a name ending in a short key after punctuation counts too, like SSH_KEY or STRIPE_SECRET_KEY
-var envName = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(\\*["']?name\\*["']?\s*[:=]\s*\\*["']?)(?:` + longKeys + `|[a-z0-9_.-]*[_.-](?:key|pass|pwd|auth))\\*["']?(?:[\s,}\]]|$)`)
+var envName = workcount.MustCompile(`(?i)(?:^|[^a-z0-9])(\\*["']?name\\*["']?\s*[:=]\s*\\*["']?)(?:` + longKeys + `|[a-z0-9_.-]*[_.-](?:key|pass|pwd|auth))\\*["']?(?:[\s,}\]]|$)`)
 
 // envValue matches the value key of such a pair and its value, quoted or not, the group is the key with what parts it from the value
-var envValue = regexp.MustCompile(`(?i)(\\*["']?value\\*["']?\s*[:=]\s*)(?:\\*"(?:[^"\\]|\\.)*?\\*"|'[^']*'|[^\s,}\]]+)`)
+var envValue = workcount.MustCompile(`(?i)(\\*["']?value\\*["']?\s*[:=]\s*)(?:\\*"(?:[^"\\]|\\.)*?\\*"|'[^']*'|[^\s,}\]]+)`)
 
 // envValueLine matches a YAML line that is the value key of a pair, - value: x or value: x, the group ends where its value starts
-var envValueLine = regexp.MustCompile(`(?i)^(\s*(?:-\s+)?["']?value["']?\s*:\s*)`)
+var envValueLine = workcount.MustCompile(`(?i)^(\s*(?:-\s+)?["']?value["']?\s*:\s*)`)
 
 // message is Message, depth says how many times a base64 word is decoded and searched again
 func message(msg string, depth int) string {
@@ -178,7 +178,7 @@ func unpair(out []string, col int) {
 }
 
 // credentialWord matches a word, for words
-var credentialWord = regexp.MustCompile(`\S+`)
+var credentialWord = workcount.MustCompile(`\S+`)
 
 // words takes a line and replaces each word that reads as a credential on its own, or decodes from base64 to text with one, keeping the spaces between
 func words(line string, depth int) string {

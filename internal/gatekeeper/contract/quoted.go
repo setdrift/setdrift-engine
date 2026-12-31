@@ -4,7 +4,7 @@ package contract
 
 import (
 	"net/url"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 )
 
@@ -17,7 +17,7 @@ const quotedMark = `(?:['"\x60]|%2[27]|%60|%252[27]|%2560)`
 
 // quotedURLPattern finds a URL whose userinfo holds a quote, like 'postgres://app:<password>'"'"'<password>@db.acme.io/shop' or postgres://app:<password>"<password>@db
 // the userinfo runs to its last @, plain, %40 or %2540, and the match on over the host, as the collector replaces it whole, scheme to host (quotedURL)
-var quotedURLPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*(?::` + slash + `{2,8}|%3[aA]%2[fF]%2[fF]|%253[aA]%252[fF]%252[fF])` + quotedChar + `*` + quotedMark + quotedChar + `*(?:@|%40|%2540)[^\s/@%?#"'<>\x60\\,;|]*`)
+var quotedURLPattern = workcount.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*(?::` + slash + `{2,8}|%3[aA]%2[fF]%2[fF]|%253[aA]%252[fF]%252[fF])` + quotedChar + `*` + quotedMark + quotedChar + `*(?:@|%40|%2540)[^\s/@%?#"'<>\x60\\,;|]*`)
 
 // quotedPrecheck tells if a string could hold such a URL, a quote or what an encoded one starts with, %2 or %60, and a colon, plain, encoded or encoded twice
 func quotedPrecheck(s string) bool {
@@ -26,6 +26,7 @@ func quotedPrecheck(s string) bool {
 
 // quotedFind tells if a string holds a URL whose userinfo holds a quote and a credential, every match judged, invoking quotedURL, its defined below
 func quotedFind(s string) bool {
+	workcount.Add(len(s))
 	if !quotedPrecheck(s) {
 		return false
 	}
@@ -52,7 +53,7 @@ func quotedFind(s string) bool {
 }
 
 // quotedSchemeEnd matches what ends a URL's scheme, a colon and its slashes in any form slash takes, or both encoded once or twice
-var quotedSchemeEnd = regexp.MustCompile(`^(?::` + slash + `{2,8}|%3[aA]%2[fF]%2[fF]|%253[aA]%252[fF]%252[fF])`)
+var quotedSchemeEnd = workcount.MustCompile(`^(?::` + slash + `{2,8}|%3[aA]%2[fF]%2[fF]|%253[aA]%252[fF]%252[fF])`)
 
 // quotedURL tells if a match of quotedURLPattern holds a credential, its userinfo decoded, quotes and backslashes taken out, judged as a password after its first colon or, without one, as a token
 // a quote, a run of what splits fields then a quote, like the ',' of ['redis://cache:6379','admin<at>acme.io'], is a list or map, not a userinfo, invoking quotedFields, its defined below
@@ -120,6 +121,7 @@ func unquote(s string) string {
 // quotedFields tells if a userinfo holds a quote alone, a run of what splits fields, a comma, colon, semicolon, +, |, =, &, bracket, brace or parenthesis, then a quote alone
 // alone means not doubled, as YAML writes one inside single quotes, nor after a backslash, so q”,”Z7 and q\",\"Z7 are a password, and ',' and ":" a list's or map's quotes
 func quotedFields(u string) bool {
+	workcount.Add(len(u))
 	// going through each quote alone, checking if a run of what splits fields then a quote alone follows
 	for i := 0; i < len(u); i++ {
 		if !quoteAlone(u, i) {

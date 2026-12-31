@@ -3,17 +3,17 @@
 package redact
 
 import (
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 )
 
 var (
 	// assignment matches a line that sets a name, NAME=x, name: x, "name": "x", export NAME=x or --name=x, its first group is the name and its second the value
-	assignment = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+|--?)?["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[:=][ \t]*(.*?)[ \t]*,?[ \t]*$`)
+	assignment = workcount.MustCompile(`(?m)^[ \t]*(?:export[ \t]+|--?)?["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[:=][ \t]*(.*?)[ \t]*,?[ \t]*$`)
 	// wordAssignment matches one word of a command line that sets a name, NAME=x, -Dname=x or --name=x, its first group is the name and its second the value
-	wordAssignment = regexp.MustCompile(`^(?:--?D?|-D)?([A-Za-z_][A-Za-z0-9_.\-]*)=["']?([^"']+)["']?$`)
+	wordAssignment = workcount.MustCompile(`^(?:--?D?|-D)?([A-Za-z_][A-Za-z0-9_.\-]*)=["']?([^"']+)["']?$`)
 	// flagName matches a list item thats only a flag, like --db-pass, its group is the flag's name
-	flagName = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.\-]*)$`)
+	flagName = workcount.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.\-]*)$`)
 )
 
 // keyedRandom tells if a name, judged by its last word, says its value is a key, like STRIPE_KEY, OPENAI_KEY or HMAC, and the value looks random
@@ -31,6 +31,7 @@ func keyedRandom(name, v string) bool {
 
 // assignedSecret takes a string and tells if it assigns a plausible value to a secret-like name, on any of its lines or in a command line
 func assignedSecret(s string) bool {
+	workcount.Add(len(s))
 	// going through each line that sets a name, as a config file would
 	for _, ix := range assignment.FindAllStringSubmatchIndex(s, -1) {
 		m := []string{s[ix[0]:ix[1]], s[ix[2]:ix[3]], s[ix[4]:ix[5]]}
@@ -77,7 +78,7 @@ func assignedSecret(s string) bool {
 }
 
 // capsVariable matches a shell variable named in capitals with an underscore, like $POSTGRES_PASSWORD
-var capsVariable = regexp.MustCompile(`^\$[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`)
+var capsVariable = workcount.MustCompile(`^\$[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`)
 
 // shellVariable tells if a word on a command line reads a shell variable whose name is secret-like, PGPASSWORD=$POSTGRES_PASSWORD reads the password rather than holding it
 // only on a command line, Kubernetes doesnt expand $VAR in an env value, and a variable without a secret word, like $UPER_S3CRET, could be the password itself

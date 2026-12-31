@@ -5,7 +5,7 @@ package redact
 
 import (
 	"math"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 	"unicode"
 )
@@ -24,30 +24,30 @@ const (
 
 var (
 	// tokenShape matches a single word in the characters tokens are made of, a value with spaces, quotes or braces is text, not a token
-	tokenShape = regexp.MustCompile(`^[A-Za-z0-9+/=_.~:-]+$`)
+	tokenShape = workcount.MustCompile(`^[A-Za-z0-9+/=_.~:-]+$`)
 	// hexOnly matches a hash or digest in hex, with an optional algorithm prefix like sha256:, which Helm checksums, image digests and git commits are
-	hexOnly = regexp.MustCompile(`^(?:[a-z0-9]+[:-])?[0-9a-fA-F]+$`)
+	hexOnly = workcount.MustCompile(`^(?:[a-z0-9]+[:-])?[0-9a-fA-F]+$`)
 	// integrity matches a subresource integrity hash, sha512- then base64, like npm lockfiles hold
-	integrity = regexp.MustCompile(`^sha(?:1|256|384|512)-[A-Za-z0-9+/]+=*$`)
+	integrity = workcount.MustCompile(`^sha(?:1|256|384|512)-[A-Za-z0-9+/]+=*$`)
 	// uuid matches a UUID anywhere in a value, like pvc-<uuid>, which names an object rather than holding a secret
-	uuid = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	uuid = workcount.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 	// hostPath matches a host, a port and a path with no scheme, like orders:8080/actuator/health/liveness, which a probe or wget reads
-	hostPath = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?:\d{1,5}(?:/[a-z0-9._~%-]*)*$`)
+	hostPath = workcount.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?:\d{1,5}(?:/[a-z0-9._~%-]*)*$`)
 	// multiaddr matches a libp2p address, /ip4/10.0.0.1/tcp/3919/p2p/<peer id>, its peer id is the hash of a public key
-	multiaddr = regexp.MustCompile(`^/(?:ip4|ip6|dns|dns4|dns6|dnsaddr)/[^/]+/(?:tcp|udp)/\d+(?:/[a-z0-9-]+)*/(?:p2p|ipfs)/[1-9A-HJ-NP-Za-km-z]+$`)
+	multiaddr = workcount.MustCompile(`^/(?:ip4|ip6|dns|dns4|dns6|dnsaddr)/[^/]+/(?:tcp|udp)/\d+(?:/[a-z0-9-]+)*/(?:p2p|ipfs)/[1-9A-HJ-NP-Za-km-z]+$`)
 	// constantWords matches words in capitals joined by underscores, like TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, a constant's name rather than a token
-	constantWords = regexp.MustCompile(`^[A-Z0-9]{1,10}(?:_[A-Z0-9]{1,10}){2,}$`)
+	constantWords = workcount.MustCompile(`^[A-Z0-9]{1,10}(?:_[A-Z0-9]{1,10}){2,}$`)
 	// flagValue matches a flag set on the command line, --tls-cert-base64=x, its second group is the value
-	flagValue = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.-]*)=(.+)$`)
+	flagValue = workcount.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.-]*)=(.+)$`)
 	// detachedJWS matches a JSON web signature with its payload left out, like the jws-kubeconfig keys Kubernetes writes in kube-public's cluster-info, public by design
-	detachedJWS = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+$`)
+	detachedJWS = workcount.MustCompile(`^eyJ[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+$`)
 	// separators split a value into the runs minLongSegment measures
 	// an equals sign is one too, so the flag --tls-min-version=VersionTLS13 is judged by its parts, and base64 padding at the end leaves the token whole
-	separators = regexp.MustCompile(`[._:~=-]+`)
+	separators = workcount.MustCompile(`[._:~=-]+`)
 	// pathSeparators split a path, the separators and a slash
-	pathSeparators = regexp.MustCompile(`[._:~/=-]+`)
+	pathSeparators = workcount.MustCompile(`[._:~/=-]+`)
 	// dottedSeparators split a base64url token, which holds dashes and underscores, only at dots, colons, tildes and equals signs
-	dottedSeparators = regexp.MustCompile(`[.:~=]+`)
+	dottedSeparators = workcount.MustCompile(`[.:~=]+`)
 )
 
 // randomLooking takes a value and tells if it looks like a random credential, whatever its name
@@ -112,6 +112,7 @@ func randomLookingIn(ps *patternSet, v string) bool {
 // mayBeRandom tells in one pass over the bytes if v could be random-looking, minRandomLength or longer with a run of minLongSegment between dots, colons, tildes or equals signs that holds a digit
 // the run random judges is part of such a run whichever separators split it, so a value without one is never random-looking and skips the regular expressions
 func mayBeRandom(v string) bool {
+	workcount.Add(len(v))
 	if len(v) < minRandomLength {
 		return false
 	}
@@ -134,6 +135,7 @@ func mayBeRandom(v string) bool {
 // shortToken takes a whole value and tells if its a random token of minShortToken to minRandomLength characters, alone, with no word or name in it
 // such a short token is judged only as a whole value, as in free text it reads like an id or a name too often, like NGINXTooMany500s
 func shortToken(v string) bool {
+	workcount.Add(len(v))
 	if len(v) < minShortToken || len(v) >= minRandomLength || !tokenShape.MatchString(v) || hexOnly.MatchString(v) || v == Placeholder {
 		return false
 	}
@@ -174,6 +176,7 @@ func random(seg string) bool {
 
 // letterRun gives the longest run of lower-case letters in s that reads as a word (wordShaped)
 func letterRun(s string) int {
+	workcount.Add(len(s))
 	best := 0
 	for i := 0; i < len(s); {
 		k := i
@@ -194,6 +197,7 @@ func letterRun(s string) int {
 
 // wordShaped tells if a run of lower-case letters could be a word, a vowel and no four consonants in a row but the clusters words have, like the ngth of length or the stgr of postgres, a random run like iojhvla has one
 func wordShaped(w string) bool {
+	workcount.Add(len(w))
 	vowel := false
 	for i, run := 0, 0; i < len(w); i++ {
 		if strings.IndexByte("aeiouy", w[i]) >= 0 {
@@ -212,6 +216,7 @@ var wordClusters = map[string]bool{"ngth": true, "stgr": true, "nstr": true, "rs
 
 // mixedCase tells if a value has both cases and digits, with between a fifth and four fifths of its letters upper-case, as a random token has
 func mixedCase(v string) bool {
+	workcount.Add(len(v))
 	var upper, lower, digit int
 	// counting the upper-case and lower-case letters and the digits
 	for _, r := range v {
@@ -231,7 +236,8 @@ func mixedCase(v string) bool {
 
 // longestSegment takes a value and the separators to split it at and gives back its longest run between them
 // a slash and a plus arent separators unless asked, they are part of base64
-func longestSegment(v string, seps *regexp.Regexp) string {
+func longestSegment(v string, seps *workcount.Regexp) string {
+	workcount.Add(len(v))
 	var best string
 	// going through the runs, keeping the longest
 	for _, s := range seps.Split(v, -1) {
@@ -245,6 +251,7 @@ func longestSegment(v string, seps *regexp.Regexp) string {
 
 // classes takes a string and counts which of lower-case letters, upper-case letters and digits it holds, symbols count as a fourth
 func classes(s string) int {
+	workcount.Add(len(s))
 	var lower, upper, digit, other bool
 	// going through the runes, marking each kind seen
 	for _, r := range s {
@@ -273,6 +280,7 @@ func classes(s string) int {
 
 // entropy takes a string and gives back its Shannon entropy in bits per character
 func entropy(s string) float64 {
+	workcount.Add(len(s))
 	counts := map[rune]int{}
 	// counting each rune
 	for _, r := range s {
@@ -305,6 +313,7 @@ func strictName(s string) bool {
 
 // camelPartsOf is camelParts, strictly or not (strictName)
 func camelPartsOf(s string, strict bool) (words, name bool) {
+	workcount.Add(len(s))
 	covered, side, longest, clean := 0, 0, 0, true
 	var gap strings.Builder
 	// going through the words and what lies between them, adding up the letters in words and the longest run of words side by side
@@ -360,9 +369,9 @@ var vowelless = map[string]bool{"http": true, "https": true, "grpc": true, "tcp"
 
 var (
 	// nameGapParts matches the parts with lower-case letters a name holds between its words, K8s, versions like v2, beta2 and rc1, and words of two letters like In and On
-	nameGapParts = regexp.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*)|At|By|Go|In|Is|No|Of|On|Or|To|Up`)
+	nameGapParts = workcount.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*)|At|By|Go|In|Is|No|Of|On|Or|To|Up`)
 	// strictGapParts are nameGapParts with the two-letter words in either case, as strictly a run of two letters is between words, like the is of isEnabled
-	strictGapParts = regexp.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*|at|by|go|in|is|no|of|on|or|to|up)`)
+	strictGapParts = workcount.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*|at|by|go|in|is|no|of|on|or|to|up)`)
 	// credentialWords are the words that say a value is a credential, a name joined from words that holds one isnt taken for a name
 	credentialWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwd": true, "key": true, "keys": true, "auth": true, "credential": true, "credentials": true}
 )

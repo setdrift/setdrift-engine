@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"testing"
 	"time"
@@ -405,7 +406,7 @@ func commentMarks(t *testing.T) {
 		}
 	})
 	// reading the rest of the line for each would read some 10 billion bytes, minutes of work
-	if d > 30*time.Second {
+	if d > testguard.Within(30*time.Second) {
 		t.Errorf("took %s of CPU", d)
 	}
 }

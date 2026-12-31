@@ -5,14 +5,14 @@ package redact
 
 import (
 	"errors"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strconv"
 
 	"github.com/aws/smithy-go"
 )
 
 // plainCode is the shape of a service's error code kept, like AuthorizationFailed, PERMISSION_DENIED or AccessDenied
-var plainCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]{0,63}$`)
+var plainCode = workcount.MustCompile(`^[A-Za-z][A-Za-z0-9_.]{0,63}$`)
 
 // CloudText takes a cloud's name, an HTTP status and the service's error code, and gives back what a cloud's error keeps, like Azure returned HTTP 403 AuthorizationFailed
 // the code is kept only when its a plain one, a status of 0 is left out
@@ -22,7 +22,7 @@ func CloudText(cloud string, status int, code string) string {
 		out += " HTTP " + strconv.Itoa(status)
 	}
 	// checking if the code has a plain shape, if so its kept, through Message as every name kept is
-	if c := keep(code, plainCode); c != "" {
+	if c := keep(code, plainCode.Std()); c != "" {
 		out += " " + c
 	}
 	if out == cloud+" returned" {
@@ -38,7 +38,7 @@ func awsText(err error) (string, bool) {
 	case *smithy.OperationError:
 		op := "AWS"
 		// checking if the service and operation are plain names, if so they say what was asked
-		if s, o := keep(e.ServiceID, plainCode), keep(e.OperationName, plainCode); s != "" && o != "" {
+		if s, o := keep(e.ServiceID, plainCode.Std()), keep(e.OperationName, plainCode.Std()); s != "" && o != "" {
 			op = "AWS " + s + " " + o
 		}
 		// invoking awsAnswer for the status and code, its defined below

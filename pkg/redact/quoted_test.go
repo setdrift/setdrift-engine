@@ -3,11 +3,11 @@
 package redact
 
 import (
+	"fmt"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"testing"
 	"time"
-
-	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // quotedCases are URLs only quotedURLPattern finds, each password split at its @ so secret scanners dont flag this file, the gatekeeper's and the parity tests have the same
@@ -97,21 +97,17 @@ func TestQuotedURLKept(t *testing.T) {
 	}
 }
 
-// check that values dense with quotes, colons and @ after one URL start are judged in linear time, a value 8 times longer takes about 8 times as long, a ratio over 24 fails
+// check that values dense with quotes, colons and @ after one URL start are judged in linear time, by the work counted, invoking testguard.Linear, which no load on the machine changes
+// 8 times the units does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails
 func TestQuotedURLLinear(t *testing.T) {
-	heavy(t)
-	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	// judge gives back judging a value of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	const small, large, maxRatio = 1_250, 10_000, 12.0
+	// judge gives back judging a value of n units
 	judge := func(unit string, n int) func() {
 		v := "a://" + strings.Repeat(unit, n)
 		return func() { CredentialKind(v) }
 	}
 	for _, unit := range []string{"'@", "',',", "\"@:", "'a://", "%27%40", "',%40", "x'\"`:"} {
-		ratio, base, took := cputime.Growth(judge(unit, small), judge(unit, large), 5, maxRatio)
-		t.Logf("%q: %d units %.1fms, %d units %.1fms, ratio %.1f", unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
-		if ratio > maxRatio || took > maxLarge {
-			t.Errorf("%q took %.2fs at %d units, %.1f times as long as at %d", unit, took.Seconds(), large, ratio, small)
-		}
+		testguard.Linear(t, fmt.Sprintf("%d then %d of %q", small, large, unit), judge(unit, small), judge(unit, large), maxRatio, 512<<20, 10*time.Second)
 	}
 }
 

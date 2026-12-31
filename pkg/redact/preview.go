@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -306,6 +307,7 @@ type piece struct {
 // a block is two or more lines of base64 characters alone, all as long as the first, 16 or more, but the last, which can be shorter and end in =, read joined, its lines read alone too when their width isnt a multiple of 4
 // it scans by hand, a regular expression took half the redactor's time on a large cluster
 func piecesIn(s string) []piece {
+	workcount.Add(len(s))
 	var out []piece
 	blocks := blocksIn(s)
 	next := 0
@@ -350,6 +352,7 @@ type wrapped struct {
 
 // blocksIn finds the blocks of wrapped lines in s, in order, as piecesIn describes them
 func blocksIn(s string) []wrapped {
+	workcount.Add(len(s))
 	var out []wrapped
 	// line is a line thats base64 characters alone, its start, end and whether it ends in =
 	type line struct {
@@ -660,6 +663,7 @@ func previewRunDecode(t string) ([]byte, bool) {
 // the judging decodes each encoded word of a value, hex, base32 or base64, and gunzips it up to maxGunzip (decodedText in decode.go), many words of a small value could gunzip gigabytes
 // this counts each word as the judging reads it, every decoding that starts like gzip, so one pass of the judging over the object gunzips at most maxJudgeInflate, and what doesnt fit is replaced as tooLarge
 func judgeInflates(s string, judging *budget) (string, string) {
+	workcount.Add(len(s))
 	var out strings.Builder
 	why, last := "", 0
 	// going over each word the judging decodes, invoking wordsIn, its defined below
@@ -737,6 +741,7 @@ func judgeInflates(s string, judging *budget) (string, string) {
 
 // wordsIn finds the words the judging decodes, as encodedWords in decode.go finds them but every one of them, and the whole of a string thats one word
 func wordsIn(s string) [][2]int {
+	workcount.Add(len(s))
 	var out [][2]int
 	start := -1
 	for i := 0; i <= len(s); i++ {
@@ -809,6 +814,7 @@ func unescapedAll(s string) (string, bool) {
 // a value can hold JSON text written by hand, base64 wrapped at 76 columns with \n as base64 | jq -Rs writes it, or a slash escaped as \/, which would split it into runs read alone, or base64 percent-encoded for a URL
 // as the gatekeeper's unescaped does, see internal/gatekeeper/contract/budget.go
 func unescaped(s string, percent bool) (string, bool) {
+	workcount.Add(len(s))
 	if percent && !strings.Contains(s, "%") || !percent && !strings.Contains(s, `\`) && !strings.Contains(s, "&#") {
 		return s, false
 	}

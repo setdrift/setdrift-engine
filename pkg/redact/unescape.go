@@ -4,7 +4,7 @@ package redact
 
 import (
 	"html"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,7 +15,7 @@ import (
 const maxEscapeLayers = 4
 
 // escape matches one escape: \u0026, \U00000026 and \x26 with any number of backslashes, a run of URL-encoded bytes, or an HTML entity
-var escape = regexp.MustCompile(`\\+(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2})|(?:%[0-9a-fA-F]{2})+|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z]{2,8});`)
+var escape = workcount.MustCompile(`\\+(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2})|(?:%[0-9a-fA-F]{2})+|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z]{2,8});`)
 
 // unescapedLayer undoes one layer of the escapes in s, one that stands for a control character is kept as written, so decoding never brings one into a log
 func unescapedLayer(s string) string {

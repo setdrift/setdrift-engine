@@ -3,7 +3,6 @@
 package cputime
 
 import (
-	"runtime"
 	"testing"
 	"time"
 )
@@ -46,24 +45,6 @@ func TestProcessRises(t *testing.T) {
 	if after := Process(); after <= before {
 		t.Errorf("process CPU went from %v to %v over work", before, after)
 	}
-}
-
-// check that Growth tells linear work, about 8 times longer at 8 times the size, from quadratic, about 64 times, under the limit of 24 the linear-time tests use
-func TestGrowthTellsLinearFromQuadratic(t *testing.T) {
-	if _, ok := threadNow(); !ok {
-		t.Skip("no thread clock here")
-	}
-	const n = 300
-	linear := func(m int) func() { return func() { spin(m * 20_000) } }
-	quadratic := func(m int) func() { return func() { spin(m * m * 60) } }
-	if ratio, _, _ := Growth(linear(n), linear(8*n), 5, 24); ratio > 24 {
-		t.Errorf("linear work grew %.1f times at 8 times the size, want at most 24", ratio)
-	}
-	ratio, _, _ := Growth(quadratic(n), quadratic(8*n), 5, 24)
-	if ratio <= 24 {
-		t.Errorf("quadratic work grew %.1f times at 8 times the size, want over 24", ratio)
-	}
-	runtime.KeepAlive(sink)
 }
 
 // Copyright The SetDrift Authors

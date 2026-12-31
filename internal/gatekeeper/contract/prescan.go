@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strconv"
 	"strings"
 
@@ -281,6 +282,7 @@ func compressedStart(b []byte) bool {
 // a string with no escapes is given as it is in the text, one with escapes is unquoted alone, so the pass costs about the manifest's length and holds one string at a time
 // f gives back false to stop, a manifest that isnt JSON is gone over as far as it reads, its check refuses it anyway
 func scanStrings(text string, f func(s string, annotation bool, where func() string) bool) {
+	workcount.Add(len(text))
 	// path holds, for each object or array the scan is in, its key under its parent, the key being read in an object, and whether its an array
 	type level struct {
 		key   string

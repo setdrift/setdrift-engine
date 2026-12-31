@@ -15,6 +15,7 @@ import (
 	"io"
 	"maps"
 	"net/url"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -220,6 +221,7 @@ func keyBound(s string, i, j int) bool {
 
 // replace gives back s with each form that is a whole token as its stand-in, the longest form that fits first
 func (r *formReplacer) replace(s string) string {
+	workcount.Add(len(s))
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(s); {
@@ -271,6 +273,7 @@ func keyForms(k string) []string {
 // keyPieces gives back each piece of a key, cut at its slashes, that a text can show apart from the rest and that holds a range of the key that looks like a secret
 // thats the piece before or after each slash, like the domain or the name of acme.com/<key>, and the slashes' pieces around the run alone, like a secret access key of acme.com/a/<key>
 func keyPieces(k string) []string {
+	workcount.Add(len(k))
 	// checking if it has a slash, if not the key whole is its only piece
 	if !strings.Contains(k, "/") {
 		return nil
@@ -320,6 +323,7 @@ func (h *KeyHider) Hide(s string) string {
 // HideMarkdown is Hide for a Markdown playbook, like RESTORE.md, that keeps its commands and paths as written
 // a fenced block and an inline code span are what a reader runs or opens, so theyre kept, they name the files, objects and keys on disk, the prose around them is hidden
 func (h *KeyHider) HideMarkdown(s string) string {
+	workcount.Add(len(s))
 	if h == nil {
 		return s
 	}

@@ -16,7 +16,7 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 	"unicode"
@@ -131,12 +131,12 @@ func peel(s string, layers int, b *budget) peeled {
 
 var (
 	// yamlKey matches a line of YAML that starts an object a tool keeps or a Secret holds, at the start of the line or of a list item
-	yamlKey = regexp.MustCompile(`(?m)^(?:- )?(?:apiVersion|kind|data|stringData|items):`)
+	yamlKey = workcount.MustCompile(`(?m)^(?:- )?(?:apiVersion|kind|data|stringData|items):`)
 	// yamlDocEnd splits YAML into its documents
-	yamlDocEnd = regexp.MustCompile(`(?m)^---[ \t]*(?:#.*)?$`)
+	yamlDocEnd = workcount.MustCompile(`(?m)^---[ \t]*(?:#.*)?$`)
 	// secretLine matches a YAML line naming a Secret as its kind, at any indentation and in a list item, it reads YAML that doesnt parse
 	// its every line the gatekeeper takes for a Secret's kind, and more
-	secretLine = regexp.MustCompile(`(?m)^[ \t]*(?:- )?kind:[ \t]*["']?Secret["']?[ \t]*(?:#.*)?$`)
+	secretLine = workcount.MustCompile(`(?m)^[ \t]*(?:- )?kind:[ \t]*["']?Secret["']?[ \t]*(?:#.*)?$`)
 )
 
 // yamlDoc takes text and, when its YAML with a line that starts an object a tool keeps, gives back each document of it that is an object or a list, taking what it parses from b
@@ -144,6 +144,7 @@ var (
 // a document that doesnt parse but names a Secret on a line of its own comes back as a Secret, so a copy of one that only nearly parses isnt kept, unless b is strict
 // the gatekeeper reads YAML line by line rather than parsing it, so the two differ on flow style, tabs, quoted keys, anchors, tags and block scalars, known and left as they are, see yamlSecret in internal/gatekeeper/contract/budget.go
 func yamlDoc(t string, b *budget) (any, bool) {
+	workcount.Add(len(t))
 	// checking if it has a line that starts an object, otherwise its not parsed
 	if !yamlKey.MatchString(t) {
 		return nil, false
@@ -290,6 +291,8 @@ func stream(raw []byte, b *budget) inflated {
 	}
 	// reading one byte past what the budget has, so a stream that runs past it is told from one that ends at it
 	out, err := io.ReadAll(io.LimitReader(r, int64(b.bytes)+1))
+	// counting what came out, for the tests that bound how work grows, invoking workcount.Add, it does nothing unless a test counts
+	workcount.Add(len(out))
 	// checking if it ran past what is left, or zstd said it would, if so the budget refuses it
 	if len(out) > b.bytes || (err != nil && overflow(err)) {
 		b.take(b.bytes + 1)
