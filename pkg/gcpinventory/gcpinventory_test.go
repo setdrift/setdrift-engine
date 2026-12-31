@@ -258,10 +258,13 @@ func TestHTTPLoadBalancingDefault(t *testing.T) {
 	}
 }
 
-// check that an account in another project than the cluster's is recorded and never read, so an annotation can't make the read record any account's IAM policy
-func TestAccountInOtherProject(t *testing.T) {
+// check that an account in another project than the cluster's is read like any other, through projects/-, as export --cloud did before the cloud read
+// and that only a policy that was read marks the account read, so RESTORE.md never takes a failed read for "none may act as it"
+func TestAccountInOtherProjectRead(t *testing.T) {
 	const outside = "billing@my-project.iam.gserviceaccount.com"
 	f := fixture()
+	f.pages["POST https://iam.googleapis.com/v1/projects/-/serviceAccounts/"+outside+":getIamPolicy"] = `{"bindings":[
+		{"role":"roles/iam.workloadIdentityUser","members":["serviceAccount:` + pool + `[shop/billing]"]}]}`
 	snap := snapshot()
 	snap.Resources = append(snap.Resources, &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "billing",
 		ManifestJson: `{"metadata":{"name":"billing","namespace":"shop","annotations":{"iam.gke.io/gcp-service-account":"` + outside + `"}}}`})
@@ -269,17 +272,28 @@ func TestAccountInOtherProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := snap.Inventory.Gcp
-	if len(g.Errors) != 1 || !strings.Contains(g.Errors[0], "not read: project my-project is not the cluster's (example-project)") {
+	if len(g.Errors) != 0 {
 		t.Errorf("errors: %v", g.Errors)
 	}
-	for _, a := range f.asked {
-		if strings.Contains(a, outside) {
-			t.Errorf("read %s", a)
+	for _, ga := range g.GoogleServiceAccounts {
+		if !ga.PolicyRead {
+			t.Errorf("%s: policy not marked read", ga.Email)
+		}
+		if ga.Email == outside && !slices.Equal(ga.WorkloadIdentityUsers, []string{"shop/billing"}) {
+			t.Errorf("%s: users %v, want shop/billing", outside, ga.WorkloadIdentityUsers)
 		}
 	}
-	for email, want := range map[string]string{orders: "example-project", "node@example.com": "", "x": ""} {
-		if got := accountProject(email); got != want {
-			t.Errorf("accountProject(%s) = %q, want %q", email, got, want)
+	// refusing the outside account's policy, it stays listed and isn't marked read
+	f.fails = map[string]error{"POST https://iam.googleapis.com/v1/projects/-/serviceAccounts/" + outside + ":getIamPolicy": &Error{Code: 403, Status: "PERMISSION_DENIED", Message: "no"}}
+	snap = snapshot()
+	snap.Resources = append(snap.Resources, &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "billing",
+		ManifestJson: `{"metadata":{"name":"billing","namespace":"shop","annotations":{"iam.gke.io/gcp-service-account":"` + outside + `"}}}`})
+	if err := Collect(context.Background(), f, cluster, snap); err != nil {
+		t.Fatal(err)
+	}
+	for _, ga := range snap.Inventory.Gcp.GoogleServiceAccounts {
+		if (ga.Email == outside) == ga.PolicyRead {
+			t.Errorf("%s: policy read %v", ga.Email, ga.PolicyRead)
 		}
 	}
 }

@@ -181,6 +181,37 @@ func TestCollectFailures(t *testing.T) {
 	}
 }
 
+// check that an identity's federated credentials count as read only when the list was read and the cluster's issuer is known
+// a failed list or an unknown issuer leaves none matched, which RESTORE.md must not take for "no credential trusts the source"
+func TestFederatedCredentialsRead(t *testing.T) {
+	ordersID := "/subscriptions/" + sub + "/resourceGroups/acme-identities/providers/Microsoft.ManagedIdentity/userAssignedIdentities/orders"
+	for _, c := range []struct {
+		name   string
+		change func(*fakeARM)
+		read   bool
+		errs   int
+	}{
+		{"read", func(*fakeARM) {}, true, 0},
+		{"list refused", func(a *fakeARM) {
+			a.fails = map[string]error{ordersID + "/federatedIdentityCredentials": &Error{Status: 403, Code: "AuthorizationFailed", Message: "no"}}
+		}, false, 1},
+		{"issuer unknown", func(a *fakeARM) {
+			a.pages[cluster.Path()] = strings.Replace(a.pages[cluster.Path()], `"issuerURL":"`+issuer+`"`, `"issuerURL":""`, 1)
+		}, false, 1},
+	} {
+		arm := fixture()
+		c.change(arm)
+		snap := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{serviceAccount("shop", "orders", ordersC)}}
+		if err := Collect(context.Background(), arm, cluster, snap); err != nil {
+			t.Fatal(err)
+		}
+		inv := snap.Inventory.Azure
+		if len(inv.ManagedIdentities) != 1 || inv.ManagedIdentities[0].FederatedCredentialsRead != c.read || len(inv.Errors) != c.errs {
+			t.Errorf("%s: identities %v, errors %v", c.name, inv.ManagedIdentities, inv.Errors)
+		}
+	}
+}
+
 // check that no ServiceAccount naming a client id means no identity reads at all
 func TestNoIdentitiesNoReads(t *testing.T) {
 	arm := fixture()

@@ -454,10 +454,17 @@ func federatedCredentials(ctx context.Context, arm ARM, identityID, issuer strin
 		fail("federated credentials of "+mi.Name, err)
 		return
 	}
+	// checking if the cluster's issuer is known, if not no credential can be matched to it, so they count as not read
+	if issuer == "" {
+		fail("federated credentials of "+mi.Name, errors.New("not matched: the cluster's OIDC issuer is unknown"))
+		return
+	}
+	// the list was read and the issuer is known, so the credentials kept are all of those that trust it
+	mi.FederatedCredentialsRead = true
 	// going through the credentials, keeping those that trust this cluster's issuer
 	for _, f := range creds {
 		// checking if it names this cluster's issuer, if so its kept, the trailing slash is trimmed on both since Azure keeps it as given
-		if issuer != "" && strings.TrimSuffix(f.Properties.Issuer, "/") == strings.TrimSuffix(issuer, "/") {
+		if strings.TrimSuffix(f.Properties.Issuer, "/") == strings.TrimSuffix(issuer, "/") {
 			mi.FederatedCredentials = append(mi.FederatedCredentials, &snapshotv1alpha1.FederatedCredential{
 				Name: f.Name, Subject: f.Properties.Subject, Audiences: f.Properties.Audiences})
 		}

@@ -141,13 +141,9 @@ func TestRecordARMAndGoogle(t *testing.T) {
 	}
 }
 
-// check that the agent's value names name the chart's values, and export's the flags
+// check that export's names are the flags
 func TestNames(t *testing.T) {
-	_, err := GKE(Cluster{}, "", "", func() []string { return nil }, Values)
-	if err == nil || err.Error() != "cloud needs more about this GKE cluster than the chart's values and the nodes show: set cloud.cluster, cloud.location and cloud.project" {
-		t.Errorf("got %v", err)
-	}
-	_, err = GKE(Cluster{}, "", "", func() []string { return nil }, Flags)
+	_, err := GKE(Cluster{}, "", "", func() []string { return nil }, Flags)
 	if err == nil || err.Error() != "--cloud needs more about this GKE cluster than the kubeconfig context and the nodes show: pass --cloud-cluster, --cloud-location and --cloud-project" {
 		t.Errorf("got %v", err)
 	}

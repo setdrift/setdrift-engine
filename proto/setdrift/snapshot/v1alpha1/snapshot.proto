@@ -942,6 +942,10 @@ message ManagedIdentity {
   // its federated credentials that trust this cluster's issuer
   repeated FederatedCredential federated_credentials = 6;
   repeated RoleAssignment role_assignments = 7;
+  // its federated credentials were read, so federated_credentials is all of
+  // them; false when the read failed, in errors, or the snapshot is from
+  // before this field
+  bool federated_credentials_read = 8;
 }
 
 message FederatedCredential {
@@ -1032,6 +1036,9 @@ message GoogleServiceAccount {
   repeated string workload_identity_users = 3;
   // the roles the cluster's project grants it
   repeated string project_roles = 4;
+  // its IAM policy was read, so workload_identity_users is all of them; false
+  // when the read failed, in errors, or the snapshot is from before this field
+  bool policy_read = 5;
 }
 
 message WorkloadGrant {

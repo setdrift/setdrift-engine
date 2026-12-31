@@ -5154,8 +5154,12 @@ type ManagedIdentity struct {
 	// its federated credentials that trust this cluster's issuer
 	FederatedCredentials []*FederatedCredential `protobuf:"bytes,6,rep,name=federated_credentials,json=federatedCredentials,proto3" json:"federated_credentials,omitempty"`
 	RoleAssignments      []*RoleAssignment      `protobuf:"bytes,7,rep,name=role_assignments,json=roleAssignments,proto3" json:"role_assignments,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// its federated credentials were read, so federated_credentials is all of
+	// them; false when the read failed, in errors, or the snapshot is from
+	// before this field
+	FederatedCredentialsRead bool `protobuf:"varint,8,opt,name=federated_credentials_read,json=federatedCredentialsRead,proto3" json:"federated_credentials_read,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *ManagedIdentity) Reset() {
@@ -5235,6 +5239,13 @@ func (x *ManagedIdentity) GetRoleAssignments() []*RoleAssignment {
 		return x.RoleAssignments
 	}
 	return nil
+}
+
+func (x *ManagedIdentity) GetFederatedCredentialsRead() bool {
+	if x != nil {
+		return x.FederatedCredentialsRead
+	}
+	return false
 }
 
 type FederatedCredential struct {
@@ -5796,7 +5807,10 @@ type GoogleServiceAccount struct {
 	// act as it, as namespace/name, for this cluster's pool
 	WorkloadIdentityUsers []string `protobuf:"bytes,3,rep,name=workload_identity_users,json=workloadIdentityUsers,proto3" json:"workload_identity_users,omitempty"`
 	// the roles the cluster's project grants it
-	ProjectRoles  []string `protobuf:"bytes,4,rep,name=project_roles,json=projectRoles,proto3" json:"project_roles,omitempty"`
+	ProjectRoles []string `protobuf:"bytes,4,rep,name=project_roles,json=projectRoles,proto3" json:"project_roles,omitempty"`
+	// its IAM policy was read, so workload_identity_users is all of them; false
+	// when the read failed, in errors, or the snapshot is from before this field
+	PolicyRead    bool `protobuf:"varint,5,opt,name=policy_read,json=policyRead,proto3" json:"policy_read,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5857,6 +5871,13 @@ func (x *GoogleServiceAccount) GetProjectRoles() []string {
 		return x.ProjectRoles
 	}
 	return nil
+}
+
+func (x *GoogleServiceAccount) GetPolicyRead() bool {
+	if x != nil {
+		return x.PolicyRead
+	}
+	return false
 }
 
 type WorkloadGrant struct {
@@ -6380,7 +6401,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x05count\x18\x05 \x01(\x05R\x05count\x12\x1b\n" +
 	"\tmin_count\x18\x06 \x01(\x05R\bminCount\x12\x1b\n" +
 	"\tmax_count\x18\a \x01(\x05R\bmaxCount\x12\x14\n" +
-	"\x05zones\x18\b \x03(\tR\x05zones\"\xf4\x02\n" +
+	"\x05zones\x18\b \x03(\tR\x05zones\"\xb2\x03\n" +
 	"\x0fManagedIdentity\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12%\n" +
 	"\x0eresource_group\x18\x02 \x01(\tR\rresourceGroup\x12\x1b\n" +
@@ -6388,7 +6409,8 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\fprincipal_id\x18\x04 \x01(\tR\vprincipalId\x12)\n" +
 	"\x10service_accounts\x18\x05 \x03(\tR\x0fserviceAccounts\x12d\n" +
 	"\x15federated_credentials\x18\x06 \x03(\v2/.setdrift.snapshot.v1alpha1.FederatedCredentialR\x14federatedCredentials\x12U\n" +
-	"\x10role_assignments\x18\a \x03(\v2*.setdrift.snapshot.v1alpha1.RoleAssignmentR\x0froleAssignments\"a\n" +
+	"\x10role_assignments\x18\a \x03(\v2*.setdrift.snapshot.v1alpha1.RoleAssignmentR\x0froleAssignments\x12<\n" +
+	"\x1afederated_credentials_read\x18\b \x01(\bR\x18federatedCredentialsRead\"a\n" +
 	"\x13FederatedCredential\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\asubject\x18\x02 \x01(\tR\asubject\x12\x1c\n" +
@@ -6440,12 +6462,14 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\tmin_count\x18\x04 \x01(\x05R\bminCount\x12\x1b\n" +
 	"\tmax_count\x18\x05 \x01(\x05R\bmaxCount\x12\x1c\n" +
 	"\tlocations\x18\x06 \x03(\tR\tlocations\x12\x12\n" +
-	"\x04spot\x18\a \x01(\bR\x04spot\"\xb4\x01\n" +
+	"\x04spot\x18\a \x01(\bR\x04spot\"\xd5\x01\n" +
 	"\x14GoogleServiceAccount\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12)\n" +
 	"\x10service_accounts\x18\x02 \x03(\tR\x0fserviceAccounts\x126\n" +
 	"\x17workload_identity_users\x18\x03 \x03(\tR\x15workloadIdentityUsers\x12#\n" +
-	"\rproject_roles\x18\x04 \x03(\tR\fprojectRoles\"L\n" +
+	"\rproject_roles\x18\x04 \x03(\tR\fprojectRoles\x12\x1f\n" +
+	"\vpolicy_read\x18\x05 \x01(\bR\n" +
+	"policyRead\"L\n" +
 	"\rWorkloadGrant\x12'\n" +
 	"\x0fservice_account\x18\x01 \x01(\tR\x0eserviceAccount\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role*\xf9\x01\n" +

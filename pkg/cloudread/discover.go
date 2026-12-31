@@ -1,5 +1,4 @@
-// Package cloudread finds a cluster in its cloud and reads what the cloud holds about it, read-only, for export --cloud and the agent
-// both share it, so the CLI and the agent find the cluster the same way and record each call the same way
+// Package cloudread finds a cluster in its cloud and records each read-only call export --cloud makes, for the snapshot's cloud_read
 // it reads through pkg/awsinventory, pkg/azureinventory and pkg/gcpinventory, and adds no call of its own
 package cloudread
 
@@ -40,10 +39,6 @@ type Names struct {
 // Flags are export's names for the settings
 var Flags = Names{Prefix: "--cloud", Source: "the kubeconfig context and the nodes", Verb: "pass",
 	Cluster: "--cloud-cluster", Location: "--cloud-location", Project: "--cloud-project", ResourceGroup: "--cloud-resource-group"}
-
-// Values are the agent chart's names for the settings, each the flag's name as a value
-var Values = Names{Prefix: "cloud", Source: "the chart's values and the nodes", Verb: "set",
-	Cluster: "cloud.cluster", Location: "cloud.location", Project: "cloud.project", ResourceGroup: "cloud.resourceGroup"}
 
 // ProviderIDs takes the nodes and gives back their provider IDs, like gce://<project>/<zone>/<instance>, skipping nodes without one
 func ProviderIDs(nodes []unstructured.Unstructured) []string {

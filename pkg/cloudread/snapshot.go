@@ -1,4 +1,4 @@
-// turns a cloud read's call record into the snapshot's cloud_read, the same shape from export --cloud and the agent, so every reader of a snapshot reads one honest list
+// turns a cloud read's call record into the snapshot's cloud_read, so every reader of a snapshot reads one honest list
 
 package cloudread
 
@@ -14,16 +14,6 @@ import (
 const (
 	// ReaderCLI is setdrift export --cloud
 	ReaderCLI = "setdrift-cli"
-	// ReaderAgent is the agent reading inline, in the Standard install
-	ReaderAgent = "setdrift-agent"
-)
-
-// the finding codes a cloud read adds, strings like every other finding code
-const (
-	// CodeUnreadCloud is a cloud read that read nothing or not everything, with its state and what to do
-	CodeUnreadCloud = "UNREAD_CLOUD"
-	// CodeCloudExtraAccess is an identity holding more than the read set, on none of the must-not lists, which only warns
-	CodeCloudExtraAccess = "CLOUD_EXTRA_ACCESS"
 )
 
 // the clouds a cloud_read names
@@ -73,8 +63,28 @@ func State(calls []*snapshotv1alpha1.CloudCall) snapshotv1alpha1.CloudReadState 
 func Result(r *Recorder, reader, cloud, identity string, at time.Time, inv *snapshotv1alpha1.Inventory) *snapshotv1alpha1.CloudRead {
 	calls := r.Proto()
 	// invoking State and ClusterOf, theyre defined above and below
+	state := State(calls)
+	// checking if the inventory records a read that failed or wasnt made, like an account skipped or an issuer unknown, if so the read wasnt whole
+	// some of those make no call to count, so the calls alone could say OK
+	if state == snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_OK && len(errorsOf(cloud, inv)) > 0 {
+		state = snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_PARTIAL
+	}
 	return &snapshotv1alpha1.CloudRead{Reader: reader, ReadAt: timestamppb.New(at), Cloud: cloud, Identity: identity,
-		State: State(calls), Calls: calls, Cluster: ClusterOf(cloud, inv)}
+		State: state, Calls: calls, Cluster: ClusterOf(cloud, inv)}
+}
+
+// errorsOf takes the cloud and the inventory a read filled, and gives back what the read recorded as not read
+func errorsOf(cloud string, inv *snapshotv1alpha1.Inventory) []string {
+	// checking which cloud's inventory to read
+	switch cloud {
+	case AWS:
+		return inv.GetAws().GetErrors()
+	case Azure:
+		return inv.GetAzure().GetErrors()
+	case GCP:
+		return inv.GetGcp().GetErrors()
+	}
+	return nil
 }
 
 // ClusterOf takes the cloud and the inventory a read filled, and gives back the cluster as the cloud named it

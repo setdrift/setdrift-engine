@@ -5,6 +5,7 @@ package cloudread
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -31,6 +32,24 @@ func TestState(t *testing.T) {
 	} {
 		if got := State(c.calls); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// check that a read the inventory records as not made or failed, like an account skipped, keeps cloud_read from OK even when every call it made was answered
+func TestResultCountsInventoryErrors(t *testing.T) {
+	for cloud, inv := range map[string]*snapshotv1alpha1.Inventory{
+		AWS:   {Aws: &snapshotv1alpha1.AwsInventory{Errors: []string{"IAM role x: not read"}}},
+		Azure: {Azure: &snapshotv1alpha1.AzureInventory{Errors: []string{"federated credentials of orders: not matched"}}},
+		GCP:   {Gcp: &snapshotv1alpha1.GcpInventory{Errors: []string{"IAM policy of x: not read"}}},
+	} {
+		var r Recorder
+		r.add("p", Read, 1)
+		if got := Result(&r, "setdrift-cli", cloud, "", time.Time{}, inv).GetState(); got != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_PARTIAL {
+			t.Errorf("%s with an error: %v, want PARTIAL", cloud, got)
+		}
+		if got := Result(&r, "setdrift-cli", cloud, "", time.Time{}, &snapshotv1alpha1.Inventory{}).GetState(); got != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_OK {
+			t.Errorf("%s without one: %v, want OK", cloud, got)
 		}
 	}
 }
