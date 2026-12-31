@@ -102,10 +102,13 @@ prune)
 ref)
 	[ $# -gt 0 ] || { echo "usage: cache-prune.sh ref <ref>..." >&2; exit 2; }
 	caches=$(list)
+	# every ref is tried, so a failed delete on the first doesn't skip the rest
+	failed=0
 	for ref in "$@"; do
 		jq -r --arg ref "$ref" '.[] | select(.ref == $ref)
-			| [.id, "closed", .ref, (.size_in_bytes / 1e6 | floor | tostring) + " MB", .last_accessed_at, .key] | @tsv' <<<"$caches" | delete
+			| [.id, "closed", .ref, (.size_in_bytes / 1e6 | floor | tostring) + " MB", .last_accessed_at, .key] | @tsv' <<<"$caches" | delete || failed=1
 	done
+	exit "$failed"
 	;;
 *)
 	echo "usage: cache-prune.sh ref <ref>... | prune | plan" >&2

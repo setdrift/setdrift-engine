@@ -116,6 +116,11 @@ rm -f "$stub/deleted"
 scripts/cache-prune.sh ref refs/pull/9/merge refs/pull/9/head >/dev/null || fail "ref failed"
 [ "$(deleted)" = 11 ] || fail "ref refs/pull/9 deleted $(deleted), want 11"
 
+# a denied delete on the first ref fails the run, and the second ref is still tried
+rm -f "$stub/deleted"
+DENY=10 scripts/cache-prune.sh ref refs/pull/8/merge refs/pull/9/merge >/dev/null 2>&1 && fail "ref with a 403 passed"
+[ "$(deleted)" = "10 11" ] || fail "ref after a 403 deleted $(deleted), want 10 11"
+
 [ "$failed" = 0 ] || exit 1
 echo "cache prune test: passed"
 
