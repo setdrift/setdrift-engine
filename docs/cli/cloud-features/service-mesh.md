@@ -24,6 +24,7 @@ Linkerd isn't in the table. Its objects carry over as they are, and the cluster 
 | Istio's own kinds, like `VirtualService`, `DestinationRule` and `PeerAuthentication` | Keeps them |
 | GKE's `ControlPlaneRevision` | Keeps it |
 | AKS's Istio control plane in `aks-istio-system` | Leaves it out, as AKS's own |
+| AKS's Istio mesh configuration, `istio-shared-configmap-<revision>` in `aks-istio-system` | Keeps it, as yours. The add-on reads it only under the name of a revision it runs, so `RESTORE.md` says to rename it for the new cluster's revision, and to copy it before a canary upgrade |
 
 A Pod a Deployment or another controller made isn't exported, so its sidecar never shows. The controller's Pod template has none, since injection happens when each Pod is created. [How it works](../how-it-works.md) has the evidence each removal needs.
 

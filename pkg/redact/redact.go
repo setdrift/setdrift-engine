@@ -26,6 +26,9 @@ const SecretFilledByController = "SECRET_FILLED_BY_CONTROLLER"
 // lastAppliedAnnotation is the annotation kubectl apply leaves on objects, it can hold a plain-text copy of a Secret so its always removed
 const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 
+// addonModeLabel is the add-on manager's label, an object it reconciles has it set to Reconcile
+const addonModeLabel = "addonmanager.kubernetes.io/mode"
+
 // SecretRedactor is the pipeline stage that replaces the values of core Secrets with Placeholder, keeping the keys so the exported manifest stays valid and reviewable
 // it also strips the last-applied-configuration annotation from every object, because that annotation can hold a plain-text copy of a Secret
 // a redacted Secret must never be applied, or the placeholders would replace the real values, so the kustomize emitter writes every resource with a SECRET_VALUE redaction outside the applied set (kustomize.ReferenceOnly)
@@ -292,12 +295,14 @@ const (
 // only Services keep the copy, other kinds' copies could hold secret values, so a Pod and a custom resource keep only what they need, see below
 // a kind in a group with a dot, which every custom resource is, keeps only the copy's shape, for the schema defaults pkg/normalize/crddefaults.go removes
 // a Pod keeps only the port names its probes were sent with, for the probes Istio's injector rewrote, see pkg/normalize/injection.go
+// an add-on manager's Reconcile object keeps its shape too, the fields its manifest names, which the add-on manager puts back, see holdRecentEdit in pkg/provenance/lasting.go
 func keepLastApplied(o *resource.Object, last string) {
 	gvk := o.GroupVersionKind()
 	service := gvk.Group == "" && gvk.Kind == "Service"
 	pod := gvk.Group == "" && gvk.Kind == "Pod"
-	// checking if its neither a core Service or Pod nor in a group with a dot, if so nothing is kept
-	if !service && !pod && !strings.Contains(gvk.Group, ".") {
+	reconcile := o.GetLabels()[addonModeLabel] == "Reconcile"
+	// checking if its neither a core Service or Pod, a Reconcile object nor in a group with a dot, if so nothing is kept
+	if !service && !pod && !reconcile && !strings.Contains(gvk.Group, ".") {
 		return
 	}
 	var m map[string]any
@@ -313,7 +318,9 @@ func keepLastApplied(o *resource.Object, last string) {
 	// checking if its a Pod, if so only its probes' port names are kept, invoking resource.ProbePortNames, its defined in pkg/resource/resource.go
 	if pod {
 		o.ProbePortNames = resource.ProbePortNames(m)
-		return
+		if !reconcile {
+			return
+		}
 	}
 	// invoking resource.Shape to keep the fields without their values, its defined in pkg/resource/resource.go
 	o.AppliedShape, _ = resource.Shape(m).(map[string]any)

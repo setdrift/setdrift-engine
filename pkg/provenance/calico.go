@@ -49,7 +49,10 @@ func calicoEvidence(o *resource.Object) map[string]string {
 	// checking if anyone else wrote it, if so its your configuration, invoking AddFinding to say so, its defined in pkg/resource/resource.go
 	if len(others) > 0 {
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-			"was created by Calico at startup for you to change, and changed since by %s, so it is exported to keep the change", strings.Join(others, ", "))
+			"was created by Calico at startup for you to change, and changed since by %s, so the change is exported", strings.Join(others, ", "))
+		o.Edit = &resource.PlatformEdit{Platform: "calico", Changers: others}
+		// invoking markPlatformEdit to note Calico's writer for normalize, its defined in provenance.go
+		markPlatformEdit(o, isCalico)
 		return nil
 	}
 	return map[string]string{"calicoDefault": gvk.Kind + "/" + o.GetName(), "managedFields": calicoWriter}

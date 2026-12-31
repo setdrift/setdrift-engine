@@ -668,7 +668,12 @@ func injectedCABundles(o *resource.Object) {
 	if !injected {
 		return
 	}
-	// removing the caBundle of each webhook, then the APIService's and the CRD conversion webhook's
+	// invoking dropCABundles to remove them, its defined below
+	dropCABundles(o)
+}
+
+// dropCABundles removes the caBundle of each webhook, then the APIService's and the CRD conversion webhook's
+func dropCABundles(o *resource.Object) {
 	for _, w := range items(o.Object, "webhooks") {
 		unstructured.RemoveNestedField(w, "clientConfig", "caBundle")
 	}
