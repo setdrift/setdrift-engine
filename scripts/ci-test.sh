@@ -80,18 +80,21 @@ EOF
   GO_DELTA=${GO_DELTA:-$HOME/.cache/go-delta}
   cache=$(go env GOCACHE)
   stamp="$(date -u +%F) ${ImageOS:-} ${ImageVersion:-} $(go env GOVERSION)"
-  base=$(mktemp)
-  (cd "$cache" && find . -type f | sort) >"$base"
-  # checking if the delta is from today and this runner image and Go, if so its entries go into the cache, else its dropped
-  if [ -f "$GO_DELTA/stamp" ]; then
-    if [ "$(cat "$GO_DELTA/stamp")" = "$stamp" ]; then
-      echo "restoring $(find "$GO_DELTA/cache" -type f | wc -l) cache entries from earlier pushes"
-      cp -Rp "$GO_DELTA/cache/." "$cache/"
-    else
-      echo "dropping the delta from $(cat "$GO_DELTA/stamp"), this run is $stamp"
+  # the listing of main's cache, taken once per job, so make running this more than once keeps every entry the job added
+  base=$GO_DELTA.base
+  if [ ! -f "$base" ]; then
+    mkdir -p "$(dirname "$base")"
+    (cd "$cache" && find . -type f | sort) >"$base"
+    # checking if the delta is from today and this runner image and Go, if so its entries go into the cache, else its dropped
+    if [ -f "$GO_DELTA/stamp" ]; then
+      if [ "$(cat "$GO_DELTA/stamp")" = "$stamp" ]; then
+        echo "restoring $(find "$GO_DELTA/cache" -type f | wc -l) cache entries from earlier pushes"
+        cp -Rp "$GO_DELTA/cache/." "$cache/"
+      else
+        echo "dropping the delta from $(cat "$GO_DELTA/stamp"), this run is $stamp"
+      fi
     fi
   fi
-
   before=$(mktemp)
   (cd "$cache" && find . -type f | sort) >"$before"
 
@@ -118,12 +121,12 @@ EOF
   fi
 
   # the entries this run and earlier pushes added over main's cache, for the workflow to save
-  # GO_DELTA_NEW tells the workflow how many this run added, at 0 theres nothing new to save
+  # GO_DELTA_NEW=1 tells the workflow this run added entries, so theres something new to save
   added=$(cd "$cache" && find . -type f | sort | comm -13 "$before" - | wc -l | tr -d ' ')
-  if [ -n "${GITHUB_ENV:-}" ]; then
-    echo "GO_DELTA_NEW=$added" >>"$GITHUB_ENV"
-  fi
   if [ "$added" -gt 0 ]; then
+    if [ -n "${GITHUB_ENV:-}" ]; then
+      echo "GO_DELTA_NEW=1" >>"$GITHUB_ENV"
+    fi
     rm -rf "$GO_DELTA"
     mkdir -p "$GO_DELTA/cache"
     (cd "$cache" && find . -type f | sort | comm -13 "$base" - | while read -r f; do

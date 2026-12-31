@@ -263,7 +263,7 @@ jobs:
           if [ -n "$SKIP" ]; then filter+=("-skip=$SKIP"); fi
           scripts/ci-test.sh -race "-timeout=$TIMEOUT" "${filter[@]}" "${packages[@]}"
       # saved when the tests passed or failed, so the next push reruns only what changed and what failed, and only when this run added entries
-      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.GO_DELTA_NEW != '0' }}
+      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.GO_DELTA_NEW == '1' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-delta
@@ -305,7 +305,7 @@ jobs:
           echo "$packages"
           scripts/ci-test.sh -timeout=20m $packages
       # saved when the tests passed or failed, so the next push reruns only what changed and what failed, and only when this run added entries
-      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.GO_DELTA_NEW != '0' }}
+      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.GO_DELTA_NEW == '1' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-delta
