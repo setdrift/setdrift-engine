@@ -5,7 +5,7 @@ set -euo pipefail
 zero=0000000000000000000000000000000000000000
 scan="$(git rev-parse --show-toplevel)/scripts/secret-scan.sh"
 # git gives one line for each ref pushed
-while read -r _ local _ remote; do
+while read -r _ local ref remote; do
   # checking if the branch was deleted, if so theres no commit to scan
   [[ $local == "$zero" ]] && continue
   # checking if the branch is new, if so its scanned from where it left main
@@ -16,7 +16,8 @@ while read -r _ local _ remote; do
   else
     range=$remote..$local
   fi
-  "$scan" range "$range"
+  # the name being pushed is public too, so the scan reads it
+  SCAN_REFS=$ref "$scan" range "$range"
 done
 
 # Copyright The SetDrift Authors
