@@ -669,3 +669,15 @@ read with defaults, so an upgrade with --reuse-values from a chart without acces
 {{- end }}
 {{- if and $on (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}true{{ end -}}
 {{- end -}}
+
+{{/* the pod's annotations: cluster-autoscaler.kubernetes.io/safe-to-evict "true" when .evict, then podAnnotations over it, each value as text, so a false stays false (sprig's merge drops a false as empty) */}}
+{{- define "setdrift-agent.podAnnotations" -}}
+{{- $out := dict }}
+{{- if .evict }}
+{{- $_ := set $out "cluster-autoscaler.kubernetes.io/safe-to-evict" "true" }}
+{{- end }}
+{{- range $k, $v := (.root.Values.podAnnotations | default dict) }}
+{{- $_ := set $out $k (toString $v) }}
+{{- end }}
+{{- with $out }}{{ toYaml . }}{{ end }}
+{{- end }}
