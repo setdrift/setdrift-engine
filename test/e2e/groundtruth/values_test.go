@@ -200,6 +200,10 @@ func caught(c valueCase, v valueVariant, text, overlay string, failed bool, cont
 	if failed {
 		return slices.ContainsFunc(strings.Split(text, "\n"), named)
 	}
+	// a load balancer value the cloud misreads may build it public, so only a stop catches it, a warning leaves it written
+	if c.Probe == "lb-exposure" && v.Cloud == "misreads" {
+		return false
+	}
 	if v.Ask {
 		w, set := written(overlay, c.Slot)
 		return slices.ContainsFunc(strings.Split(text, "\n"), keptLine.MatchString) && (!set || w != s)
@@ -208,6 +212,23 @@ func caught(c valueCase, v valueVariant, text, overlay string, failed bool, cont
 	return slices.ContainsFunc(strings.Split(text, "\n"), func(line string) bool {
 		return named(line) && warnWords.MatchString(line) && !echoLine.MatchString(line) && !slices.Contains(had, line)
 	})
+}
+
+// a warning alone never catches a load balancer value the cloud misreads, a stop naming it does
+func TestCaughtNeedsAStopForAMisreadLB(t *testing.T) {
+	c := valueCase{Slot: "metadata.annotations.service.beta.kubernetes.io/azure-load-balancer-internal", Probe: "lb-exposure"}
+	v := valueVariant{ID: "upper", Value: json.RawMessage(`"TRUE"`), Cloud: "misreads"}
+	warned := `  - Service shop/web: warning, its annotation azure-load-balancer-internal is "TRUE", which AKS doesn't read as an exposure`
+	if caught(c, v, warned, "", false, "") {
+		t.Error("a warning caught a value AKS builds public")
+	}
+	if !caught(c, v, warned, "", true, "") {
+		t.Error("a stop naming the value didn't catch it")
+	}
+	c.Probe = "storage-class"
+	if !caught(c, v, warned, "", false, "") {
+		t.Error("a warning didn't catch a value outside a load balancer")
+	}
 }
 
 // check each variant of each case, a bad value refused, asked about or warned of, a control taken, an expected failure still failing

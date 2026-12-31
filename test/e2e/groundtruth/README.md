@@ -118,7 +118,7 @@ A run that applies on `setdrift-fixture` without the check is refused before it 
 
 ## Bad user values
 
-`values/` holds what a user could write into a target profile that the target cloud refuses, or takes and reads another way. The property is that none of them leaves translate without a refusal, a question or a warning naming it, and a value that weakens security is stopped on, or refused with the source's exposure written instead, not only warned of. A case is one field on one cloud, its variants are the forms a wrong value takes, like case, spaces, units, out of range and the wrong type, beside at least one control translate must take.
+`values/` holds what a user could write into a target profile that the target cloud refuses, or takes and reads another way. The property is that none of them leaves translate without a refusal, a question or a warning naming it, and a value that weakens security is stopped on, or refused with the source's exposure written instead, not only warned of. A load balancer value the cloud misreads may build it public, so translate has to stop on it too. A case is one field on one cloud, its variants are the forms a wrong value takes, like case, spaces, units, out of range and the wrong type, beside at least one control translate must take.
 
 `values_test.go` runs setdrift on each case's own manifests, so it needs no cluster and runs with `go test`. A variant marked `xfail` is one SetDrift doesn't catch yet. The test fails once it does, so the mark is removed then.
 
