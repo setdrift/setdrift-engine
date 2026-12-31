@@ -549,22 +549,23 @@ func lookPieces(s string, layers int, b *budget) string {
 }
 
 // deep tells if bytes decoded with no layer left are still encoded, as the gatekeeper's deep does, tooDeep, or why what they inflate to is a credential, empty when neither
-// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end in text, or in bytes that inflate again
+// still encoded is text, gzip, bzip2 or zstd that ends cleanly at the bytes' end, a stream of any kind that inflates to text, or one that ends cleanly in bytes that inflate again
+// a magic number alone is never still encoded, a strong stream cut short is judged by what came out, as a weak one is
 func deep(raw []byte, b *budget) string {
 	if len(raw) >= 8 && readable(raw) {
 		return tooDeep
 	}
 	// invoking stream, its defined in copies.go
-	// a weak stream that ends cleanly in bytes that arent text is inflated again, up to previewLayers+1 rounds, as the gatekeeper's deep does
+	// a weak stream that ends cleanly in bytes that arent text, or a strong one cut short, is inflated again, up to previewLayers+1 rounds, as the gatekeeper's deep does
 	for range previewLayers + 1 {
 		s := stream(raw, b)
 		if why := matchValue(string(s.out)); why != "" {
 			return why + encodedWhy
 		}
-		if s.strong {
+		if s.strong && s.whole {
 			return tooDeep
 		}
-		if !s.whole || len(s.out) < 8 {
+		if len(s.out) < 8 || !s.strong && !s.whole {
 			return ""
 		}
 		if readable(s.out) {

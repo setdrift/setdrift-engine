@@ -387,7 +387,8 @@ func decodings(t string) [][]byte {
 }
 
 // deep tells if bytes decoded with no layer left are still encoded, and gives back the rule, ruleDeep, a credential found in what they inflate to, or empty
-// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end in text, or in bytes that inflate again, which random bytes almost never do
+// still encoded is text, gzip, bzip2 or zstd that ends cleanly at the bytes' end, a stream of any kind that inflates to text, or one that ends cleanly in bytes that inflate again, which random bytes almost never do
+// a magic number alone is never still encoded: random bytes start like gzip about once in 16.8 million, and a header with nothing behind it holds nothing, so a strong stream cut short is judged by what came out, as a weak one is
 // what they inflate to is looked at for a credential, whole or not, as it is in the layers before
 // the collector's rule is the same, see deep in pkg/redact/preview.go
 func (c *checker) deep(raw []byte) string {
@@ -395,16 +396,16 @@ func (c *checker) deep(raw []byte) string {
 		return ruleDeep
 	}
 	// a weak stream that ends cleanly in bytes that arent text is inflated again, as raw deflate of random bytes ends cleanly about once in 1.6 million, twice in a row almost never
-	// one that still does after maxPeel+1 rounds stops too
+	// a strong stream cut short is too, its header is all thats sure of it, one that still does after maxPeel+1 rounds stops
 	for range maxPeel + 1 {
 		s := c.stream(raw)
 		if rule := detectPlain(string(s.out)); rule != "" {
 			return rule
 		}
-		if s.strong {
+		if s.strong && s.whole {
 			return ruleDeep
 		}
-		if !s.whole || len(s.out) < 8 {
+		if len(s.out) < 8 || !s.strong && !s.whole {
 			return ""
 		}
 		if readable(s.out) {

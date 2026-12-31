@@ -157,9 +157,10 @@ func TestGzipTooLargeFinding(t *testing.T) {
 }
 
 // check that random runs the length of a trust bundle's lines never read as a stream cut short or too large, 300,000 of them and as many again starting with a zlib header
+// the runs are the same every time, the magic numbers themselves are TestMagicHeaders'
 func TestRandomRunsKept(t *testing.T) {
 	testguard.Heavy(t)
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 23))
+	r := rand.New(rand.NewPCG(1798667831579025191, 23))
 	raw := make([]byte, 48)
 	hits := 0
 	for i := range 600_000 {
