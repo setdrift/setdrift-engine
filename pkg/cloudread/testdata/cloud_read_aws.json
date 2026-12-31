@@ -1,0 +1,52 @@
+{
+  "capturedAt": "2026-12-31T12:00:00Z",
+  "cluster": {
+    "name": "shop"
+  },
+  "id": "golden",
+  "inventory": {
+    "aws": {
+      "accountId": "111122223333",
+      "region": "us-east-1",
+      "clusterName": "shop",
+      "oidcIssuer": "https://oidc.eks.us-east-1.amazonaws.com/id/EXAMPLED539D4633E53DE1B71EXAMPLE"
+    },
+    "cloudRead": {
+      "reader": "setdrift-cli",
+      "readAt": "2026-12-31T12:00:00Z",
+      "cloud": "aws",
+      "identity": "arn:aws:iam::111122223333:role/acme-cloud-read",
+      "state": "CLOUD_READ_STATE_PARTIAL",
+      "calls": [
+        {
+          "permission": "ec2:DescribeVpcs",
+          "outcome": "CALL_OUTCOME_SKIPPED",
+          "count": 1
+        },
+        {
+          "permission": "eks:DescribeCluster",
+          "outcome": "CALL_OUTCOME_READ",
+          "count": 2
+        },
+        {
+          "permission": "eks:ListAddons",
+          "outcome": "CALL_OUTCOME_THROTTLED",
+          "count": 1
+        },
+        {
+          "permission": "iam:GetRole",
+          "outcome": "CALL_OUTCOME_DENIED",
+          "count": 1
+        }
+      ],
+      "cluster": {
+        "name": "shop",
+        "location": "us-east-1",
+        "account": "111122223333",
+        "issuer": "https://oidc.eks.us-east-1.amazonaws.com/id/EXAMPLED539D4633E53DE1B71EXAMPLE"
+      }
+    }
+  },
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}
+

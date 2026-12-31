@@ -45,6 +45,7 @@ hooks: ## Turn on the git hooks in .githooks, the secret scan before every commi
 
 golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's, and the chart's role syncer policy after a change to internal/rolesync; review the diff
 	go test ./pkg/pipeline -run TestGolden -update
+	go test ./pkg/cloudread -run TestCloudReadGolden -update
 	go test ./deploy/agent -run 'TestRBACFile|TestGatekeeperAdmissionPolicy' -update
 	go test ./internal/rolesync -run TestPolicyTemplate -update
 

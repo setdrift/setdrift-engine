@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 )
 
@@ -65,6 +66,7 @@ func pemWith(typ string, headers []string, b []byte) string {
 // check that a secret in what public material holds that its structure doesnt prove, or framed as public material, is redacted under a plain name, in every wrapper
 // probe is the part of the value that must not survive
 func TestCraftedPublicRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	secret := m.token()
 	raw := m.random(32)
@@ -131,9 +133,13 @@ func TestCraftedPublicRedacted(t *testing.T) {
 	trusted := append(m.certificate(), tlv(0x30, tlv(0x30, m.oid(1, 3, 6, 1, 5, 5, 7, 3, 1)), tlv(0x0c, []byte("password="+secret)))...)
 	withContent := tlv(0x30, m.oid(1, 2, 840, 113549, 1, 7, 2), tlv(0xa0, tlv(0x30, m.integer(1), tlv(0x31), tlv(0x30, m.oid(1, 2, 840, 113549, 1, 7, 1),
 		tlv(0xa0, tlv(0x04, []byte(secret)))), tlv(0x31))))
-	big := append(append([]byte{}, raw...), m.random(96)...)
-	big[0], big[127] = big[0]|0x80, big[127]|1
-	notPrime := tlv(0x30, tlv(0x02, append([]byte{0}, big...)), m.integer(2))
+	// a random odd 1024-bit number is prime about once in 355 draws, so its made a multiple of 3, then checked with math/big
+	n := new(big.Int).SetBytes(append(append([]byte{0x80 | raw[0]}, raw[1:]...), m.random(96)...))
+	n.Sub(n, new(big.Int).Mod(n, big.NewInt(6))).Add(n, big.NewInt(3))
+	if n.BitLen() != 1024 || n.ProbablyPrime(20) {
+		t.Fatalf("DH parameters of no prime have a %d-bit prime", n.BitLen())
+	}
+	notPrime := tlv(0x30, tlv(0x02, append([]byte{0}, n.Bytes()...)), m.integer(2))
 	// a challenge password of plain words, a password the judge wouldnt find alone
 	wordRequest := m.signed(tlv(0x30, m.integer(0), m.name("shop"), m.brainpoolKey(),
 		tlv(0xa0, tlv(0x30, m.oid(1, 2, 840, 113549, 1, 9, 7), tlv(0x31, tlv(0x0c, []byte("orders shipped daily")))))))
@@ -211,6 +217,7 @@ func TestCraftedPublicRedacted(t *testing.T) {
 
 // check that the same material without the secret is kept, so the cases above fail for the secret, not for the wrapper
 func TestCraftedPublicControls(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	pgp := m.pgpKey("acme release <release@shop.acme.example.com>")
 	controls := map[string]string{
@@ -233,6 +240,7 @@ func TestCraftedPublicControls(t *testing.T) {
 // check that a private key with random parts, brainpool SEC1 and encrypted PKCS#8, is redacted under every public block name and bare in many draws,
 // since a key is a secret by its structure, never by how random its base64 looks, which a draw in a few hundred didnt
 func TestMislabeledKeyRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	for range 200 {
 		keys := map[string][]byte{

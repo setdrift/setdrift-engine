@@ -25,6 +25,10 @@ func TestPermissionsDocMatchesCalls(t *testing.T) {
 		}
 	}
 	slices.Sort(calls)
+	// checking if Reads lists other actions than the calls, Reads is defined in awsinventory.go
+	if !slices.Equal(Reads(), calls) {
+		t.Errorf("Reads gives %v, the code calls %v", Reads(), calls)
+	}
 
 	b, err := os.ReadFile("../../docs/cli/permissions/aws.md")
 	if err != nil {

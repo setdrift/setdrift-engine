@@ -11,12 +11,14 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // check that every place public material holds text its structure doesnt prove is given to the judge, and the base64 around it isnt
 func TestProofHoldsText(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	text := "orders shipped daily to the shop"
 	pgp := m.pgpKey("acme release <release@shop.acme.example.com>")
@@ -56,6 +58,7 @@ func TestProofHoldsText(t *testing.T) {
 
 // check that each crafted structure is left as it is, so the judge reads it whole, even when it holds nothing the judge would find
 func TestProofRejects(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	words := []byte("orders shipped daily")
 	comment := tlv(0x30, tlv(0x30, m.oid(2, 16, 840, 1, 113730, 1, 13), tlv(0x04, tlv(0x16, words))))
