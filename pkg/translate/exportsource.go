@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -71,6 +73,10 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
+		return known, err
+	}
+	// invoking untrusted.Objects to put them through the redactor too, as the export's other objects are, its defined in internal/untrusted/untrusted.go
+	if err = untrusted.Objects(context.Background(), known.Held); err != nil {
 		return known, err
 	}
 	// invoking identityReports to read what each identity may do, from the export's platform/<cloud>/identities/, its defined below

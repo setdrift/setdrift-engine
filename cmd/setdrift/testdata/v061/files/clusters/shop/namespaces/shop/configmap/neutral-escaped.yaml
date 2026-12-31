@@ -1,0 +1,7 @@
+apiVersion: v1
+data:
+  app.json: '{"greeting": "\u0058PLANTEDBPLANTEDBPLANTEDBPLANTED"}'
+kind: ConfigMap
+metadata:
+  name: neutral-escaped
+  namespace: shop
