@@ -778,5 +778,15 @@ func TestHidePathsChain(t *testing.T) {
 	}
 }
 
+// check that an error whose token Scrub hides by itself isnt taken for one with nothing to hide, which would keep the token in it
+func TestNothingHiddenScrubbedToken(t *testing.T) {
+	token := "ghp_" + "Zq8xR4mT2vB7nK1pW9sL3dF6hJ0cY5aE8uQi"
+	err := fmt.Errorf("reading key %s: not found", token)
+	hide := func(s string) string { return strings.ReplaceAll(s, token, redact.Placeholder) }
+	if nothingHidden(err, hide(redact.ScrubHiding(err, hide)), hide) {
+		t.Error("an error holding the token is taken for one with nothing hidden")
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

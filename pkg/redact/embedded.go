@@ -663,11 +663,19 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 	case []any:
 		// invoking listStrings for the items' strings as they are, for the join across them below, its defined below
 		idx, vals := listStrings(n)
+		// invoking toolArgItems for the items that are a password after a tool's flag, like the one after docker login -p in container args, its defined in patterns.go
+		tools := toolArgItems(n)
 		// going through each list item, labelled by its name when it has one, by its index otherwise
 		for i, item := range n {
 			label := fmt.Sprint(i)
 			// checking if the item before is a flag with a secret-like name, like --db-pass in container args, if so this item is its value
 			// invoking secretFlag and plausibleAssigned to check, theyre defined in assign.go and patterns.go
+			// checking if the item is a password a tool's flag takes, if so its dropped
+			if s, ok := item.(string); ok && tools[i] && s != Placeholder {
+				n[i] = Placeholder
+				redact(fmt.Sprintf("%s[%s]", path, label), "a password after a tool's flag")
+				continue
+			}
 			if s, ok := item.(string); ok && i > 0 {
 				if prev, ok := n[i-1].(string); ok && prev != Placeholder && (secretFlag(prev) || passwordShort(n[:i-1], prev, s)) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
 					n[i] = Placeholder
@@ -705,9 +713,19 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 	return v
 }
 
-// passwordShort tells if -p after a user flag gives a password, not a port
+// passwordShort tells if -p after a user flag gives a password, not a port, or the database a MySQL client reads there
 func passwordShort(before []any, prev, v string) bool {
-	return prev == "-p" && !readsShell(v) && strings.Trim(v, "0123456789:.") != "" && slices.ContainsFunc(before, func(a any) bool { return a == "-u" || a == "--user" })
+	return prev == "-p" && !readsShell(v) && !slices.ContainsFunc(before, mysqlClient) && strings.Trim(v, "0123456789:.") != "" && slices.ContainsFunc(before, func(a any) bool { return a == "-u" || a == "--user" })
+}
+
+// mysqlClient tells if a list item runs a MySQL or MariaDB client, by its name or path
+func mysqlClient(a any) bool {
+	s, _ := a.(string)
+	switch s[strings.LastIndexByte(s, '/')+1:] {
+	case "mysql", "mysqldump", "mysqladmin", "mysqlimport", "mariadb", "mariadb-dump", "mariadb-admin":
+		return true
+	}
+	return false
 }
 
 // listStrings gives the indexes of a list's items that are strings, or name and value pairs like env vars, and the strings, each item's string or value

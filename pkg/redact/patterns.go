@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -139,8 +140,8 @@ var valuePatterns = []valuePattern{
 	// it starts with 6 random characters, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer word
 	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
-	// a MySQL or MariaDB client given its password joined to -p, like mysql -uroot -p<password> shop in a shell command, not one read from a variable
-	{"a password after a MySQL client's -p", regexp.MustCompile(`(?:^|[\s;&|(\x60'"])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
+	// a tool given its password after its own short flag, mysql -p<password>, docker login -p <password>, redis-cli -a <password> or sshpass -p <password>, in a shell line or container args (toolFlagPatterns)
+	toolFlagPatterns[0], toolFlagPatterns[1], toolFlagPatterns[2], toolFlagPatterns[3],
 	{"an Adobe client secret", alnumBound(`p8e-[A-Za-z0-9]{32}`, true), nil},
 	{"a Cloudflare origin CA key", alnumBound(`v1\.0-[a-f0-9]{24}-[a-f0-9]{146}`, true), nil},
 	{"a PlanetScale token", alnumBound(`pscale_(?:pw|tkn|oauth)_[A-Za-z0-9_=.-]{32,64}`, false), nil},
@@ -171,6 +172,10 @@ var valuePatterns = []valuePattern{
 	// the same names with a space before the value, not = or :, like token <value>, --password <value> or export API_TOKEN <value> in a shell line, a log or a config file
 	// a word after a space is as often prose or a name, like token expired, secret shop-db-7f9c2 or --password $DB_PASSWORD, so only a value shaped like a password is one (afterSpace)
 	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:A-Za-z0-9_-])([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?[ \t]+["'\x60]?([^\s"'\x60,;]{8,})`), afterSpace},
+	// the same names as a YAML block or folded scalar, password: >- or token: |, with the value indented on the next line
+	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:-[ \t]+)?["']?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?[ \t]*:[ \t]*[|>][-+0-9]{0,2}[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]*\r?\n)*[ \t]+["']?([^\s"'\x60]{4,})`), blockValue},
+	// a password in SQL, CREATE USER or ALTER USER ... IDENTIFIED BY '<password>', or IDENTIFIED WITH a plugin BY one
+	{"a password in SQL", regexp.MustCompile(`(?im)(?:\b(?:create|alter)\s+(?:user|role)\b[^;]{0,300}?|\bgrant\s[^;]{0,300}?|^[ \t]*)\bidentified\s+(?:with\s+[A-Za-z0-9_]+\s+)?by\s+(?:password\s+)?['"\x60]([^'"\x60\s]{4,})['"\x60]`), last(scriptPassword)},
 }
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
@@ -800,6 +805,8 @@ var keywords = map[string][]string{
 	"a webhook URL token":                  {"hook"},
 	"a token in a URL's path":              {"http"},
 	"a password after a MySQL client's -p": {"mysql", "mariadb"},
+	"a password after a tool's flag":       {"docker", "podman", "nerdctl", "buildah", "skopeo", "helm", "redis-cli", "keydb-cli", "valkey-cli", "sshpass"},
+	"a password in SQL":                    {"identified"},
 	"a Google API key":                     {"aiza"},
 	"a Google OAuth access token":          {"ya29."},
 	"a Google OAuth refresh token":         {"1//0"},
@@ -1070,8 +1077,113 @@ func assignedValue(m []string) bool {
 // afterSpace tells if a name and the value a space after it are a secret, as assignedValue does, and the value is shaped like a password (passwordShape)
 func afterSpace(m []string) bool {
 	name, v := strings.TrimLeft(m[1], "-"), m[2]
+	// checking if its only a random run, if so the name must be a credential's own, after a resource's name like shop-token or imagePullSecret its an ID
+	if randomRun(v) && !credentialName(name) {
+		return false
+	}
 	return passwordShape(v) && plausibleAssigned(v) && !fillIn(name, v) && !notSecretNames[strings.Join(segments(name), " ")]
 }
+
+// ownNameWords are the words a credential's own name is made of, like x-auth-token, clientSecret or DB_PASSWORD
+var ownNameWords = map[string]bool{
+	"password": true, "passwd": true, "pwd": true, "secret": true, "token": true, "key": true, "apikey": true, "api": true, "access": true, "private": true,
+	"auth": true, "client": true, "bearer": true, "refresh": true, "session": true, "signing": true, "encryption": true, "master": true, "webhook": true,
+	"x": true, "db": true, "database": true, "admin": true, "root": true, "user": true, "app": true,
+}
+
+// credentialName tells if a name is a variable in capitals, like DD_API_KEY, or every word of it is one of ownNameWords, rather than naming a resource
+func credentialName(name string) bool {
+	// checking if its in capitals, if so its a variable holding a value
+	if strings.ToUpper(name) == name {
+		return true
+	}
+	// going through the name's words
+	for _, w := range segments(name) {
+		if !ownNameWords[strings.ToLower(w)] {
+			return false
+		}
+	}
+	return true
+}
+
+// blockValue tells if a name and the first line of the YAML block under it are a secret, as assignedValue judges a name and value on one line
+// a next line ending in a colon is a key, the block was empty
+func blockValue(m []string) bool {
+	name, v := m[1], m[2]
+	return plausibleAssigned(v) && !readsShell(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
+}
+
+// toolCommand matches what can come before a tool's name in a command, the start, a space, a shell sign, a quote or the slash of its path, like /usr/bin/redis-cli
+const toolCommand = `(?:^|[\s;&|(\x60'"/])`
+
+// toolValue matches the password a tool's flag takes, up to a space, a shell sign or a quote, an opening quote left out
+const toolValue = `["']?([^\s;&|'"\x60]{4,})`
+
+// toolFlagPatterns are the tools that take a password after a short flag of their own, as each tool reads its flags
+// a short flag counts only after its tool, so -p 8080 or -a stdout elsewhere is kept, and mysql -p <word> isnt one, mysql reads a word after -p and a space as the database
+var toolFlagPatterns = []valuePattern{
+	{"a password after a MySQL client's -p", regexp.MustCompile(toolCommand + `(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p["']?([^\s;&|'"\x60]{4,})`), last(scriptPassword)},
+	// a registry login, docker login -u shop -p <password>, and the same in podman, nerdctl, buildah, skopeo and helm registry login
+	{"a password after a tool's flag", regexp.MustCompile(toolCommand + `(?:docker|podman|nerdctl|buildah|skopeo|helm)(?:\s+[^\s;&|]+)*?\s+login(?:\s+[^\s;&|]+)*?\s-p\s+` + toolValue), last(scriptPassword)},
+	{"a password after a tool's flag", regexp.MustCompile(toolCommand + `(?:redis-cli|keydb-cli|valkey-cli)(?:\s+[^\s;&|]+)*?\s-a\s+` + toolValue), last(scriptPassword)},
+	{"a password after a tool's flag", regexp.MustCompile(toolCommand + `sshpass(?:\s+-[^p\s]\S*)*\s+-p\s*` + toolValue), last(scriptPassword)},
+}
+
+// toolArgItems takes a list, like a container's command or args, and gives back the indexes of the items that are a password a tool's flag takes
+// the items are joined by spaces and judged by toolFlagPatterns, a password whose tool and flag are in the same item is that item's own, judged with it
+func toolArgItems(n []any) map[int]bool {
+	if len(n) < 3 {
+		return nil
+	}
+	var b strings.Builder
+	starts := make([]int, len(n))
+	// joining the items, an item thats not a string breaks the command
+	for i, item := range n {
+		s, ok := item.(string)
+		if !ok {
+			s = ";"
+		}
+		starts[i] = b.Len()
+		b.WriteString(s)
+		b.WriteByte(' ')
+	}
+	joined := b.String()
+	lower := strings.ToLower(joined)
+	present := presentKeywords(lower)
+	var out map[int]bool
+	// going through the tools, each match's password names an item
+	for k, p := range toolFlagPatterns {
+		if !toolGates[k].mayMatch(lower, present) {
+			continue
+		}
+		for _, ix := range p.re.FindAllStringSubmatchIndex(joined, 32) {
+			m := groupsInto(nil, joined, ix)
+			if !p.check(m) {
+				continue
+			}
+			// finding the item the password is in and the one the tool's name is in, the one at or before where each starts
+			item := sort.SearchInts(starts, ix[len(ix)-2]+1) - 1
+			// checking if the tool is in the same item, if so the item judges it itself
+			if sort.SearchInts(starts, ix[0]+2)-1 == item {
+				continue
+			}
+			if out == nil {
+				out = map[int]bool{}
+			}
+			out[item] = true
+		}
+	}
+	return out
+}
+
+// toolGates are toolFlagPatterns' gates, looked up once
+var toolGates = func() []kindGate {
+	out := make([]kindGate, len(toolFlagPatterns))
+	for i, p := range toolFlagPatterns {
+		out[i] = gateFor(p.what)
+	}
+	return out
+}()
 
 // passwordShape tells if a word of 8 to 128 bytes reads as a password rather than a word, a name, a number or a blob, it holds a letter and a digit or a password symbol, like ! @ # %,
 // and isnt an object or host name in lower case, like shop-db-7f9c2 or redis:6379, or a variable's name in upper case, like GITHUB_TOKEN2
@@ -1080,6 +1192,10 @@ func afterSpace(m []string) bool {
 func passwordShape(v string) bool {
 	if len(v) < 8 || len(v) > 128 || strings.IndexByte("=:<>|&-$({[%*^", v[0]) >= 0 || strings.IndexByte(v, '/') >= 0 {
 		return false
+	}
+	// checking if its a random run of one case and digits, like a token in hex or base36, which reads as a name below
+	if randomRun(v) {
+		return true
 	}
 	letter, mark, lowerName, upperName := false, false, true, true
 	// going through each byte, a byte past ASCII reads as neither
@@ -1099,6 +1215,21 @@ func passwordShape(v string) bool {
 	}
 	return letter && mark && !lowerName && !upperName
 }
+
+// randomRun tells if a word is minRandomRun or more letters of one case and digits only, changing between them at least minRunChanges times, a token in hex, base32 or base36
+// a name or a word with a number, like shopdbcredentials2024, changes once or twice
+func randomRun(v string) bool {
+	if len(v) < minRandomRun || (strings.Trim(v, "abcdefghijklmnopqrstuvwxyz0123456789") != "" && strings.Trim(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "") {
+		return false
+	}
+	return strings.Trim(v, "0123456789") != "" && classChanges(v) >= minRunChanges
+}
+
+// minRandomRun and minRunChanges are how long a run of one case and digits is and how often it changes class to be read as random
+const (
+	minRandomRun  = 20
+	minRunChanges = 6
+)
 
 // passwordSymbols are the symbols that make a word read as a password, the ones password rules ask for, not prose punctuation or a name's joiners
 const passwordSymbols = "!@#%^&+~?$"
@@ -1872,6 +2003,8 @@ var shellReference = regexp.MustCompile(`^\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*
 
 // readsShell tells if v only reads from the shell, whatever ends the command after it left off
 func readsShell(v string) bool {
+	// a quoted reference reads the same variable
+	v = strings.Trim(v, `"'`)
 	return shellReference.MatchString(strings.TrimRight(v, ";&|`")) || shellReference.MatchString(strings.TrimRight(v, ");&|`"))
 }
 
