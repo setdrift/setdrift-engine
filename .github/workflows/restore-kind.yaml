@@ -59,6 +59,11 @@ jobs:
         with:
           # the Go version in go.mod, so CI and local builds match
           go-version-file: go.mod
+      # the goose check, the static tells that failed this job late, like a chart container without a limit, in seconds before kind starts
+      - name: Goose
+        if: steps.diff.outputs.run == 'true'
+        timeout-minutes: 3
+        run: scripts/goose.sh kind
       # kind at the version the Studio runs, kubectl, helm, jq and docker come with the runner
       - name: Install kind
         if: steps.diff.outputs.run == 'true'

@@ -142,6 +142,9 @@ jobs:
           done < <(git diff --no-renames --name-only HEAD^1 HEAD -- '*.go' | grep -v '/testdata/' | sed 's#/[^/]*$##; s#^[^/]*\.go$#.#' | sort -u)
           echo "vetting ${pkgs[*]-nothing}"
           if [ ${#pkgs[@]} -gt 0 ]; then go vet "${pkgs[@]}"; fi
+      # the goose check, the static guard tests that most often failed race and heavy minutes in, about 2 seconds once built
+      - name: Goose
+        run: scripts/goose.sh
 
   # lint, the chart checks and the generated files, the tests run in race and heavy below
   checks:

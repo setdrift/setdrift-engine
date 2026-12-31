@@ -38,6 +38,10 @@ jobs:
         with:
           # the Go version in go.mod, so CI and local builds match
           go-version-file: go.mod
+      # the goose check, the static tells that failed this job late, in seconds before any of it
+      - name: Goose
+        timeout-minutes: 3
+        run: scripts/goose.sh kind
       # kind at the version the Studio runs, kubectl, helm, jq and docker come with the runner
       - name: Install kind
         run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
