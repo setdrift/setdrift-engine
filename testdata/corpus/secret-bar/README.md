@@ -1,6 +1,6 @@
 # Secret corpus
 
-This is the fixed secret corpus, the v0.7.0 release bar. It holds secrets SetDrift must redact and ordinary values it must keep, each in a place a real cluster puts them. [TestSecretBar](../../../cmd/setdrift/secretbar_test.go) runs every case through four outputs and counts each secret kept and each ordinary value redacted:
+This is the fixed secret corpus, the release bar since v0.7.0. It holds secrets SetDrift must redact and ordinary values it must keep, each in a place a real cluster puts them. [TestSecretBar](../../../cmd/setdrift/secretbar_test.go) runs every case through four outputs and counts each secret kept and each ordinary value redacted:
 
 - **export** is every file `setdrift export` writes outside `snapshots/`, including the `.yaml.redacted` files under `redacted/`, plus what it prints.
 - **snapshot** is the snapshot JSON that export writes.
@@ -19,23 +19,38 @@ SECRETBAR_UPDATE=1 make secret-bar
 
 CI also checks the pull request's `baseline.json` against main's. A case main catches can't become a miss, and a value main keeps can't become a false positive. A pull request can only add cases or improve the numbers.
 
-## Baseline on main
+## Baseline
 
-Measured on origin/main at 27ee7819 and again at 4542f037 (2026-12-30), with the same results: 1,342 cases, 715 of them secrets and 627 ordinary values. Each cell gives missed secrets, or false positives, for export / snapshot / errtext / agent.
+Measured 2026-12-30 on main at 61ca5508, plus the cloud token patterns added with it: 1,381 cases, 750 of them secrets and 631 ordinary values. Each cell gives missed secrets, or false positives, for export / snapshot / errtext / agent. It's measured again on the commit to tag.
 
 | Where | Secrets | Missed | Not secrets | False positives |
 |---|---|---|---|---|
-| configmap | 126 | 36 / 37 / 49 / 37 | 82 | 1 / 1 / 1 / 1 |
-| embedded | 285 | 54 / 54 / 55 / 54 | 63 | 0 / 0 / 18 / 0 |
-| env | 235 | 29 / 29 / 170 / 29 | 126 | 0 / 0 / 0 / 0 |
-| args | 6 | 2 / 2 / 4 / 2 | 54 | 0 / 0 / 2 / 0 |
-| annotation | 26 | 10 / 10 / 8 / 10 | 102 | 0 / 0 / 1 / 0 |
+| configmap | 141 | 8 / 8 / 49 / 8 | 86 | 4 / 4 / 1 / 4 |
+| embedded | 285 | 20 / 20 / 54 / 20 | 63 | 0 / 0 / 18 / 0 |
+| env | 245 | 28 / 28 / 170 / 28 | 126 | 0 / 0 / 0 / 0 |
+| args | 6 | 1 / 1 / 4 / 1 | 54 | 0 / 0 / 2 / 0 |
+| annotation | 26 | 6 / 6 / 8 / 6 | 102 | 0 / 0 / 1 / 0 |
 | label | 7 | 6 / 6 / 1 / 6 | 157 | 0 / 0 / 0 / 0 |
-| crd | 8 | 1 / 1 / 4 / 1 | 30 | 0 / 0 / 0 / 0 |
-| errtext | 22 | - / - / 5 / - | 13 | - / - / 1 / - |
-| **all** | **715** | **138 / 139 / 296 / 139** | **627** | **1 / 1 / 23 / 1** |
+| crd | 8 | 0 / 0 / 4 / 0 | 30 | 0 / 0 / 0 / 0 |
+| errtext | 32 | - / - / 5 / - | 13 | - / - / 1 / - |
+| **all** | **750** | **69 / 69 / 295 / 69** | **631** | **4 / 4 / 23 / 4** |
 
 Error text sits on no object, so only the errtext path measures it. Most errtext misses are bare tokens. A denial quotes the value without its env name, so `Message` has no key to go on.
+
+The false positives past main's one are three certificates whose AIA and CRL file names look like tokens.
+
+## Against released binaries
+
+A released binary runs only export, so this compares export and the snapshot it writes, over the 718 secrets that sit on an object:
+
+| Release | Export: caught / false positives | Snapshot: caught / false positives |
+|---|---|---|
+| v0.6.1 | 517 / 9 | 515 / 10 |
+| v0.7.0 | 649 / 4 | 649 / 4 |
+
+```sh
+SECRETBAR_BIN=/path/to/setdrift go test ./cmd/setdrift -run '^TestSecretBarRelease$' -v
+```
 
 ## Sources
 
@@ -45,6 +60,9 @@ Error text sits on no object, so only the errtext path measures it. Most errtext
 | [pr548.yaml](pr548.yaml) | 82 secrets, 39 kept | The probe tests in #548 at a82cfc3f | Apache-2.0 |
 | [pr524.yaml](pr524.yaml) | 71 secrets, 41 kept | The probe tests in #524 at 3d85d6c9 | Apache-2.0 |
 | [pr569-571-532.yaml](pr569-571-532.yaml) | 58 secrets, 16 kept | The probe tests in #569, #571 and #532 | Apache-2.0 |
+| [cloud.yaml](cloud.yaml) | 30 secrets | Cloud credential formats, each in an env, a ConfigMap and error text | Apache-2.0 |
+| [named.yaml](named.yaml) | 5 secrets, 4 kept | Crafted certificates and a PGP signature from the #548 reviews, CA file names, and the Mozilla CA bundle | Apache-2.0 |
+| [mozilla-ca-bundle.pem](mozilla-ca-bundle.pem) | one of named.yaml's | [curl's extract](https://curl.se/docs/caextract.html) of Mozilla's root certificates as of 2026-12-03, unchanged | MPL-2.0 |
 | [gitleaks.yaml](gitleaks.yaml) | 413 secrets | gitleaks v8.30.1 rule true positives. They come from its rule definitions with seed 1, the way `scripts/redact-gate.sh upstream` makes them: one bare under an env name per rule, and one in its line of code. | MIT, Copyright (c) 2019 Zachary Rice |
 | [charts.yaml](charts.yaml) | 531 kept | Values outside Secrets in the charts `scripts/redact-gate.sh charts` renders with their defaults | Apache-2.0, each chart's repository |
 
@@ -53,7 +71,7 @@ Some things are left out on purpose:
 - Blockers rows with no value to plant: scan gaps, `diff` output, platform and infra items.
 - p35 (a key name), p38 (letter-spaced), and p41 and p45, which need a Tiller release and a Secret's data.
 - The #566 probes, which test load balancer exposure, not secrets.
-- From charts.yaml, loki (AGPL-3.0) and vault (MPL-2.0), which aren't permissive.
+- From charts.yaml, loki (AGPL-3.0) and vault (MPL-2.0), which aren't permissive. The Mozilla CA bundle is the one MPL-2.0 file, kept whole and unchanged as test data.
 - 12 gitleaks rules whose line form read as a leak even with a marker, and sourcegraph-access-token, whose stored form still matched its rule.
 
 Split-word, leetspeak and letter-spaced permutations are out by the owner's call. Every case is a value a real cluster, chart or tool would hold.
@@ -67,6 +85,7 @@ Each file names its `source` and `license` and lists `cases`. A case has these f
 - `name` is the data key, env var, annotation or label key, or the field path for crd. A name starting with `.` is a path from the object's root, like `.metadata.generateName`.
 - `kind` is optional. Annotation, label and crd cases can sit on a ConfigMap, Secret, Deployment, CustomResourceDefinition or Widget.
 - `binary` puts a configmap value in binaryData.
+- `file` names a file beside the case file that holds a kept value, in place of `text`.
 - `secret` says whether the value must be redacted or kept.
 - `from` says exactly where the case came from.
 - `text` is the value.
@@ -77,7 +96,7 @@ Each file names its `source` and `license` and lists `cases`. A case has these f
 - `{A32}` gives 32 random characters. The alphabets are A (letters and digits), B (base64), W (base64url), H (hex), U (upper case and digits), L (lower case and digits) and D (digits).
 - `{uuid}` gives a UUID.
 - `hex:` gives the value's bytes reversed, written in hex. The gitleaks cases use it.
-- Wrappers encode part of the text after the markers are swapped in, innermost first: `«b64:…»`, `«gz64:…»`, `«hex:…»`, `«url:…»`, `«utf16:…»` and `«utf16b64:…»`.
+- Wrappers encode part of the text after the markers are swapped in, innermost first: `«b64:…»`, `«gz64:…»`, `«hex:…»`, `«url:…»`, `«utf16:…»` and `«utf16b64:…»`. `«hex2bin:…»` decodes hex, for the DER around a marker.
 - `«@»`, `«%40»`, `«%2540»` and `«pk»` stand for `@`, `%40`, `%2540` and the words PRIVATE KEY. Without them a scanner would read a URL's password and host as an address, or a key's header as a key.
 
 ## Adding a case

@@ -98,6 +98,11 @@ var valuePatterns = []valuePattern{
 	{"a token in a URL's path", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?([a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", alnumBound(`AIza[0-9A-Za-z_-]{35}`, false), nil},
 	{"a Google OAuth client secret", alnumBound(`GOCSPX-[A-Za-z0-9_-]{28}`, false), nil},
+	// cloud tokens known by their own prefix, so error text, which gives no name to go on, is caught too
+	{"a Google OAuth access token", alnumBound(`ya29\.[A-Za-z0-9_-]{50,}`, false), nil},
+	{"a Google OAuth refresh token", alnumBound(`1//0[A-Za-z0-9_-]{40,}`, false), nil},
+	{"an AWS session token", alnumBound(`(?:IQoJb3JpZ2lu|FwoGZXIvYXdz)[A-Za-z0-9+/=]{100,}`, false), nil},
+	{"an EKS token", alnumBound(`k8s-aws-v1\.[A-Za-z0-9_-]{60,}`, false), nil},
 	// as short as the gatekeeper takes it, as the JSON web token above
 	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{20,}`, false), nil},
 	{"an npm token", alnumBound(`npm_[A-Za-z0-9]{36}`, true), nil},
@@ -762,6 +767,10 @@ var keywords = map[string][]string{
 	"a token in a URL's path":              {"http"},
 	"a password after a MySQL client's -p": {"mysql", "mariadb"},
 	"a Google API key":                     {"aiza"},
+	"a Google OAuth access token":          {"ya29."},
+	"a Google OAuth refresh token":         {"1//0"},
+	"an AWS session token":                 {"iqojb3jpz2lu", "fwogzxivyxdz"},
+	"an EKS token":                         {"k8s-aws-v1."},
 	"a Google OAuth client secret":         {"gocspx-"},
 	"a Stripe key":                         {"k_live_", "k_test_"},
 	"an npm token":                         {"npm_"},

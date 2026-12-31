@@ -4,6 +4,7 @@ package secretbar
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,58 @@ func TestLoad(t *testing.T) {
 		by[c.Source] = n
 	}
 	t.Logf("%d cases, secrets and not by source %v", len(cases), by)
+}
+
+// check that the cases the v0.7.1 bar names are in the corpus, so none can be dropped unseen
+func TestNamedCases(t *testing.T) {
+	cases, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := map[string]bool{}
+	for _, c := range cases {
+		secret[c.ID] = c.Secret
+	}
+	want := map[string]bool{"pr548-mozilla-ca-bundle": false, "named-ca-locator-microsoft": false, "named-ca-locator-digicert-g2": false, "named-ca-locator-digicert-g2-issuing": false}
+	for _, id := range []string{"cert-time", "cert-serial", "cert-ext-integer", "cert-ext-unparsed", "pgp-subpacket"} {
+		want["pr548-crafted-"+id] = true
+	}
+	for _, f := range []string{"azure-sas", "servicebus", "aws-asia", "aws-session", "gcp-ya29", "gcp-refresh", "gocspx", "dockerconfig", "eks-token", "aws-presigned"} {
+		for _, where := range []string{"env", "configmap", "errtext"} {
+			want["cloud-"+f+"-"+where] = true
+		}
+	}
+	for id, is := range want {
+		if got, ok := secret[id]; !ok || got != is {
+			t.Errorf("case %s: there %v, secret %v, want secret %v", id, ok, got, is)
+		}
+	}
+}
+
+// check that a case file's file field reads a kept value from beside it, and is refused for a secret, a path or a case with text too
+func TestLoadFile(t *testing.T) {
+	for name, c := range map[string]struct {
+		fields string
+		ok     bool
+	}{
+		"kept":      {"secret: false\n  file: ca.pem", true},
+		"secret":    {"secret: true\n  file: ca.pem\n  values: [\"{A8}\"]", false},
+		"a path":    {"secret: false\n  file: ../ca.pem", false},
+		"with text": {"secret: false\n  file: ca.pem\n  text: shop", false},
+		"missing":   {"secret: false\n  file: gone.pem", false},
+	} {
+		d := t.TempDir()
+		y := "source: s\nlicense: l\ncases:\n- id: a\n  where: configmap\n  name: ca.crt\n  from: f\n  " + c.fields + "\n"
+		for f, b := range map[string]string{"a.yaml": y, "ca.pem": "public"} {
+			if err := os.WriteFile(filepath.Join(d, f), []byte(b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := Load(d)
+		if (err == nil) != c.ok || c.ok && got[0].Text != "public" {
+			t.Errorf("%s: loaded %v, want %v", name, err == nil, c.ok)
+		}
+	}
 }
 
 // check that the corpus results of this tree do no worse than main's on any case main had, when SECRETBAR_MAIN names main's baseline.json

@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -79,6 +81,74 @@ func measureSecretBar(t *testing.T, cases []secretbar.Case) *secretbar.Results {
 	setClock(t, time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
 	res := secretbar.NewResults(cases)
 	in, out := t.TempDir(), t.TempDir()
+	// invoking writeSecretBar to write the case objects, its defined below
+	writeSecretBar(t, cases, in)
+
+	// invoking measureSecretExport for the export and snapshot paths, its defined below
+	measureSecretExport(t, cases, res, in, out, func(args ...string) (string, string, error) { return runCmd(t, args...) })
+
+	// the agent's capture, read from the same files, as protobuf JSON, each manifest a string as uplink sends it
+	capturer := &agent.Capturer{Collector: collect.FileSource{Dir: in}, ClusterName: "bar", Version: "v0.7.0-test"}
+	s, err := capturer.Capture(context.Background(), time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("capture: %s", redact.Scrub(err))
+	}
+	b, err := protojson.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	judgeSnapshot(t, res.Paths["agent"], cases, b)
+
+	// error text
+	for i, c := range cases {
+		judgeError(res.Paths["errtext"], c, i)
+	}
+	res.Sort()
+	return res
+}
+
+// check what a released setdrift binary, SECRETBAR_BIN its absolute path, keeps and flags on the corpus, so two releases can be compared
+// only export and the snapshot it writes can be run from a binary, error text and the agent's capture cant
+func TestSecretBarRelease(t *testing.T) {
+	bin := os.Getenv("SECRETBAR_BIN")
+	if bin == "" {
+		t.Skip("set SECRETBAR_BIN to a released setdrift binary")
+	}
+	cases, err := secretbar.Load(secretBarDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := secretbar.NewResults(cases)
+	in, out := t.TempDir(), t.TempDir()
+	writeSecretBar(t, cases, in)
+	measureSecretExport(t, cases, res, in, out, func(args ...string) (string, string, error) {
+		var stdout, stderr strings.Builder
+		cmd := exec.Command(bin, args...) // #nosec G204 -- the binary the person running the test named
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	})
+	res.Sort()
+	// writing the case by case results when asked, to compare two releases
+	if report := os.Getenv("SECRETBAR_REPORT"); report != "" {
+		if err := res.Write(report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"export", "snapshot"} {
+		caught := 0
+		for _, c := range cases {
+			if c.Secret && c.Where != "errtext" && !slices.Contains(res.Paths[path].Missed, c.ID) {
+				caught++
+			}
+		}
+		t.Logf("%s: %d secrets caught, %d missed, %d false positives", path, caught, len(res.Paths[path].Missed), len(res.Paths[path].Flagged))
+	}
+}
+
+// writeSecretBar writes each case's object to its own file in dir, checking each secret is in it to begin with
+func writeSecretBar(t *testing.T, cases []secretbar.Case, in string) {
+	t.Helper()
 	ns := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: " + secretbar.Namespace + "\n"
 	if err := os.WriteFile(filepath.Join(in, "0000-namespace.yaml"), []byte(ns), 0o600); err != nil {
 		t.Fatal(err)
@@ -100,9 +170,13 @@ func measureSecretBar(t *testing.T, cases []secretbar.Case) *secretbar.Results {
 			t.Fatal(err)
 		}
 	}
+}
 
+// measureSecretExport exports the case objects in dir in with run and judges the files and the snapshot JSON written to out
+func measureSecretExport(t *testing.T, cases []secretbar.Case, res *secretbar.Results, in, out string, run func(args ...string) (string, string, error)) {
+	t.Helper()
 	// export, the files it writes outside snapshots and what it prints
-	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "bar", "-o", out)
+	stdout, stderr, err := run("export", "--from-dir", in, "--cluster-name", "bar", "-o", out)
 	if err != nil {
 		t.Fatalf("export: %s", redact.Scrub(err))
 	}
@@ -151,25 +225,6 @@ func measureSecretBar(t *testing.T, cases []secretbar.Case) *secretbar.Results {
 		t.Fatal("export wrote no snapshot JSON")
 	}
 	judgeSnapshot(t, res.Paths["snapshot"], cases, snapshotJSON)
-
-	// the agent's capture, read from the same files, as protobuf JSON, each manifest a string as uplink sends it
-	capturer := &agent.Capturer{Collector: collect.FileSource{Dir: in}, ClusterName: "bar", Version: "v0.7.0-test"}
-	s, err := capturer.Capture(context.Background(), time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("capture: %s", redact.Scrub(err))
-	}
-	b, err := protojson.Marshal(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	judgeSnapshot(t, res.Paths["agent"], cases, b)
-
-	// error text
-	for i, c := range cases {
-		judgeError(res.Paths["errtext"], c, i)
-	}
-	res.Sort()
-	return res
 }
 
 // judge records what a path did to each case with an object, given the text all objects share and a function giving each object's text and decoded form

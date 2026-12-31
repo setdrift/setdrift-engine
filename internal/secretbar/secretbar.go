@@ -47,6 +47,8 @@ type Case struct {
 	Text string `json:"text"`
 	// Values are the shapes of the secrets in Text, and the secrets themselves once Load builds them
 	Values []string `json:"values,omitempty"`
+	// File is a file beside the case file holding the value, for public material too long to write inline, instead of Text
+	File string `json:"file,omitempty"`
 	// Source and License are the file's
 	Source  string `json:"-"`
 	License string `json:"-"`
@@ -86,6 +88,17 @@ func Load(dir string) ([]Case, error) {
 				return nil, fmt.Errorf("%s: case %s is there twice", filepath.Base(p), c.ID)
 			}
 			seen[c.ID] = true
+			// reading the value from its file, a case has one or the other, and a secret is never held in one
+			if c.File != "" {
+				if c.Text != "" || c.Secret || c.File != filepath.Base(c.File) {
+					return nil, fmt.Errorf("%s: case %s: file is for a kept value beside the case file, without text", filepath.Base(p), c.ID)
+				}
+				t, err := os.ReadFile(filepath.Join(dir, c.File)) // #nosec G304 -- the corpus's own files
+				if err != nil {
+					return nil, fmt.Errorf("%s: case %s: %w", filepath.Base(p), c.ID, err)
+				}
+				c.Text = string(t)
+			}
 			// invoking build to put the values in, its defined below
 			if err := build(&c); err != nil {
 				return nil, fmt.Errorf("%s: case %s: %w", filepath.Base(p), c.ID, err)
@@ -114,7 +127,7 @@ var (
 	// randomPart matches a {A32} part of a shape, or {uuid}
 	randomPart = regexp.MustCompile(`\{([A-Z])(\d+)\}|\{uuid\}`)
 	// wrapper matches an innermost «b64:text» wrapper, its groups are the encoding and the text
-	wrapper = regexp.MustCompile(`«(b64|gz64|hex|url|utf16|utf16b64):([^«»]*)»`)
+	wrapper = regexp.MustCompile(`«(b64|gz64|hex|hex2bin|url|utf16|utf16b64):([^«»]*)»`)
 	// tokens are the words a case file writes in place of text a secret scanner would read as a leak, an address after a password, or a key's header
 	tokens = strings.NewReplacer("«@»", "@", "«%40»", "%40", "«%2540»", "%2540", "«pk»", "PRIVATE KEY")
 )
@@ -229,6 +242,9 @@ func wrap(enc, text string) (string, error) {
 		return base64.StdEncoding.EncodeToString(b.Bytes()), nil
 	case "hex":
 		return hex.EncodeToString([]byte(text)), nil
+	case "hex2bin":
+		b, err := hex.DecodeString(text)
+		return string(b), err
 	case "url":
 		return url.QueryEscape(text), nil
 	case "utf16", "utf16b64":
