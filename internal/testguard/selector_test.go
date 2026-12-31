@@ -118,8 +118,8 @@ func TestSelectorEscapes(t *testing.T) {
 // readersList is where ci-test.sh and ci-readers.sh find the readers list, from the module root
 const readersList = ".github/ci/readers"
 
-// guard runs ci-readers.sh on one trace, a test of package own that opened each of opened, and gives back its exit error and output
-func guard(t *testing.T, readers, own string, opened ...string) (error, string) {
+// guard runs ci-readers.sh on one trace, a test of package own that opened each of opened, and gives back its output and exit error
+func guard(t *testing.T, readers, own string, opened ...string) (string, error) {
 	t.Helper()
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "ci-readers.sh"))
 	if err != nil {
@@ -159,7 +159,7 @@ func guard(t *testing.T, readers, own string, opened ...string) (error, string) 
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
 	out, err := cmd.CombinedOutput()
-	return err, string(out)
+	return string(out), err
 }
 
 // check that the guard fails a test that reads another package's source or folder unless the readers list names its package,
@@ -182,7 +182,7 @@ func TestReaderGuard(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err, out := guard(t, c.readers, c.own, c.opened...)
+			out, err := guard(t, c.readers, c.own, c.opened...)
 			if c.fail && (err == nil || !strings.Contains(out, "example.com/m/a reads another package's source")) {
 				t.Errorf("want a failure naming example.com/m/a, got %v:\n%s", err, out)
 			}
