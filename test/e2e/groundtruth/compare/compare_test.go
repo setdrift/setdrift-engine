@@ -1284,10 +1284,13 @@ func TestTargetFieldsComeFromTheCloud(t *testing.T) {
 
 // check a probe field with no source, or one that isnt known, fails every case's loading
 func TestUndeclaredSourceFailsLoading(t *testing.T) {
+	saved := Probes
+	t.Cleanup(func() { Probes = saved })
 	for _, o := range []Origin{"", "guessed"} {
+		Probes = maps.Clone(saved)
 		Probes["sd-test"] = Probe{Fields: map[string]Origin{"a": o}, Class: "pod"}
 		_, err := LoadCase(filepath.Join("..", "cases", "lb", "aks-bare", "case.yaml"), time.Now())
-		delete(Probes, "sd-test")
+		Probes = saved
 		if err == nil || !strings.Contains(err.Error(), "declares no known source") {
 			t.Errorf("a field declared %q loaded: %v", o, err)
 		}
