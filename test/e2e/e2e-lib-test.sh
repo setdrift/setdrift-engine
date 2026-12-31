@@ -1042,6 +1042,11 @@ expect "a restore run takes both of its slots at once, or none" sh_not slots "E2
 rm -rf "$scratch/slots/setdrift-e2e/locks/kind-slots/slot-3" "$scratch/slots/setdrift-e2e/locks/kind-slots/slot-1"
 : >"$scratch/up"
 expect "with two free it takes both, then its second cluster uses the one it kept" slots "E2E_KIND_RUN_SLOTS=2 e2e_kind_create --name pay && E2E_KIND_ROOM_SECONDS=0 e2e_kind_create --name pay-restore"
+# groundtruth/fake.sh's three stand-ins: the first takes all three slots, the next two use them, and a fourth cluster has none
+rm -rf "$scratch/slots"
+: >"$scratch/up"
+expect "a run of three clusters takes its slots at its first create" slots "E2E_KIND_RUN_SLOTS=3 e2e_kind_create --name aws && E2E_KIND_ROOM_SECONDS=0 E2E_KIND_RUN_SLOTS=0 e2e_kind_create --name azure && E2E_KIND_ROOM_SECONDS=0 E2E_KIND_RUN_SLOTS=0 e2e_kind_create --name gcp"
+expect "and then no slot is left" sh_not slots "E2E_KIND_ROOM_SECONDS=0 e2e_kind_create --name shop"
 expect "a cluster that needs more slots than the host has is refused at once" sh_not slots "E2E_KIND_CP_CPUS=8 e2e_kind_create --name big"
 # a mutex an ended run left behind, with no pid, older than the grace, is taken over
 rm -rf "$scratch/slots" && mkdir -p "$scratch/slots/setdrift-e2e/locks/kind-slots/.mutex" && touch -t 202001010000 "$scratch/slots/setdrift-e2e/locks/kind-slots/.mutex"

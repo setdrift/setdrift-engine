@@ -47,9 +47,17 @@ cleanup() {
 e2e_traps cleanup
 
 # each cloud's stand-in, made once, its kubeconfig named as the real fixture's context is, which the Azure guard checks
+# the ones still to make take their slots at the first create, one each, so the run never holds one while it waits for another
+up=$(kind get clusters 2>/dev/null || true)
+missing=0
+for c in aws azure gcp; do grep -qx "sd-gt-fake-$c" <<<"$up" || missing=$((missing + 1)); done
 for c in aws azure gcp; do
   name=sd-gt-fake-$c kc=$home/kube-$c
-  grep -qx "$name" <<<"$(kind get clusters 2>/dev/null)" || kind create cluster --name "$name" --image "$image" --wait 120s >&2
+  if ! grep -qx "$name" <<<"$up"; then
+    E2E_KIND_RUN_SLOTS=$missing e2e_kind_create --name "$name" --image "$image" --wait 120s >&2
+    # the later ones use the slots the first took
+    missing=0
+  fi
   kind get kubeconfig --name "$name" >"$kc"
   [[ $c != azure ]] || kubectl --kubeconfig "$kc" config rename-context "kind-$name" "${FIXTURE_AZURE_CLUSTER:-setdrift-fixture}" >/dev/null
   # the agent's image, which the planted Pod runs too on every cluster, goes in by ctr, since kind load fails on a multi-platform image whose other

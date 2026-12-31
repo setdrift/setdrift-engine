@@ -39,7 +39,7 @@ if [ -n "${ACCESS_KUBECONFIG:-}" ]; then
   export KUBECONFIG=$ACCESS_KUBECONFIG
 else
   export KUBECONFIG=$work/kubeconfig
-  kind create cluster --name "$name" --wait 120s
+  e2e_kind_create --name "$name" --wait 120s
 fi
 
 fails=0
@@ -88,7 +88,7 @@ twice() {
 
 # the released image has no role syncer, so the first part runs without it; the last part builds this checkout's image for the syncer's cases
 install() {
-  helm "$1" setdrift-agent "$chart" -n "$ns" --set destination.type=dir --set clusterName=acme --set image.tag="$tag" \
+  helm "$1" setdrift-agent "$chart" -n "$ns" -f "$e2e_capped_values" --set destination.type=dir --set clusterName=acme --set image.tag="$tag" \
     --set rbac.syncRoles=false --set rbac.renderedGroupsOnly=true "${@:2}" >/dev/null
 }
 
@@ -319,7 +319,7 @@ mkdir -p "$work/ctx/linux/$arch"
 cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_NOTICES" "$work/ctx/"
 docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/agent/Dockerfile" -t "$image" "$work/ctx" >/dev/null
 kind load docker-image "$image" --name "$(kubectl config current-context | sed 's/^kind-//')" >/dev/null
-allowed "install with the role syncer, its hook Job admitted" helm install setdrift-agent "$chart" -n "$ns" --set destination.type=dir --set clusterName=acme \
+allowed "install with the role syncer, its hook Job admitted" helm install setdrift-agent "$chart" -n "$ns" -f "$e2e_capped_values" --set destination.type=dir --set clusterName=acme \
   --set image.repository=setdrift.local/agent --set image.tag=access --set image.pullPolicy=Never --set capture.settle=5s --wait --timeout 170s
 allowed "the hook Job wrote setdrift-agent-crds" kubectl get clusterrole setdrift-agent-crds
 allowed "a run made by hand from the CronJob" kubectl -n "$ns" create job --from=cronjob/setdrift-agent-roles setdrift-agent-roles-manual

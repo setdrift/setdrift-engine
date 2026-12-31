@@ -18,6 +18,8 @@ import (
 var capsExempt = map[string]string{
 	// sizing.sh measures the agent under the limits it is given, none among them, to size the chart; its one node is capped instead
 	"sizing.sh": "it measures the agent under varied limits",
+	// footprint-kind.sh records the chart's own requests beside what the agent uses, to check the chart's sizing; kind.sh's capped nodes bound it
+	"footprint-kind.sh": "it measures the chart's own requests and limits",
 }
 
 // kindCreate and dockerRun find the calls that make test containers, as words anywhere in a call
@@ -63,6 +65,7 @@ func scanCaps(t *testing.T, srcs map[string]string) *capScan {
 		if err != nil {
 			t.Fatal(err)
 		}
+		charts := chartVars(file)
 		var fn []string
 		syntax.Walk(file, func(n syntax.Node) bool {
 			if n == nil {
@@ -73,7 +76,7 @@ func scanCaps(t *testing.T, srcs map[string]string) *capScan {
 			case *syntax.FuncDecl:
 				fn = append(fn, n.Name.Value)
 			case *syntax.CallExpr:
-				s.call(f, fn, n)
+				s.call(f, fn, charts, n)
 			}
 			if _, ok := n.(*syntax.FuncDecl); !ok {
 				fn = append(fn, "")
@@ -94,8 +97,36 @@ func inside(fn []string) string {
 	return ""
 }
 
+// chartVars returns the variables a script sets to a path of charts/setdrift-agent, like chart=$root/charts/setdrift-agent
+func chartVars(file *syntax.File) []string {
+	var vars []string
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if a, ok := n.(*syntax.Assign); ok && a.Name != nil && a.Value != nil && strings.Contains(printed(a.Value), "charts/setdrift-agent") {
+			vars = append(vars, a.Name.Value)
+		}
+		return true
+	})
+	return vars
+}
+
+// namesChart succeeds when a word names charts/setdrift-agent, as a path or by a variable chartVars found
+func namesChart(w string, charts []string) bool {
+	if strings.Contains(w, "charts/setdrift-agent") {
+		return true
+	}
+	for _, v := range charts {
+		if regexp.MustCompile(`\$(\{` + v + `\}|` + v + `\b)`).MatchString(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// helmNoPods are the helm commands that name a chart but make no pods
+var helmNoPods = []string{"template", "lint", "show", "package", "pull", "uninstall", "dependency", "push", "verify"}
+
 // call checks one call against both rules
-func (s *capScan) call(f string, fn []string, c *syntax.CallExpr) {
+func (s *capScan) call(f string, fn []string, charts []string, c *syntax.CallExpr) {
 	words := make([]string, len(c.Args))
 	for i, a := range c.Args {
 		words[i] = printed(a)
@@ -114,10 +145,17 @@ func (s *capScan) call(f string, fn []string, c *syntax.CallExpr) {
 	if seg := uncappedRun(text); seg != "" {
 		s.bad = append(s.bad, f+": docker run or create without --cpus and --memory: "+seg)
 	}
-	if len(words) == 0 || words[0] != "helm" || !slices.ContainsFunc(words, func(w string) bool { return strings.Contains(w, "charts/setdrift-agent") }) {
+	// any helm command on the chart but those that make no pods, so helm upgrade alone and helm "$1" count as installs,
+	// as the command or behind a wrapper like allowed or check
+	h := slices.Index(words, "helm")
+	if h < 0 {
 		return
 	}
-	if !slices.Contains(words, "install") && !slices.Contains(words, "--install") {
+	words = words[h:]
+	if !slices.ContainsFunc(words, func(w string) bool { return namesChart(w, charts) }) {
+		return
+	}
+	if slices.ContainsFunc(words, func(w string) bool { return slices.Contains(helmNoPods, w) }) {
 		return
 	}
 	s.install++
@@ -194,6 +232,14 @@ func TestCapRulesCatchUncapped(t *testing.T) {
 		{`helm upgrade --install acme "$root/charts/setdrift-agent" -n setdrift -f "$e2e_capped_values" --set clusterName=acme`, false},
 		{`helm --kube-context "$context" install setdrift-agent "$e2e_root/charts/setdrift-agent" -f "$values"`, true},
 		{`helm template acme "$root/charts/setdrift-agent"`, false},
+		{"chart=$root/charts/setdrift-agent\nhelm install setdrift-agent \"$chart\" -n setdrift", true},
+		{"chart=$root/charts/setdrift-agent\nhelm \"$1\" setdrift-agent \"${chart}\" -n setdrift", true},
+		{"chart=$root/charts/setdrift-agent\nhelm install setdrift-agent \"$chart\" -f \"$e2e_capped_values\"", false},
+		{"chart=$root/charts/setdrift-agent\nhelm uninstall setdrift-agent -n setdrift", false},
+		{"chart_dir=$root/charts\nhelm install shop \"$chart_dir/shop\"", false},
+		{`helm upgrade acme "$work/charts/setdrift-agent" -n setdrift`, true},
+		{`allowed "install" helm install setdrift-agent "$root/charts/setdrift-agent" -n setdrift`, true},
+		{`check "install" helm install setdrift-agent "$root/charts/setdrift-agent" -f "$e2e_capped_values"`, false},
 	} {
 		s := scanCaps(t, map[string]string{"e2e-lib.sh": lib, "row.sh": c.src})
 		if got := len(s.bad) > 0; got != c.want {
