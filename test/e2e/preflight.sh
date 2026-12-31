@@ -72,7 +72,10 @@ aks() {
   [[ $(az group show --subscription "$sub" --name setdrift-e2e-testing-rg --query 'tags."setdrift-e2e-rg"' -o tsv 2>/dev/null) == true ]] ||
     problem "setdrift-e2e-testing-rg is missing or not tagged setdrift-e2e-rg=true"
   # every provider the engine run needs must be registered, registering one is a subscription change for the owner
-  for ns in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage Microsoft.ManagedIdentity; do
+  # a split run (split-steps.sh) also pushes this checkout's images to a registry of its own
+  local providers=(Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage Microsoft.ManagedIdentity)
+  [[ ${E2E_STEPS:-} != */split-steps.sh ]] || providers+=(Microsoft.ContainerRegistry)
+  for ns in "${providers[@]}"; do
     state=$(az provider show --subscription "$sub" --namespace "$ns" --query registrationState -o tsv 2>/dev/null || true)
     [[ $state == Registered ]] || problem "provider $ns is ${state:-unreadable}, the owner registers it: az provider register --namespace $ns"
   done

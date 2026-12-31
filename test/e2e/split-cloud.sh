@@ -8,6 +8,7 @@
 # each cloud has its own settings, AWS_PROFILE for EKS, AZURE_SUBSCRIPTION for AKS, GCP_PROJECT for GKE
 # AKS runs Cilium (AKS_NETWORK_POLICY, cilium by default), GKE Dataplane V2, EKS Auto Mode's network policy controller, which the steps turn on
 # SPLIT_FROM and SPLIT_UPGRADE_TO default to 1.36 and 1.37
+# the agent and gatekeeper are this checkout's, built here and pushed to a registry of the run's own, see split-images.sh; the build needs docker with buildx, or SPLIT_BUILDX
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -16,6 +17,13 @@ usage() { echo "usage: $0 <eks|aks|gke>" >&2; exit 2; }
 export E2E_STEPS=$here/split-steps.sh
 export SPLIT_UPGRADE_TO=${SPLIT_UPGRADE_TO:-1.37}
 from=${SPLIT_FROM:-1.36}
+
+# the run installs the agent and gatekeeper of this checkout, built here before any cluster is made, so a broken build costs nothing
+e2e_root=$(cd "$here/../.." && pwd)
+declare -F say >/dev/null || say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+# shellcheck source=split-images.sh
+source "$here/split-images.sh"
+split_images_build
 
 case $1 in
   aks)
@@ -33,6 +41,8 @@ case $1 in
     # every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
     e2e_bound_clis 120
     export E2E_CLUSTER=setdrift-e2e-split E2E_VERSION=$from
+    # the run's id, which names its registry
+    run=$(date -u +%m%d%H%M%S)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
     # shellcheck disable=SC2034 # read by split-steps.sh
     distribution=eks
     # the folder of the run for its teardown snapshot
@@ -48,6 +58,8 @@ case $1 in
         e2e_min_uptime
         e2e_snapshot
       fi
+      # checking if the steps made something of their own, the run's registry, if so it goes before the cluster
+      if declare -F steps_cleanup >/dev/null; then steps_cleanup || rc=1; fi
       say "deleting cluster $E2E_CLUSTER"
       "$here/cluster.sh" down >&2 || say "WARNING: deleting $E2E_CLUSTER failed, run: E2E_CLUSTER=$E2E_CLUSTER make e2e-down"
       say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"

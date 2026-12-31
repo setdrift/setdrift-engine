@@ -205,6 +205,8 @@ cleanup() {
     e2e_snapshot
   fi
   say "deleting what run $run made in $rg"
+  # checking if the steps made something of their own, like split-steps.sh's registry, if so it goes first, while the cluster that uses it is still there
+  if declare -F steps_cleanup >/dev/null; then steps_cleanup || left="$left"$'\n'"what the steps of $E2E_STEPS made, see the warnings above"; fi
   # finding the role assignments of the identity on the cluster, the recorded one and any made before a stop cut the recording short
   ids=$assignment
   # a failed read isnt no assignments, the identity then stays so they can still be found by it, and the run fails
