@@ -65,11 +65,31 @@ type Object struct {
 	// who wrote the object and when, kept by the normalizer when it removes metadata.managedFields from the manifest, for the snapshot's field_managers
 	FieldManagers []*snapshotv1alpha1.FieldManager
 
+	// PlatformManagers are the field managers of the platform that created an object someone changed since, and the cluster's own components that wrote it, provenance sets them with its PLATFORM_OBJECT_CHANGED finding
+	// normalize removes the fields only they own, so the export carries the change alone, not the platform's object, which a new cluster's platform makes itself
+	// nil when the object isnt the platform's or the change cant be told apart from the platform's writes, then its kept whole, its never written to a snapshot
+	PlatformManagers map[string]bool
+
+	// Edit is the change someone made to a platform's object, provenance sets it with its PLATFORM_OBJECT_CHANGED finding, nil otherwise, its never written to a snapshot
+	Edit *PlatformEdit
+
 	// metadata.managedFields parsed once, taken out of the manifest by CompactManagedFields
 	// as decoded JSON they take more memory than the rest of most objects, and every reader parsed them again
 	managedFields []metav1.ManagedFieldsEntry
 	// true once CompactManagedFields moved them, GetManagedFields and SetManagedFields use managedFields from then on
 	compacted bool
+}
+
+// PlatformEdit is a change someone made to a platform's object after the platform created it
+type PlatformEdit struct {
+	// Platform names the platform as a platform's provenance does, like eks, kubeadm or kubernetes
+	Platform string
+	// Changers are the field managers that changed it
+	Changers []string
+	// Unknown are the changers whose change cant be told from the platform's own write, held back whatever its age, the rule that found them adds the finding saying why
+	Unknown []string
+	// Cleared tells that the object had no managedFields, so who changed it isnt known, on a live capture its asked about, the object stays the platform's
+	Cleared bool
 }
 
 // OwnerStatus says what happened to a controller owner that is not in the collected objects
@@ -264,6 +284,21 @@ func WithCaptureTime(ctx context.Context, t time.Time) context.Context {
 func CaptureTime(ctx context.Context) (time.Time, bool) {
 	t, ok := ctx.Value(captureTimeKey{}).(time.Time)
 	return t, ok && !t.IsZero()
+}
+
+// serverTimeKey is the context key the API server's time is stored under
+type serverTimeKey struct{}
+
+// WithServerTime takes a context of a capture read from a cluster and the API server's time at its end, from its responses' Date header, zero when it gave none, and gives back a context carrying it
+// a stage comparing the server's own timestamps, like managedFields write times, compares them with it rather than with this machine's clock alone, which can be off
+func WithServerTime(ctx context.Context, t time.Time) context.Context {
+	return context.WithValue(ctx, serverTimeKey{}, t)
+}
+
+// ServerTime takes a context and gives back the time WithServerTime set, zero when the server gave none, and whether it was set, meaning the capture was read from a cluster
+func ServerTime(ctx context.Context) (time.Time, bool) {
+	t, ok := ctx.Value(serverTimeKey{}).(time.Time)
+	return t, ok
 }
 
 // readScopeKey is the context key the read scope is stored under, its own type so no other package's key can collide with it

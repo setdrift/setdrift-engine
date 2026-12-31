@@ -48,8 +48,13 @@ source "$gt_lib/lanes.sh"
 source "$gt_lib/findings.sh"
 # every cloud call of the run and its sweep gets a deadline, a gcloud delete waits for its operation, so 600s
 e2e_bound_clis 600
+# shellcheck source=lib/capture.sh
+source "$gt_lib/capture.sh"
 
 cloud=all phase="" glob="" gt_run="" dry=0 release=0 credit=""
+# the run's flags and start, which the capture records
+gt_args=("$@")
+gt_started=$(date +%s)
 while (($#)); do
   case $1 in
     --cloud) cloud=$2; shift 2 ;;
@@ -88,6 +93,11 @@ else
   gt_work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$gt_run}
 fi
 mkdir -p "$gt_work"
+gt_work=$(cd "$gt_work" && pwd -P)
+# the marker of a run folder, ../rescrub.sh rewrites only a folder that holds it
+: >>"$gt_work/.setdrift-e2e-run"
+# what the capture of an earlier harness left raw in any run folder goes first, see lib/capture.sh
+gt_cap_old_raw "${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e" || { say "FAILED: couldnt remove what an earlier run left raw in ${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e"; exit 1; }
 cases=$here/cases
 gt=$gt_work/gt
 setdrift=$root/bin/setdrift
@@ -95,6 +105,9 @@ say "run $gt_run, its folder $gt_work"
 
 say "building gt"
 (cd "$root" && go build -o "$gt" ./test/e2e/groundtruth/compare/cmd/gt)
+# the capture's redactor, SetDrift's own redaction, which every captured read goes through, see lib/capture.sh
+gt_redact=$gt_work/capture-redact
+(cd "$root" && go build -o "$gt_redact" ./test/e2e/capture-redact)
 "$gt" validate --cases "$cases"
 
 say "checking the oracle reads nothing of setdrift's tables, and every family has a case or a dated waiver"
@@ -111,8 +124,6 @@ if ((dry)); then
   if [[ -n ${GT_WORK:-} ]]; then say "the plan is in $gt_work/plan.jsonl"; else say "the plan is above, its folder is removed, set GT_WORK to keep it"; fi
   exit 0
 fi
-
-[[ ${GT_OWNER_OK:-} == 1 ]] || { say "REFUSED: a real run bills the clouds, set GT_OWNER_OK=1 once the owner has said yes to this run"; exit 1; }
 
 # a lane keeps its fixture since testclusters.sh never downs a cluster while a test holds its lock testcluster-<cloud>-fixture,
 # it reads the lock again and takes it around down, testclusters-test.sh checks both and CI runs it
@@ -141,6 +152,33 @@ gt_kubeconfig() {
     esac
   fi
 }
+
+# gt_fake_ok checks a fake run, fake.sh's, can reach no cloud, each cloud CLI on PATH is fake/cloud.py's and each kubeconfig a cluster on this host
+gt_fake_ok() {
+  local t c cl kc var server re='^https://(127\.0\.0\.1|localhost)(:[0-9]+)?/?$'
+  [[ -z ${GT_OWNER_OK:-} ]] || { say "REFUSED: GT_FAKE=1 and GT_OWNER_OK are both set, a run is fake or real"; return 1; }
+  for t in az aws gcloud dig curl; do
+    [[ $(type -P "$t") == "$here/fake/bin/$t" ]] || { say "REFUSED: GT_FAKE=1 but $t on PATH is $(type -P "$t" || echo nothing), not $here/fake/bin/$t"; return 1; }
+  done
+  for c in aws azure gcp; do
+    for cl in fixture auto-mode autopilot; do
+      kc=$(gt_kubeconfig "$c" "$cl")
+      [[ -n $kc ]] || continue
+      server=$(kubectl --kubeconfig "$kc" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null) || server=""
+      [[ $server =~ $re ]] || { say "REFUSED: GT_FAKE=1 but the $c $cl kubeconfig $kc points at ${server:-nothing}, not a cluster on this host"; return 1; }
+    done
+    var=GT_KUBECONFIG_$(gt_upper "$c")_FIXTURE
+    [[ -n ${!var:-} ]] || { say "REFUSED: GT_FAKE=1 needs $var, never the real fixture's kubeconfig"; return 1; }
+  done
+}
+
+# a fake run, fake.sh's, calls no cloud, a real run bills them and needs the owner's yes
+if [[ ${GT_FAKE:-} == 1 ]]; then
+  gt_fake_ok || exit 1
+  say "a fake run, no cloud is called, its facts say the harness ran and are never evidence"
+else
+  [[ ${GT_OWNER_OK:-} == 1 ]] || { say "REFUSED: a real run bills the clouds, set GT_OWNER_OK=1 once the owner has said yes to this run"; exit 1; }
+fi
 
 # AWS runs on the fixture's own named profile, never the default chain, and never as the account's root user
 if [[ $cloud == all || $cloud == aws ]] && [[ -f $(gt_kubeconfig aws fixture) || -n ${GT_KUBECONFIG_AWS_AUTO_MODE:-} ]]; then
@@ -247,6 +285,14 @@ cleanup() {
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   gt_lanes_stop || { say "FAILED: a lane of run $gt_run wouldnt stop"; rc=1; }
+  # everything that could explain a failure is captured before any delete or sweep, see lib/capture.sh, and a capture that fails never stops the cleanup
+  if ((locked)); then
+    say "capturing run $gt_run in $gt_work/capture before anything is deleted"
+    gt_capture_run || say "WARNING: the capture of run $gt_run failed, see $gt_work/capture/manifest.json"
+  fi
+  # the redactor hides every file it wrote again with every value the run saw, and ends, see lib/capture.sh
+  gt_cap_unserve || { say "FAILED: the redactor didnt end cleanly, see $gt_work/redactor.log"; rc=1; }
+  rmdir "${gt_sock_dir:-/nonexistent}" 2>/dev/null || true
   # the agent's snapshots from before this show the run's namespaces, so the findings check counts none of them
   begun=$(date +%s)
   if ((locked)); then
@@ -284,6 +330,12 @@ locked=0
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# the capture's redactor runs as one server for the rest of the run, holding what the run knows in memory alone, see lib/capture.sh,
+# its socket in a private folder short enough for a socket's path, the values the run planted read from the descriptor GT_KNOWN_FD names, see fake.sh
+gt_sock_dir=$(mktemp -d "${TMPDIR:-/tmp}/gtr.XXXXXX")
+((${#gt_sock_dir} < 80)) || { rmdir "$gt_sock_dir"; gt_sock_dir=$(mktemp -d /tmp/gtr.XXXXXX); }
+chmod 700 "$gt_sock_dir"
+gt_cap_serve "$gt_sock_dir/redact.sock" || { say "FAILED: the capture's redactor didnt start, see $gt_work/redactor.log"; exit 1; }
 for c in $clouds; do
   e2e_lock "testcluster-$c-fixture"
   gt_locks+=("$e2e_lock_dir")
@@ -291,7 +343,11 @@ done
 locked=1
 e2e_stay_awake
 # listing setdrift-fixture's node resource group before any lane applies anything, so the run leaves it as it found it
-if [[ " $clouds " == *" azure "* ]]; then gt_az_start || exit 1; fi
+# the Azure guard reads the fixture's kubeconfig for every check, set once here so no guard call runs without it
+if [[ " $clouds " == *" azure "* ]]; then
+  gt_az_kubeconfig=$(gt_kubeconfig azure fixture)
+  gt_az_start || exit 1
+fi
 
 # gt_profile takes a target and the folder to write in, and prints the target profile it needs, empty when --to is enough
 # a variant, or a target on the source's own platform, needs one, translate says so
@@ -386,7 +442,16 @@ gt_case() {
   fi
   gt_slots_take "$id" "${slots[@]}" || { gt_vcpu_give "$id"; return 1; }
   local rc=0
+  gt_mark "$dir" start
   gt_case_body "$item" "$dir" || rc=$?
+  # a case that failed is captured whole before its namespaces go, so its failure can be diagnosed from the capture alone
+  # judged is marked only once its capture finished, so a case stopped mid-capture, or whose capture failed, is captured again in the run's cleanup
+  local captured=0
+  gt_mark "$dir" body "$rc"
+  if ((rc != 0)) || jq -es 'any(.[]; .status != "pass" and .status != "skipped" and .status != "declared-loss")' "$dir/results.jsonl" >/dev/null 2>&1; then
+    gt_capture_case "$id" "$dir" || { captured=1; say "WARNING: the capture of $id failed, see $gt_work/capture/items.jsonl, the run's cleanup captures it again"; }
+  fi
+  ((captured != 0)) || gt_mark "$dir" judged "$rc"
   gt_case_end "$id" "$dir" || rc=1
   return "$rc"
 }
@@ -451,12 +516,19 @@ gt_case_body() {
   export GT_AWS_PROBE_CLUSTER="" GT_GCP_PROBE_CLUSTER="" GT_AZURE_PROBE_CLUSTER=""
   [[ $cluster == fixture ]] || export "GT_$(gt_upper "$cloud")_PROBE_CLUSTER=${!nvar:-}"
   echo "$cloud $kc $ns" >>"$dir/namespaces"
+  # a source that failed, to apply, export or probe, fails the case whatever the targets build, so no probe waits on what was never applied,
+  # its first error is kept, and its runs are translated, which costs nothing, but never applied on a target, which bills
+  local applied=1 exported=1
   if ! gt_apply "$kc" "$ns" "$manifest" >>"$dir/apply.log" 2>&1; then
+    applied=0
+    gt_mark "$dir" source-apply 1
     gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "applying the source manifest failed, see $dir/apply.log"
   elif [[ $after != true ]]; then
+    gt_mark "$dir" source-apply
     gt_probe "$cloud" "$probe" "$kc" "$ns" "$object" "$dl" "$dir/source.json" "$id" source "" "$manifest" || true
+    gt_mark "$dir" source-probe
   fi
-  local exported=1 scope
+  local scope
   rm -rf "$dir/export"
   # the scope is one flag and its namespace, or nothing for the whole cluster, so its left unquoted
   # shellcheck disable=SC2086
@@ -466,10 +538,15 @@ gt_case_body() {
   # an API server that didnt answer is retried, with the export's folder cleared each try, any other export error fails the case, see e2e_sd
   elif ! e2e_sd e2e_fresh "$dir/export" "$setdrift" export --kubeconfig "$kc" $scope -o "$dir/export" >"$dir/export.log" 2>&1; then
     exported=0
-    gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "setdrift export failed, see $dir/export.log"
-  elif [[ $after == true ]]; then
+    ((applied == 0)) || gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "setdrift export failed, see $dir/export.log"
+  elif [[ $after == true ]] && ((applied)); then
+    gt_mark "$dir" export
     gt_probe "$cloud" "$probe" "$kc" "$ns" "$object" "$dl" "$dir/source.json" "$id" source "" "$manifest" || true
+    gt_mark "$dir" source-probe
   fi
+  gt_mark "$dir" export-done "$((1 - exported))"
+  local src_ok=1
+  jq -e '(.error // "") == ""' "$dir/source.json" >/dev/null 2>&1 || src_ok=0
   if [[ $(jq '(.runs // []) | length' <<<"$item") == 0 ]]; then
     local exp=$dir/export.txt
     : >"$exp"
@@ -496,11 +573,17 @@ gt_case_body() {
     nvar=GT_NAME_$(gt_upper "$tcloud")_$(gt_upper "$tcluster")
     [[ $tcluster == fixture ]] || export "GT_$(gt_upper "$tcloud")_PROBE_CLUSTER=${!nvar:-}"
     echo "$tcloud $tkc $tns" >>"$dir/namespaces"
-    if ! tdir=$(gt_translate "$dir" "$run" "$args"); then
+    if ((!exported)); then
+      tdir=""
+      gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "not translated, the source's export failed"
+    elif ! tdir=$(gt_translate "$dir" "$run" "$args"); then
       gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "$tdir"
+    elif ((!src_ok)); then
+      gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "translated but not applied, the source failed, see $dir/source.json"
     elif ! gt_apply_overlay "$tkc" "$tdir" "$ns" "$tns" "$tprobe" >>"$dir/apply.log" 2>&1; then
       gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "applying the translation failed, see $dir/apply.log"
     else
+      gt_mark "$dir" "$key translated-applied"
       gt_probe "$tcloud" "$tprobe" "$tkc" "$tns" "$object" "$tdl" "$tfact" "$id" target "$key" "$manifest" || true
       # the storage-provision probe had the fixture build a disk, so before the judge its diagnostics are kept, the Pod and the claim deleted,
       # and the disk read again, its teardown written into the fact, see gt_az_provision_end in lib/probe-azure.sh
@@ -509,6 +592,7 @@ gt_case_body() {
           say "FAILED: the teardown of $object in $tns, see $tfact.diagnostics and $dir/apply.log"
       fi
     fi
+    gt_mark "$dir" "$key target-probe"
     local readme=""
     [[ -f $tdir/README.md ]] && readme=$tdir/README.md
     "$gt" judge --cases "$cases" --run "$gt_run" --case "$id" --source "$dir/source.json" --target "$tfact" --key "$key" \
