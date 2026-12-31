@@ -85,6 +85,13 @@ func shellVariable(w string) bool {
 	return capsVariable.MatchString(w) && secretName(w[1:])
 }
 
+// wholeVariable matches a word thats only a shell variable, $VAR or ${VAR}, a ) closing the command it sits in may follow
+var wholeVariable = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=?+][^{}]*)?\})\)*$`)
+
+// shellReference tells if the password a command or statement takes is read from a shell variable of any name, like docker login -p $PASS or "${AUTH}"
+// only where the place says its a command or statement, a value under a name is judged by shellVariable above
+func shellReference(w string) bool { return wholeVariable.MatchString(w) }
+
 // shellBreak tells if r splits the words of a command line, a space, a tab, or ; & and |
 func shellBreak(r rune) bool { return r == ' ' || r == '\t' || r == ';' || r == '&' || r == '|' }
 

@@ -132,6 +132,37 @@ func (c gridCell) key(reader string) string {
 	return fmt.Sprintf("%s | %s | %s | %s | wrap %q | %s", c.place.container, c.place.separator, name, c.value.shape, c.wrap, reader)
 }
 
+// gridCellOf builds the cell of one value in one place
+func gridCellOf(p gridPlace, name string, v gridValue, w string) gridCell {
+	written := w + v.value + w
+	form := strings.ReplaceAll(p.form, "{N}", name)
+	text := strings.ReplaceAll(form, "{X}", written)
+	leak := v.leak
+	if leak == "" {
+		leak = v.value
+	}
+	c := gridCell{place: p, name: name, value: v, wrap: w, text: text, leak: leak}
+	meta := map[string]any{"name": "shop", "namespace": "shop"}
+	switch {
+	case p.args:
+		var args []any
+		// adding each item of the args
+		for _, a := range strings.Split(text, "||") {
+			args = append(args, a)
+		}
+		c.text = strings.ReplaceAll(text, "||", " ")
+		c.obj = map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta, "spec": map[string]any{"template": map[string]any{
+			"metadata": map[string]any{}, "spec": map[string]any{"containers": []any{map[string]any{"name": "api", "image": "ghcr.io/acme/shop:1.0", "args": args}}}}}}
+	case strings.HasPrefix(text, "annotation:"):
+		c.text = strings.TrimPrefix(text, "annotation:")
+		meta["annotations"] = map[string]any{"shop.example.com/notes": c.text}
+		c.obj = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{"mode": "debug"}}
+	default:
+		c.obj = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{"app.conf": text}}
+	}
+	return c
+}
+
 // gridCells builds every cell, a value whose shape a form cant hold, like a URL as a flag in args with a wrap, is left out
 func gridCells() []gridCell {
 	var out []gridCell
@@ -147,33 +178,7 @@ func gridCells() []gridCell {
 					wraps = []string{""}
 				}
 				for _, w := range wraps {
-					written := w + v.value + w
-					form := strings.ReplaceAll(p.form, "{N}", name)
-					text := strings.ReplaceAll(form, "{X}", written)
-					leak := v.leak
-					if leak == "" {
-						leak = v.value
-					}
-					c := gridCell{place: p, name: name, value: v, wrap: w, text: text, leak: leak}
-					meta := map[string]any{"name": "shop", "namespace": "shop"}
-					switch {
-					case p.args:
-						var args []any
-						// adding each item of the args
-						for _, a := range strings.Split(text, "||") {
-							args = append(args, a)
-						}
-						c.text = strings.ReplaceAll(text, "||", " ")
-						c.obj = map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta, "spec": map[string]any{"template": map[string]any{
-							"metadata": map[string]any{}, "spec": map[string]any{"containers": []any{map[string]any{"name": "api", "image": "ghcr.io/acme/shop:1.0", "args": args}}}}}}
-					case strings.HasPrefix(text, "annotation:"):
-						c.text = strings.TrimPrefix(text, "annotation:")
-						meta["annotations"] = map[string]any{"shop.example.com/notes": c.text}
-						c.obj = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{"mode": "debug"}}
-					default:
-						c.obj = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{"app.conf": text}}
-					}
-					out = append(out, c)
+					out = append(out, gridCellOf(p, name, v, w))
 				}
 			}
 		}
@@ -274,6 +279,74 @@ func TestSecretGrid(t *testing.T) {
 		}
 	}
 	t.Logf("secret grid: %d cells x %d readers = %d, %d kept on purpose, %d kept that must be hidden", len(cells), len(gridReaders), len(cells)*len(gridReaders), accepted, failed)
+}
+
+// gridVariables are the ways a command reads a shell variable, none holds a secret
+var gridVariables = []string{"$PASS", "$AUTH", "$pass", "$DbPass", "${PASS}", "${REDIS_AUTH}", "${PASS:-}", `"$PASS"`, `"${AUTH}"`}
+
+// gridReads are the places a variable must be kept in, a tool's flag, a SQL statement and a YAML block
+var gridReads = []string{"docker login", "redis-cli", "mysql -p", "sshpass", "identified by", "folded block", "literal block"}
+
+// gridDrops tells if the cell is one main already hides in a line of text, after a credential's key, a short flag or a resource's name, so only the other readers must keep it
+func gridDrops(c gridCell, reader string) bool {
+	return (reader == "error" || reader == "message") && c.value.value != "email"
+}
+
+// gridIDs are lines naming a resource or a field, not a credential, each with the word that must be kept
+var gridIDs = [][2]string{
+	{"imagePullSecret {X} not found", ""}, {"shop-token {X} not found", ""}, {"secret shop-token {X} is missing", ""},
+	{"image-pull-secret {X} not found", ""}, {"users are identified by '{X}'", "email"}, {"each user is identified by '{X}'", "email"},
+}
+
+// check that no reader hides a shell variable after a tool's flag, in SQL or in a block, or a resource's ID or a field's name in a line of text
+// SETDRIFT_GRID_HIDDEN names a file to write every hidden cell to, over every place, to compare with another branch
+func TestSecretGridKeeps(t *testing.T) {
+	var cells []gridCell
+	rng := rand.New(rand.NewPCG(599, 2))
+	id := make([]byte, 24)
+	// making a random ID from the seed
+	for i := range id {
+		id[i] = "abcdefghijklmnopqrstuvwxyz0123456789"[rng.IntN(36)]
+	}
+	// going through the places, names and variables
+	for _, p := range gridPlaces {
+		names := gridNames
+		if p.unnamed {
+			names = []string{""}
+		}
+		for _, name := range names {
+			for _, v := range gridVariables {
+				cells = append(cells, gridCellOf(p, name, gridValue{v, v, strings.Trim(v, `"`)}, ""))
+			}
+		}
+	}
+	for _, line := range gridIDs {
+		v := line[1]
+		if v == "" {
+			v = string(id)
+		}
+		p := gridPlace{container: "resource", separator: line[0], form: line[0], unnamed: true}
+		cells = append(cells, gridCellOf(p, "", gridValue{"id", v, v}, ""))
+	}
+	var hidden []string
+	// going through the cells and readers, scan finding nothing is kept
+	for _, c := range cells {
+		for _, r := range gridReaders {
+			if gridKept(t, c, r) {
+				continue
+			}
+			hidden = append(hidden, c.key(r))
+			if (c.place.container == "resource" || slices.Contains(gridReads, c.place.separator)) && !gridDrops(c, r) {
+				t.Errorf("hidden %s", c.key(r))
+			}
+		}
+	}
+	sort.Strings(hidden)
+	if p := os.Getenv("SETDRIFT_GRID_HIDDEN"); p != "" {
+		if err := os.WriteFile(p, []byte(strings.Join(hidden, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Copyright The SetDrift Authors

@@ -151,7 +151,7 @@ var valuePatterns = []valuePattern{
 	// the same names as a YAML block or folded scalar, password: >- or token: |, with the value indented on the next line
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:-[ \t]+)?["']?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?[ \t]*:[ \t]*[|>][-+0-9]{0,2}[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]*\r?\n)*[ \t]+["']?([^\s"'\x60]{4,})`), blockValue},
 	// a password in SQL, CREATE USER or ALTER USER ... IDENTIFIED BY '<password>', or IDENTIFIED WITH a plugin BY one
-	{"a password in SQL", regexp.MustCompile(`(?i)\bidentified\s+(?:with\s+[A-Za-z0-9_]+\s+)?by\s+(?:password\s+)?['"\x60]([^'"\x60\s]{4,})['"\x60]`), last(plausibleAssigned)},
+	{"a password in SQL", regexp.MustCompile(`(?im)(?:\b(?:create|alter)\s+(?:user|role)\b[^;]{0,300}?|\bgrant\s[^;]{0,300}?|^[ \t]*)\bidentified\s+(?:with\s+[A-Za-z0-9_]+\s+)?by\s+(?:password\s+)?['"\x60]([^'"\x60\s]{4,})['"\x60]`), last(mysqlPassword)},
 }
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
@@ -1037,14 +1037,40 @@ func assignedValue(m []string) bool {
 // afterSpace tells if a name and the value a space after it are a secret, as assignedValue does, and the value is shaped like a password (passwordShape)
 func afterSpace(m []string) bool {
 	name, v := strings.TrimLeft(m[1], "-"), m[2]
+	// checking if its only a random run, if so the name must be a credential's own, after a resource's name like shop-token or imagePullSecret its an ID
+	if randomRun(v) && !credentialName(name) {
+		return false
+	}
 	return passwordShape(v) && plausibleAssigned(v) && !fillIn(name, v) && !notSecretNames[strings.Join(segments(name), " ")]
+}
+
+// ownNameWords are the words a credential's own name is made of, like x-auth-token, clientSecret or DB_PASSWORD
+var ownNameWords = map[string]bool{
+	"password": true, "passwd": true, "pwd": true, "secret": true, "token": true, "key": true, "apikey": true, "api": true, "access": true, "private": true,
+	"auth": true, "client": true, "bearer": true, "refresh": true, "session": true, "signing": true, "encryption": true, "master": true, "webhook": true,
+	"x": true, "db": true, "database": true, "admin": true, "root": true, "user": true, "app": true,
+}
+
+// credentialName tells if a name is a variable in capitals, like DD_API_KEY, or every word of it is one of ownNameWords, rather than naming a resource
+func credentialName(name string) bool {
+	// checking if its in capitals, if so its a variable holding a value
+	if strings.ToUpper(name) == name {
+		return true
+	}
+	// going through the name's words
+	for _, w := range segments(name) {
+		if !ownNameWords[strings.ToLower(w)] {
+			return false
+		}
+	}
+	return true
 }
 
 // blockValue tells if a name and the first line of the YAML block under it are a secret, as assignedValue judges a name and value on one line
 // a next line ending in a colon is a key, the block was empty
 func blockValue(m []string) bool {
 	name, v := m[1], m[2]
-	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
+	return plausibleAssigned(v) && !shellReference(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
 
 // toolCommand matches what can come before a tool's name in a command, the start, a space, a shell sign, a quote or the slash of its path, like /usr/bin/redis-cli
@@ -1903,8 +1929,9 @@ func randomPiece(part string) (start, end int, ok bool) {
 	return 0, 0, false
 }
 
-// mysqlPassword tells if what follows a MySQL client's -p is a password, not a variable like $MYSQL_PASSWORD or ${PW}, invoking plausibleAssigned and shellVariable, theyre defined above and in assign.go
-func mysqlPassword(v string) bool { return plausibleAssigned(v) && !shellVariable(v) }
+// mysqlPassword tells if what follows a MySQL client's -p is a password, not a variable like $PASS or ${PW}, invoking plausibleAssigned and shellReference, theyre defined above and in assign.go
+// its the check for every password a tool's flag or a SQL statement takes
+func mysqlPassword(v string) bool { return plausibleAssigned(v) && !shellReference(v) }
 
 // minPathToken is the fewest characters a piece of a URL's path on any host needs to be taken for a token
 const minPathToken = 24
