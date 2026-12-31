@@ -572,7 +572,7 @@ var v061Readers = map[string]string{
 	"setdrift translate --target-profile": "TestV061TargetProfile",
 	"setdrift verify":                     "TestV061Verify",
 	"setdrift export":                     "exempt: reads a cluster",
-	"setdrift export --from-dir":          "exempt: reads manifests, not files SetDrift wrote, and writes a new export through this version's redactor",
+	"setdrift export --from-dir":          "TestV061ExportFromDir",
 	"setdrift export --helm-repos":        "exempt: a file the user writes, naming chart repositories",
 	"setdrift helm-postrender":            "exempt: reads what helm renders, on standard input",
 	"setdrift help":                       "exempt: takes a command's name",
@@ -638,6 +638,42 @@ func TestV061EveryReader(t *testing.T) {
 	for k := range v061Readers {
 		if !seen[k] {
 			t.Errorf("v061Readers has a row for %s, which isn't a command or a flag that takes a path", k)
+		}
+	}
+}
+
+// check that export --from-dir on an export v0.6.1 wrote, of files and of a kind cluster, writes none of the values it kept, in any file, and that what it writes scans clean
+func TestV061ExportFromDir(t *testing.T) {
+	root := v061Root(t)
+	v061Check(t, root)
+	for _, c := range []v061Export{{"files", v061Kind}, {"kind", v061Kind}} {
+		out := filepath.Join(t.TempDir(), "out")
+		stdout, stderr, err := runCmd(t, "export", "--from-dir", filepath.Join(root, c.export, "clusters", "shop"), "--cluster-name", "shop", "-o", out)
+		if err != nil {
+			t.Fatalf("export --from-dir %s: %v, stderr %s", c.export, err, stderr)
+		}
+		what := "export --from-dir " + c.export
+		noV061Value(t, what, stdout+stderr, c.values)
+		n := 0
+		err = filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			n++
+			b, err := os.ReadFile(p)
+			noV061Value(t, what+" "+filepath.Base(p), string(b), c.values)
+			return err
+		})
+		if err != nil || n == 0 {
+			t.Fatalf("%s: %d files written, %v", what, n, err)
+		}
+		// invoking snapshot scan on what it wrote, the export and its snapshots, every hit must be the snapshot ID in .setdrift-export, which scan reads as a random-looking value
+		stdout, stderr, _ = runCmd(t, "snapshot", "scan", out)
+		noV061Value(t, what+", scan", stdout+stderr, c.values)
+		for _, line := range strings.Split(stdout, "\n") {
+			if strings.HasPrefix(line, "  "+out) && !strings.Contains(line, ".setdrift-export  line ") {
+				t.Errorf("%s: scan of what it wrote lists %s", what, line)
+			}
 		}
 	}
 }
