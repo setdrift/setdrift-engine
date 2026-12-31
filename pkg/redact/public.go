@@ -165,10 +165,11 @@ var caLocator = regexp.MustCompile(`(?i)\b(https?://[^\s"'<>?#]*/)([A-Za-z0-9_.%
 // caWord matches a word a CA's file name holds
 var caWord = regexp.MustCompile(`Root|Cert|CerAut|CA`)
 
-// plainLocator gives a locator back with a CA's file name taken out, unless the name is a credential by itself
+// plainLocator gives a locator back with a CA's file name taken out, unless the name is a credential by itself or reads as a random token, which can hold CA or Root by chance
 func plainLocator(s string) string {
 	m := caLocator.FindStringSubmatch(s)
-	if !caWord.MatchString(m[2]) || matchValue(m[2]) != "" {
+	// invoking drawnAtRandom, its defined in drawn.go
+	if !caWord.MatchString(m[2]) || matchValue(m[2]) != "" || drawnAtRandom(m[2]) {
 		return s
 	}
 	return m[1] + "ca" + m[3]

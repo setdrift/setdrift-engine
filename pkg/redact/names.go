@@ -185,7 +185,8 @@ func webhookAddress(name, value string) bool {
 		return false
 	}
 	last := u.Path[strings.LastIndexByte(u.Path, '/')+1:]
-	return len(last) >= 8 && strings.ContainsAny(last, "0123456789") && mixedCase(last)
+	// invoking drawnAtRandom for a token that happens to lack a digit or a case, its defined in drawn.go
+	return len(last) >= 8 && strings.ContainsAny(last, "0123456789") && mixedCase(last) || drawnAtRandom(last)
 }
 
 // secretObjectName takes a name thats secret-like and the value under it, and tells if the value names a Secret rather than holding one

@@ -54,9 +54,16 @@ var (
 func randomLooking(v string) bool { return randomLookingIn(nil, v) }
 
 // randomLookingIn is randomLooking by one set of patterns, or both when its nil, the patterns judge a flag's decoded value
-func randomLookingIn(ps *patternSet, v string) bool {
+func randomLookingIn(ps *patternSet, v string) bool { return randomLookingBy(ps, v, true) }
+
+// mixedRandomLooking is randomLooking by the mix of characters alone, without drawnAtRandom, for a join of pieces of text, which a split token is joined from
+// a token split into words isnt a class the redactor chases, and pieces of text joined run words and bytes together that the word model doesnt know
+func mixedRandomLooking(v string) bool { return randomLookingBy(nil, v, false) }
+
+// randomLookingBy is randomLookingIn, with drawnAtRandom judging the run too when drawn is true
+func randomLookingBy(ps *patternSet, v string, drawn bool) bool {
 	// invoking mayBeRandom, the cheap check first, its defined below
-	if !mayBeRandom(v) {
+	if !mayBeRandom(v, drawn) {
 		return false
 	}
 	// checking if its too short, not a single token, or an ordinary shape like a hash, digest, UUID or path, if so it isnt judged
@@ -69,7 +76,9 @@ func randomLookingIn(ps *patternSet, v string) bool {
 		return false
 	}
 	// invoking decodedText to check if its base64, base32 or hex of readable text, like a certificate or a config file, if so the text is judged by the patterns instead, its defined in decode.go
-	if _, _, ok := decodedText(v); ok {
+	// bytes that decode as text by chance, about 1 in 60,000 base64 tokens of 16 bytes, are mostly beyond ASCII in a mix of scripts, so theyre judged as a token, text in one script, like Russian or Chinese, isnt
+	// invoking readsAsText and utf16Text, theyre defined in text.go
+	if text, _, ok := decodedText(v); ok && readsAsText(text) || utf16Text(v) {
 		return false
 	}
 	// invoking publicBase64 to check if its base64 of a certificate, a public key or an SSH key with no lines around it, if so its public, its defined in public.go
@@ -106,16 +115,22 @@ func randomLookingIn(ps *patternSet, v string) bool {
 	// a dashed name like shop-api-6d4cf56db6 or SCRAM-SHA-512 doesnt mix both cases all the way through like a random token does
 	// the mix is measured on that run, so a key before an = , like the request of request=req_<ULID>, doesnt lend it a case
 	seg := longestSegment(v, dottedSeparators)
-	return !strings.HasPrefix(v, "/") && mixedCase(seg) && random(seg)
+	if !strings.HasPrefix(v, "/") && mixedCase(seg) && random(seg) {
+		return true
+	}
+	// invoking drawnAtRandom to check if the run reads as drawn at random rather than spelled from words, whichever characters it happens to hold, its defined in drawn.go
+	// a random token lacks a digit, a case or a symbol by chance, or is made of one case and digits, as base32 is, which the checks above need
+	return drawn && drawnAtRandom(seg)
 }
 
-// mayBeRandom tells in one pass over the bytes if v could be random-looking, minRandomLength or longer with a run of minLongSegment between dots, colons, tildes or equals signs that holds a digit
+// mayBeRandom tells in one pass over the bytes if v could be random-looking, minRandomLength or longer with a run of minLongSegment between dots, colons, tildes or equals signs that holds a digit,
+// or, when drawn is true, a run of minRandomLength without one that reads as drawn at random (drawnAtRandom in drawn.go)
 // the run random judges is part of such a run whichever separators split it, so a value without one is never random-looking and skips the regular expressions
-func mayBeRandom(v string) bool {
+func mayBeRandom(v string, drawn bool) bool {
 	if len(v) < minRandomLength {
 		return false
 	}
-	run, digit := 0, false
+	run, digit, longest, end := 0, false, 0, 0
 	for i := 0; i < len(v); i++ {
 		switch c := v[i]; {
 		case c == '.' || c == ':' || c == '~' || c == '=':
@@ -127,8 +142,11 @@ func mayBeRandom(v string) bool {
 		if run++; run >= minLongSegment && digit {
 			return true
 		}
+		if run > longest {
+			longest, end = run, i+1
+		}
 	}
-	return false
+	return drawn && longest >= minRandomLength && drawnAtRandom(v[end-longest:end])
 }
 
 // shortToken takes a whole value and tells if its a random token of minShortToken to minRandomLength characters, alone, with no word or name in it

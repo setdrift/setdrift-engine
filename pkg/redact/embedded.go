@@ -576,7 +576,8 @@ func FieldValue(path string, v any) any {
 			return s
 		}
 		// invoking judge and checking if the value holds a secret, if so its replaced where it is, as walk does, judge is defined in assign.go and scrub in scrub.go
-		if judge(s) != "" {
+		// invoking nameKey and drawnOnly to keep an object's name the drawn rule alone takes for a token, theyre defined in drawn.go
+		if why := judge(s); why != "" && !(nameKey(key) && drawnOnly(s, why)) {
 			return scrub(s)
 		}
 		// invoking decodedSecret and checking if it holds a secret once decoded, like a copy of an object in an annotation, its defined in copies.go
@@ -815,13 +816,14 @@ func walkMap(n map[string]any, path string, refs map[string]bool, b *labelBudget
 			// an admission policy variable's name, a CEL identifier its path shows already, invoking variableName, its defined in known.go
 		case refs[k]:
 			// a key that names a secret in this API group, its value is judged by its content alone
-			if why := judge(s); why != "" {
+			// invoking nameKey and drawnOnly to keep an object's name the drawn rule alone takes for a token, theyre defined in drawn.go
+			if why := judge(s); why != "" && !(nameKey(k) && drawnOnly(s, why)) {
 				n[k] = scrub(s)
 				redact(p, why)
 			}
 		default:
 			// invoking namedWhy to check the value by pattern, by its key and with no name to go on, its defined below
-			if why, whole := namedWhy(k, "key", s, b); why != "" {
+			if why, whole := namedWhy(k, "key", s, b); why != "" && !(nameKey(k) && !whole && drawnOnly(s, why)) {
 				n[k] = replaced(s, whole)
 				redact(p, why)
 				continue
