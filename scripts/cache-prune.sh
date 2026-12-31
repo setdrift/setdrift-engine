@@ -15,12 +15,13 @@
 #          the newest entry of each key family on main is never deleted
 #   plan   reads the cache list as json on stdin and prints what prune would
 #          delete, one tab-separated line per entry; nothing is deleted
-# DRY_RUN=1 prints what prune or ref would delete and deletes nothing
+# DRY_RUN=1 (or true) prints what prune or ref would delete and deletes nothing
+# a failed delete fails the run, except a 404 for an entry already gone
+# scripts/cache-prune-test.sh tests it
 #
 # a key family is the key up to its first hash: go-test, go-release, tools,
 # setup-go-Linux-x64-ubuntu26-go-1.27.5. a key with no hash (buildkit-blob-1-sha256:x)
 # is its own family, kept only while used
-# scripts/cache-prune-test.sh tests the plan
 
 set -euo pipefail
 
@@ -29,6 +30,11 @@ shift
 max_idle_days=${MAX_IDLE_DAYS:-3}
 max_gb=${MAX_GB:-6}
 supersede_min_mb=${SUPERSEDE_MIN_MB:-100}
+case ${DRY_RUN:-} in
+1 | true) dry_run=true ;;
+"" | 0 | false) dry_run=false ;;
+*) echo "DRY_RUN is 1, true, 0, false or unset, not $DRY_RUN" >&2; exit 2 ;;
+esac
 
 # prints id, ref, size in MB, last used and key of each entry to delete
 plan() {
@@ -67,14 +73,20 @@ total() {
 }
 
 delete() {
-	local id
+	local id rest err failed=0
 	while IFS=$'\t' read -r id rest; do
 		[ -n "$id" ] || continue
 		printf 'delete %s\t%s\n' "$id" "$rest"
-		[ "${DRY_RUN:-}" = 1 ] && continue
-		# already gone (another run, or github's own eviction) is fine
-		gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" --silent || echo "  $id was already gone"
+		[ "$dry_run" = true ] && continue
+		# already gone (another run, or github's own eviction) is fine, any other failure fails the run
+		if ! err=$(gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" --silent 2>&1); then
+			case $err in
+			*"HTTP 404"*) echo "  $id was already gone" ;;
+			*) echo "  $id: $err" >&2; failed=1 ;;
+			esac
+		fi
 	done
+	return "$failed"
 }
 
 case $mode in
@@ -85,15 +97,18 @@ prune)
 	caches=$(list)
 	echo "before: $(total <<<"$caches")"
 	plan <<<"$caches" | delete
-	[ "${DRY_RUN:-}" = 1 ] || echo "after: $(list | total)"
+	[ "$dry_run" = true ] || echo "after: $(list | total)"
 	;;
 ref)
 	[ $# -gt 0 ] || { echo "usage: cache-prune.sh ref <ref>..." >&2; exit 2; }
 	caches=$(list)
+	# every ref is tried, so a failed delete on the first doesn't skip the rest
+	failed=0
 	for ref in "$@"; do
 		jq -r --arg ref "$ref" '.[] | select(.ref == $ref)
-			| [.id, "closed", .ref, (.size_in_bytes / 1e6 | floor | tostring) + " MB", .last_accessed_at, .key] | @tsv' <<<"$caches" | delete
+			| [.id, "closed", .ref, (.size_in_bytes / 1e6 | floor | tostring) + " MB", .last_accessed_at, .key] | @tsv' <<<"$caches" | delete || failed=1
 	done
+	exit "$failed"
 	;;
 *)
 	echo "usage: cache-prune.sh ref <ref>... | prune | plan" >&2
