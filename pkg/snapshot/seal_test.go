@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -110,6 +111,7 @@ func TestReadsBothSchemas(t *testing.T) {
 
 // check that a signature verifies, survives its .sig file, and fails for changed bytes or another key
 func TestSignVerify(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

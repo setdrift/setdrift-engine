@@ -32,9 +32,10 @@ const (
 	testCollector = "system:serviceaccount:setdrift:acme"
 )
 
-// clusterKey stands in for the cluster's ServiceAccount signing key, made once for all tests
+// clusterKey stands in for the cluster's ServiceAccount signing key, made once for all tests, the same key every run, its scalar a hash of a fixed phrase made at run time
 var clusterKey = sync.OnceValue(func() *ecdsa.PrivateKey {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	d := sha256.Sum256([]byte("setdrift test cluster key"))
+	k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), d[:])
 	if err != nil {
 		panic(err)
 	}

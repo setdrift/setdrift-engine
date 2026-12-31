@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 
 	"google.golang.org/protobuf/proto"
 
@@ -63,6 +64,7 @@ func TestFoundCasesDrift(t *testing.T) {
 
 // check that a marked value is found wherever it moved, the values around it kept, and that the agent, ingest on receipt and the rewrite give the same bytes
 func TestFoundMarked(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	for _, tc := range foundmatrix.Cases() {
 		for kind, val := range foundmatrix.Values() {
@@ -103,6 +105,7 @@ func TestFoundMarked(t *testing.T) {
 
 // check that with no mark a value is followed by its steps as written while they reach a string, as BlankReported blanks it, and its container is blanked only when they dont
 func TestFoundUnmarked(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	for _, tc := range foundmatrix.Cases() {
 		for kind, val := range foundmatrix.Values() {
@@ -154,6 +157,7 @@ func TestFoundUnmarked(t *testing.T) {
 
 // check that a mark that cant be used is never matched, whatever made it so, and is never less safe than no mark: every field the value with no mark blanks is blanked, the value is gone from the object wherever it moved, the object's identity is kept, and one fallback names the object with the reason
 func TestFoundMarkUnusableFailsClosed(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key, other := foundKey(t), foundKey(t)
 	for _, tc := range foundmatrix.Cases() {
 		for kind, val := range foundmatrix.Values() {
@@ -225,6 +229,7 @@ func metadataName(t *testing.T, m string) string {
 
 // check that an empty mark made under the key, the source gone, is followed exactly as no mark is, the same bytes and records, every fallback giving mark-empty and one at least, and one under another key cant be trusted and blanks the object
 func TestFoundEmptyMarkLikeNoMark(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key, other := foundKey(t), foundKey(t)
 	empty, ok := redact.EmptyMark(key)
 	foreign, ok2 := redact.EmptyMark(other)
@@ -338,6 +343,7 @@ func shapeCases() []shapeCase {
 // check that a mark that checks, whole, anchors alone or empty, and every mark that cant be used, never leaves a value at a path no mark blanks
 // every foundmatrix case, every form change, the drift cases r3 built and every token shape: each path the value with no mark blanks is blanked with the mark too, no exceptions
 func TestFoundMarkedNoLessThanNone(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key, other := foundKey(t), foundKey(t)
 	cases := foundmatrix.Cases()
 	// the value's form changed, joined to its flag, inside a shell line, a newline after it, the flag renamed too
@@ -430,6 +436,7 @@ func TestFoundMarkedNoLessThanNone(t *testing.T) {
 
 // check that a marked value whose form changed is found by its hash as a token of a string, each shape it takes, and only that string is blanked
 func TestFoundMarkedByToken(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	val := "fake-acme-" + "pw1secret"
 	tc := foundmatrix.Case{Keys: []string{"f:data", "f:PASSWORD"}}
@@ -451,6 +458,7 @@ func TestFoundMarkedByToken(t *testing.T) {
 
 // check that a value holding signs a split cuts at is still found whole: one with ; and , as a part of the narrow split, quoted or not, and one with a space as a leaf of JSON
 func TestFoundMarkedByTokenSigns(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	for _, c := range []struct{ val, in string }{
 		{"fake;acme,pw1", "PW=V"},
@@ -500,6 +508,7 @@ func TestSepValuesLong(t *testing.T) {
 
 // check that a value holding = / : or @ is found by its spans in every token shape, and in the shapes a flag, a variable and a URL give
 func TestFoundMarkedBySpans(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	extra := []string{"--password=V", "AWS_SECRET_ACCESS_KEY=V", "--secret V", "postgres://admin:V@db/shop", "export PW=\"V\"", "-pV"}
 	for _, val := range sepValues() {
@@ -534,6 +543,7 @@ func TestFoundMarkedBySpans(t *testing.T) {
 
 // check that a value holding double quotes, like concatenated or quoted list strings, is found inside a longer string with any number of parts
 func TestFoundMarkedQuotedParts(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	for _, n := range []int{2, 6, 7, 8, 13, 40} {
 		for _, sep := range []string{`":"`, `"/`, `"="`, `"@`} {
@@ -564,6 +574,7 @@ func TestFoundMarkedQuotedParts(t *testing.T) {
 
 // check that a hash match alone never blanks a name, a namespace, a selector or a short label value, the floor still blanks one at the path as written
 func TestFoundHashKeepsIdentity(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	m := `{"metadata":{"name":"postgres","namespace":"postgres","labels":{"app":"postgres"}},"spec":{"serviceName":"postgres","selector":{"matchLabels":{"app":"postgres"}},"template":{"metadata":{"labels":{"app":"postgres"}},"spec":{"containers":[{"name":"db","env":[{"name":"POSTGRES_PASSWORD","value":"postgres"}]}]}}}}`
 	keys := []string{"f:spec", "f:template", "f:spec", "f:containers", "i:0", "f:env", "i:0", "f:value"}
@@ -584,6 +595,7 @@ func TestFoundHashKeepsIdentity(t *testing.T) {
 
 // check that an empty mark whose steps reach nothing blanks nothing and names nothing, and one whose steps reach the value names it once
 func TestFoundEmptyMarkRecordsHandled(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	empty, _ := redact.EmptyMark(key)
 	v := agentprotocol.ReportedValue{Kind: "ConfigMap", Namespace: "shop", Name: "web", Keys: []string{"f:data", "f:PASSWORD"}, Path: "data.PASSWORD", Mark: empty}
@@ -599,6 +611,7 @@ func TestFoundEmptyMarkRecordsHandled(t *testing.T) {
 
 // check that only a map is a label map, a string or a list under a selector or labels key is blanked when the object is
 func TestFoundLabelMapsOnlyMaps(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	val := "fake-acme-" + "pw1secret"
 	tc := foundmatrix.Case{Keys: []string{"f:metadata", "f:annotations", "f:token"}}
 	v, err := tc.Report(`{"metadata":{"name":"web","annotations":{"token":"`+val+`"}}}`, foundKey(t))
@@ -617,6 +630,7 @@ func TestFoundLabelMapsOnlyMaps(t *testing.T) {
 
 // check that a whole object blanked for a mark that cant be used keeps what names it and its label maps, blanks the rest, an annotation and a container the value moved to among them, and names its path
 func TestFoundUnusableKeepsIdentity(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	val := "fake-acme-" + "pw1secret"
 	reported := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop","uid":"u-1","resourceVersion":"7","labels":{"app":"web"},"annotations":{"team":"shop"}},"data":{"PASSWORD":"` + val + `","color":"teal"}}`
@@ -641,6 +655,7 @@ func TestFoundUnusableKeepsIdentity(t *testing.T) {
 
 // check that a value its mark cant find is still blanked where its steps, or a stand-in's renumbering, put it in a label map, the map the object's fallback keeps
 func TestFoundUnusableLabels(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	val := "fake-acme-" + "pw1secret"
 	id1, id5 := "1a2b3c4d"+"5e6f7081", "5a2b3c4d"+"5e6f7085"
@@ -704,6 +719,7 @@ func blankedString(before, after any) bool {
 
 // check that an unmarked value on an object that didnt change gives byte for byte what main gave, the manifest, its hash and its records, so a deploy moves no hash
 func TestFoundUnmarkedUnchangedLikeMain(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	manifests := []struct {
 		m    string
@@ -743,6 +759,7 @@ func TestFoundUnmarkedUnchangedLikeMain(t *testing.T) {
 
 // check that two values reported in one object blank the same bytes from the agent, ingest on receipt and the rewrite, in either order, only their two fields, and blanking again changes nothing
 func TestFoundPairsOrder(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	for _, p := range foundmatrix.Pairs() {
 		vs, err := p.Report(key)
@@ -790,6 +807,7 @@ func TestFoundPairsOrder(t *testing.T) {
 
 // check when a container is blanked whole and when it isnt: a value removed leaves the rest, a number or a bool is never blanked, a label map is left, and each fallback is named with its container and reason
 func TestFoundFallbacks(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	idKey := "1a2b3c4d" + "5e6f7081"
 	cases := []struct {
@@ -862,6 +880,7 @@ func sameJSON(t *testing.T, a, b string) bool {
 
 // check that a value is marked from the copy it was reported from, and blanks a later copy that drifted where marking the later copy would leave it, the steps as written blanked too
 func TestFoundMarkedFromSource(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	val := "fake-acme-" + "pw1secret"
 	older := `{"args":["--password","` + val + `","--color","teal"]}`
@@ -889,6 +908,7 @@ func TestFoundMarkedFromSource(t *testing.T) {
 
 // check that steps that cant drift blank just the field, and a field gone with its value blanks nothing
 func TestFoundPlainSteps(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	m := `{"data":{"color":"teal","1a2b3c4d5e6f7081":"fake-acme-other"}}`
 	tc := foundmatrix.Case{Name: "plain", Keys: []string{"f:data", "f:color"}}
@@ -909,6 +929,7 @@ func TestFoundPlainSteps(t *testing.T) {
 
 // check that a mark holds no form of the value or its flag, and a key never prints
 func TestMarkHidesValue(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	tc := foundmatrix.Case{Name: "flag", Keys: []string{"f:args", "i:1"}}
 	v, err := tc.Report(`{"args":["--password","pw1"]}`, key)

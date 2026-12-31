@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -39,6 +40,7 @@ func faultCertificate(t *testing.T) []byte {
 
 // check that each proof boundary, cutPublicOf, publicBase64 and hidesPrivateKey, fails closed and counts the panic, and that Process redacts the value and goes on
 func TestProofPanicFailsClosed(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	der := faultCertificate(t)
 	block := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 	bare := base64.StdEncoding.EncodeToString(der)

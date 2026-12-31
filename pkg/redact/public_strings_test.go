@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"unicode/utf16"
 )
 
@@ -118,6 +119,7 @@ func redactedForms(t *testing.T, v string) (written, bare bool) {
 
 // check that a token in a string of any type, cut by any byte or in any encoding, is redacted wherever its UTF8String twin in the same place, of any text a library reads it as, is
 func TestStringTypesJudgedAsTwin(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	tok := m.token()
 	forms := map[string][]byte{"the token": []byte(tok)}
@@ -223,6 +225,7 @@ func chanceKey(v string) bool {
 
 // check that real names, in every script a root store holds and in each string type that can write them, are kept, as are random bytes in tagged binary fields
 func TestStringTypesRealKept(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	names := []string{"Acme Shop Root CA", "TC TrustCenter Class 2 CA II", "中国金融认证中心", "中国金融认证中心 Certification Authority", "日本認証サービス株式会社", "한국정보인증 Root CA",
 		"Ελληνικός Οργανισμός", "Türkiye Bilimsel ve Teknolojik Araştırma Kurumu - TÜBİTAK", "NetLock Kft. Tanúsítványkiadók (Certification Services)",
@@ -271,6 +274,7 @@ func TestStringTypesRealKept(t *testing.T) {
 
 // check that a token written as UTF-16 of either byte order, or cut into single characters by NULs, in a binary field of a certificate is redacted, as written and bare
 func TestZeroCutBinaryRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	tok := m.token()
 	exts := func(e ...[]byte) []byte { return tlv(0xa3, tlv(0x30, e...)) }
