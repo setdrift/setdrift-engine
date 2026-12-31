@@ -107,5 +107,56 @@ func TestReconcileListItems(t *testing.T) {
 	}
 }
 
+// check that an add-on's autoscaler or nanny resizing a platform's add-on, on GKE, AKS and EKS, is the cluster's write, no change and no finding, whenever the platform wrote last
+// the fields are shaped from each project's docs, what it sets: cpvpa a container's requests, the addon-resizer limits and requests, the proportional autoscaler replicas through the scale subresource,
+// pod_nanny was seen on AKS 1.36 and cluster-proportional-autoscaler on AKS 1.36 and GKE, cpvpa, cluster-proportional-vertical-autoscaler and addon-resizer are assumed, not captured
+func TestAddonScalerWrites(t *testing.T) {
+	requests := func(c string) string {
+		return `{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"` + c + `\"}":{"f:resources":{"f:requests":{"f:cpu":{},"f:memory":{}}}}}}}}}`
+	}
+	limits := func(c string) string {
+		return `{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"` + c + `\"}":{"f:resources":{"f:limits":{"f:cpu":{},"f:memory":{}},"f:requests":{"f:cpu":{},"f:memory":{}}}}}}}}}`
+	}
+	replicas := `{"f:spec":{"f:replicas":{}}}`
+	csa := `{"f:metadata":{"f:annotations":{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{}},"f:labels":{".":{},"f:addonmanager.kubernetes.io/mode":{}}},"f:spec":{"f:template":{}}}`
+	gke, aks, eks := LabelClassifier{Platform: confidentlyOn(platform.GKE)}, LabelClassifier{Platform: confidentlyOn(platform.AKS)}, LabelClassifier{Platform: confidentlyOn(platform.EKS)}
+	reconcile := map[string]string{addonModeLabel: "Reconcile"}
+	for _, tc := range []struct {
+		cloud, kind, name, manager, sub, fields string
+		c                                       LabelClassifier
+		labels                                  map[string]string
+	}{
+		{"GKE", "DaemonSet", "calico-node", "cpvpa", "", requests("calico-node"), gke, reconcile},
+		{"GKE", "Deployment", "calico-typha", "cpvpa", "", requests("calico-typha"), gke, reconcile},
+		{"GKE", "Deployment", "calico-typha", "cluster-proportional-autoscaler", "scale", replicas, gke, reconcile},
+		{"GKE", "Deployment", "metrics-server-v1.33.0", "pod_nanny", "", limits("metrics-server"), gke, reconcile},
+		{"GKE", "DaemonSet", "calico-node", "cluster-proportional-vertical-autoscaler", "", requests("calico-node"), gke, reconcile},
+		{"AKS", "Deployment", "metrics-server", "pod_nanny", "", limits("metrics-server"), aks, reconcile},
+		{"AKS", "Deployment", "metrics-server", "addon-resizer", "", limits("metrics-server"), aks, reconcile},
+		{"AKS", "Deployment", "coredns", "cluster-proportional-autoscaler", "scale", replicas, aks, reconcile},
+		{"AKS", "Deployment", "konnectivity-agent", "cluster-proportional-autoscaler", "", replicas, aks, map[string]string{aksManagedByLabel: "aks"}},
+		{"EKS", "Deployment", "coredns", "cluster-proportional-autoscaler", "scale", replicas, eks, map[string]string{managedByLabel: "eks"}},
+	} {
+		for _, applied := range []time.Duration{0, 10 * time.Minute} {
+			// a kubectl apply of an object with AKS's label written again later is asked about whoever else wrote it, a backlog item, so that row is only checked as created
+			if applied > 0 && tc.labels[aksManagedByLabel] != "" {
+				continue
+			}
+			for _, after := range []time.Duration{12 * time.Minute, 30 * 24 * time.Hour} {
+				creator := at("kubectl-client-side-apply", applied, csa)
+				if tc.cloud == "EKS" {
+					creator = applyAt("eks", applied, `{"f:metadata":{"f:labels":{"f:app.kubernetes.io/managed-by":{}}},"f:spec":{"f:template":{}}}`)
+				}
+				w := at(tc.manager, 3*time.Second, tc.fields)
+				w.Subresource = tc.sub
+				o := obj("apps/v1", tc.kind, "kube-system", tc.name, tc.labels, creator, w)
+				if p := process(t, tc.c, o, created.Add(after)); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM || len(o.Findings) != 0 || o.Edit != nil {
+					t.Errorf("%s %s %s written by %s, platform wrote at %v, %v on: %v findings %v, want the platform's with none", tc.cloud, tc.kind, tc.name, tc.manager, applied, after, p.GetSource(), codes(o))
+				}
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
