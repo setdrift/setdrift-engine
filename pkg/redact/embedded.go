@@ -644,11 +644,19 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 	case []any:
 		// invoking listStrings for the items' strings as they are, for the join across them below, its defined below
 		idx, vals := listStrings(n)
+		// invoking toolArgItems for the items that are a password after a tool's flag, like the one after docker login -p in container args, its defined in patterns.go
+		tools := toolArgItems(n)
 		// going through each list item, labelled by its name when it has one, by its index otherwise
 		for i, item := range n {
 			label := fmt.Sprint(i)
 			// checking if the item before is a flag with a secret-like name, like --db-pass in container args, if so this item is its value
 			// invoking secretFlag and plausibleAssigned to check, theyre defined in assign.go and patterns.go
+			// checking if the item is a password a tool's flag takes, if so its dropped
+			if s, ok := item.(string); ok && tools[i] && s != Placeholder {
+				n[i] = Placeholder
+				redact(fmt.Sprintf("%s[%s]", path, label), "a password after a tool's flag")
+				continue
+			}
 			if s, ok := item.(string); ok && i > 0 {
 				if prev, ok := n[i-1].(string); ok && prev != Placeholder && secretFlag(prev) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
 					n[i] = Placeholder
