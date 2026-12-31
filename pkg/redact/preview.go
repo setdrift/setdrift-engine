@@ -549,8 +549,8 @@ func lookPieces(s string, layers int, b *budget) string {
 }
 
 // deep tells if bytes decoded with no layer left are still encoded, as the gatekeeper's deep does, tooDeep, or why what they inflate to is a credential, empty when neither
-// still encoded is text, gzip, bzip2 or zstd that ends cleanly at the bytes' end, a stream of any kind that inflates to text, or one that ends cleanly in bytes that inflate again
-// a magic number alone is never still encoded, a strong stream cut short is judged by what came out, as a weak one is
+// still encoded is text, gzip, bzip2 or zstd that ends cleanly at the bytes' end or ends a member with other bytes after it, a stream of any kind that inflates to text, or one that ends cleanly in bytes that inflate again
+// a magic number alone with nothing after is never still encoded, a strong stream cut short is judged by what came out, as a weak one is, text with a split rune or a stray byte still text
 func deep(raw []byte, b *budget) string {
 	if len(raw) >= 8 && readable(raw) {
 		return tooDeep
@@ -562,13 +562,15 @@ func deep(raw []byte, b *budget) string {
 		if why := matchValue(string(s.out)); why != "" {
 			return why + encodedWhy
 		}
-		if s.strong && s.whole {
+		// a strong stream that ends cleanly, or whose member ends with bytes after it that arent another, is still encoded, as the gatekeeper's deep judges
+		if s.strong && (s.whole || s.follows) {
 			return tooDeep
 		}
 		if len(s.out) < 8 || !s.strong && !s.whole {
 			return ""
 		}
-		if readable(s.out) {
+		// a strong stream cut short is text with a rune split at its end or a stray byte in it, invoking textCutShort, its defined in copies.go
+		if readable(s.out) || s.strong && textCutShort(s.out) {
 			return tooDeep
 		}
 		raw = s.out

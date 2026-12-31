@@ -5,8 +5,10 @@ package testmagic
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/hex"
 	"math/rand/v2"
+	"slices"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -48,6 +50,11 @@ func Cases() []Case {
 	// bzip2 of text, made by bzip2 -9, the standard library has no writer
 	bz, _ := hex.DecodeString("425a68393141592653597739cbec00000d598000104002201032a39e80200022206d40d3688534c8c4c4c4b85425b45da8312aaaef0208ac8f4a36fe2ee48a70a120ee7397d8")
 	// the run from seed 1798667831579025191 at 101866, it starts 1f 8b 08 and nothing inflates
+	// bzip2 of nothing, made by bzip2 -9
+	bzEmpty, _ := hex.DecodeString("425a683917724538509000000000")
+	b64 := base64.StdEncoding.EncodeToString([]byte(text))
+	// cut takes off a gzip stream's trailer, its checksum and length
+	cut := func(b []byte) []byte { return b[:len(b)-8] }
 	flake, _ := hex.DecodeString("1f8b0881694dfdb557306e3c717469ac75af0096896a59e0076f9bf998d497904e3e012beb371c2fed2d4e5502b5a967")
 	return []Case{
 		{"the flake's run", flake, Pass},
@@ -61,6 +68,13 @@ func Cases() []Case {
 		{"bzip2 whole", bz, Deep},
 		{"bzip2 cut in half", bz[:len(bz)/2], Pass},
 		{"zstd whole", zs, Deep},
+		// a member that ends, with bytes after it that arent another, is still encoded, what follows is never read
+		{"an empty gzip member and text after", append(gzipped(""), text...), Deep},
+		{"an empty zstd frame and text after", append(zstded(""), text...), Deep},
+		{"an empty bzip2 stream and text after", append(slices.Clone(bzEmpty), text...), Deep},
+		// a cut stream whose text has a control byte or ends inside a rune is still text, the base64 in it unread
+		{"cut gzip of base64 with an escape", cut(gzipped(b64 + "\x1b" + b64)), Deep},
+		{"cut gzip of base64 ending in a split rune", cut(gzipped(b64 + "\xc3")), Deep},
 		{"zstd asking for a 1 GiB window", append([]byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xa0}, make([]byte, 16)...), Inflate},
 	}
 }
