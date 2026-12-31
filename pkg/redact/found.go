@@ -31,6 +31,7 @@ const (
 	markValueDomain  = "setdrift-reported-value\x00"
 	markAnchorDomain = "setdrift-reported-anchor\x00"
 	markCheckDomain  = "setdrift-reported-check\x00"
+	markInnerDomain  = "setdrift-reported-inner\x00"
 )
 
 // MarkKeySize is how long a cluster's mark key is, a key of any other length marks nothing and checks no mark
@@ -164,6 +165,8 @@ type marker struct {
 	h hash.Hash
 	// values counts the value hashes made, a test checks each string of an object is hashed once however many values are about it
 	values int
+	// spanBytes counts the bytes of the spans findInner tries, a test checks they stay linear in the run
+	spanBytes int
 }
 
 // newMarker gives back a marker for key, nil for a key that isnt MarkKeySize long
@@ -179,6 +182,11 @@ func (m *marker) sum(domain, s string) string {
 	if domain == markValueDomain {
 		m.values++
 	}
+	return m.digest(domain, s)
+}
+
+// digest is sum without counting a value hash, for the spans findInner tries, which arent strings of the object
+func (m *marker) digest(domain, s string) string {
 	m.h.Reset()
 	m.h.Write([]byte(domain))
 	m.h.Write([]byte(s))
@@ -247,6 +255,11 @@ func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotoco
 			return mark, anchoredAny
 		}
 		mark.Sum = m.sum(markValueDomain, s)
+		// a value of more than maxSpan parts and no whitespace also gives the hashes of its second and second last parts, so findInner finds it in the middle of a longer run
+		if parts := split(s, narrowSep); len(parts) > maxSpan && strings.IndexFunc(s, unicode.IsSpace) < 0 {
+			p1, p2 := parts[1], parts[len(parts)-2]
+			mark.Inner = []string{m.sum(markInnerDomain, s[p1.start:p1.end]), m.sum(markInnerDomain, s[p2.start:p2.end])}
+		}
 	}
 	return mark, true
 }
@@ -277,6 +290,10 @@ func checkMark(mark *agentprotocol.ReportedMark, keys []string, m *marker) strin
 		if a != "" && !hexSum.MatchString(a) {
 			return FallbackMarkMalformed
 		}
+	}
+	// inner hashes come as a pair with the value's hash, a mark with any other number of them, or without a value hash, is malformed
+	if len(mark.Inner) != 0 && (len(mark.Inner) != 2 || mark.Sum == "" || !hexSum.MatchString(mark.Inner[0]) || !hexSum.MatchString(mark.Inner[1])) {
+		return FallbackMarkMalformed
 	}
 	if mark.Sum == "" && len(mark.Anchors) == 0 {
 		return FallbackMarkEmpty
@@ -653,6 +670,17 @@ type sums struct {
 	// at are the strings' steps, and sum their hashes, in the same order
 	at  [][]string
 	sum []string
+	// runs are the runs of more than maxSpan parts the strings hold, where findInner looks for a long value
+	runs []spanRun
+}
+
+// spanRun is a run of more than maxSpan parts of a string split at narrowSep, no whitespace between them
+type spanRun struct {
+	steps []string
+	s     string
+	parts []part
+	// inner are the parts' inner hashes, made the first time a value with inner hashes looks in the run
+	inner []string
 }
 
 // newSums hashes every string under root that isnt blanked, nil without a key
@@ -674,6 +702,10 @@ func newSums(root any, m *marker) *sums {
 			}
 		case string:
 			if len(steps) > 0 && !blanked(c) {
+				// invoking longRuns for the runs findInner looks in, its defined below
+				for _, r := range longRuns(c) {
+					s.runs = append(s.runs, spanRun{steps: steps, s: c, parts: r})
+				}
 				s.at, s.sum = append(s.at, steps), append(s.sum, m.sum(markValueDomain, c))
 				// a value joined to its flag, inside a shell line or with a newline after it is a token of the string, so each token is hashed too and its string blanked whole
 				// invoking tokens, its defined below
@@ -766,6 +798,10 @@ func tokens(s string) []string {
 			add(p)
 			t := strings.Trim(p, tokenTrim)
 			add(t)
+			// a value's own quote at its edge, inside a quote, as in password: '"V', loses only the outer quote
+			if u := unwrapOne(p); u != p && u != t {
+				add(u)
+			}
 			// the spans that start at this part, each as the string holds it and with the = run after it
 			for j := i; j < len(parts) && j < i+maxSpan; j++ {
 				// a span never crosses whitespace, hashing every run of words of every config file costs six times the tokens, so a value with a space in it is found whole or as a JSON leaf
@@ -776,7 +812,11 @@ func tokens(s string) []string {
 				if j > i {
 					sp := s[pt.start:end]
 					add(sp)
-					add(strings.Trim(sp, tokenTrim))
+					t := strings.Trim(sp, tokenTrim)
+					add(t)
+					if u := unwrapOne(sp); u != sp && u != t {
+						add(u)
+					}
 				}
 				eq := end
 				for eq < len(s) && s[eq] == '=' {
@@ -792,7 +832,11 @@ func tokens(s string) []string {
 		// invoking edgeSpans for the runs too long for a span to cover, its defined below
 		for _, sp := range edgeSpans(s, parts, k == 1) {
 			add(sp)
-			add(strings.Trim(sp, tokenTrim))
+			t := strings.Trim(sp, tokenTrim)
+			add(t)
+			if u := unwrapOne(sp); u != sp && u != t {
+				add(u)
+			}
 		}
 	}
 	// invoking url.PathUnescape for a string with a percent escape, + kept as it is so base64 stays whole
@@ -882,6 +926,121 @@ func jsonLeaves(s string) []string {
 	}
 	walk(v)
 	return out
+}
+
+// longRuns gives back each run of more than maxSpan parts of s split at narrowSep, no whitespace between them
+func longRuns(s string) [][]part {
+	parts := split(s, narrowSep)
+	var out [][]part
+	for i := 0; i < len(parts); {
+		j := i + 1
+		for j < len(parts) && strings.IndexFunc(s[parts[j-1].end:parts[j].start], unicode.IsSpace) < 0 {
+			j++
+		}
+		if j-i > maxSpan {
+			out = append(out, parts[i:j])
+		}
+		i = j
+	}
+	return out
+}
+
+// maxInnerPairs is how many places a run can hold a long value, a run with more blanks its string whole, fail closed, so the bytes hashed stay linear in the run
+const maxInnerPairs = 4
+
+// findInner gives back the steps of every string holding the long value mark names in the middle of a run, found by its inner hashes and then its hash
+// a part matching the second hash and a later one the second last give the span from the part before the first to the part after the last, tried as tokens trims it, with a sign each side and with the = run after it
+func (s *sums) findInner(mark *agentprotocol.ReportedMark, m *marker) [][]string {
+	if s == nil || m == nil || mark == nil || len(mark.Inner) != 2 || mark.Sum == "" {
+		return nil
+	}
+	var out [][]string
+	for ri := range s.runs {
+		r := &s.runs[ri]
+		if r.inner == nil {
+			r.inner = make([]string, len(r.parts))
+			for i, p := range r.parts {
+				r.inner[i] = m.digest(markInnerDomain, r.s[p.start:p.end])
+			}
+		}
+		var firsts, lasts []int
+		for i, h := range r.inner {
+			if i > 0 && hmac.Equal([]byte(h), []byte(mark.Inner[0])) {
+				firsts = append(firsts, i)
+			}
+			if i < len(r.parts)-1 && hmac.Equal([]byte(h), []byte(mark.Inner[1])) {
+				lasts = append(lasts, i)
+			}
+		}
+		found, pairs := false, 0
+		for _, a := range firsts {
+			for _, b := range lasts {
+				if b <= a {
+					continue
+				}
+				if pairs++; pairs > maxInnerPairs {
+					found = true
+					break
+				}
+				if innerAt(r.s, r.parts[a-1].start, r.parts[b+1].end, mark.Sum, m) {
+					found = true
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if found {
+			out = append(out, r.steps)
+		}
+	}
+	return out
+}
+
+// innerAt tells if a span of s from start to end, as tokens would trim it, a narrow sign each side or the = run after it, hashes to want
+func innerAt(s string, start, end int, want string, m *marker) bool {
+	starts := []int{start}
+	if start > 0 && narrowSep(rune(s[start-1])) && !unicode.IsSpace(rune(s[start-1])) {
+		starts = append(starts, start-1)
+	}
+	ends := []int{end}
+	eq := end
+	for eq < len(s) && s[eq] == '=' {
+		eq++
+	}
+	if eq > end {
+		ends = append(ends, eq)
+	} else if end < len(s) && narrowSep(rune(s[end])) && !unicode.IsSpace(rune(s[end])) {
+		ends = append(ends, end+1)
+	}
+	for _, a := range starts {
+		for _, b := range ends {
+			sp := s[a:b]
+			forms := []string{sp, strings.Trim(sp, tokenTrim), strings.TrimLeft(sp, tokenTrim), strings.TrimRight(sp, tokenTrim), unwrapOne(sp)}
+			// a span joined to a short flag, like -pV, gives what follows the flag too, as tokens does
+			if len(sp) > 3 && sp[0] == '-' && sp[1] != '-' {
+				forms = append(forms, sp[2:], sp[3:])
+			}
+			for _, f := range forms {
+				m.spanBytes += len(f)
+				if hmac.Equal([]byte(m.digest(markValueDomain, f)), []byte(want)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// unwrapOne gives back s with one quote or bracket taken off each end it has one, so a value that starts or ends with a quote of its own, inside a quote, as in password: '"V', is found
+func unwrapOne(s string) string {
+	if len(s) > 0 && strings.IndexByte(tokenTrim, s[0]) >= 0 {
+		s = s[1:]
+	}
+	if len(s) > 0 && strings.IndexByte(tokenTrim, s[len(s)-1]) >= 0 {
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 // find gives back the steps of every string whose hash is want
@@ -974,6 +1133,8 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 	var bySum [][]string
 	if mark != nil {
 		bySum = ss.find(mark.Sum)
+		// invoking findInner for a long value in the middle of a run, its defined above
+		bySum = append(bySum, ss.findInner(mark, m)...)
 	}
 	// gone is a drifting step whose anchor isnt there, its container blanked unless the value has a hash that found nothing, the value removed
 	gone := func(steps, rest []string) {
