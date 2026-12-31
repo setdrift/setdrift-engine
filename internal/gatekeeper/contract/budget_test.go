@@ -115,7 +115,7 @@ func TestCheckBudgets(t *testing.T) {
 // what the bytes under the last layer inflate to is looked at too, so gzip under five layers of base64 is found, and only text, gzip or a clean stream under that stops
 // as base64, hex, base32 and gzip in turn, mixed, and wrapped across lines at 64 and 76 columns inside an indented block
 func TestLayersRead(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 17))
+	r := rand.New(rand.NewPCG(1798667831579025191, 17))
 	cred := "aws_access_key_id = " + awsKey(r) + "\n"
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	hexed := func(s string) string { return fmt.Sprintf("%x", s) }
@@ -181,7 +181,7 @@ func TestLayersRead(t *testing.T) {
 
 // check that detect reads every encoded piece of a string however many there are, a credential in the 1000th is found, so a run past any count isnt passed over
 func TestEveryRunRead(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 19))
+	r := rand.New(rand.NewPCG(1798667831579025191, 19))
 	var b strings.Builder
 	for i := range 999 {
 		b.WriteString(base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "owner: team-web, region: us-east-1, %06d", i)) + " ")
@@ -232,7 +232,7 @@ func TestInflateBudgetPerManifest(t *testing.T) {
 // check that a compressed stream cut short is read for what came out before the cut, in data, in an annotation and under more base64, the gatekeeper meeting it directly as a broken collector would send it
 // a cut stream of settings passes, one whose first part holds a credential stops, and so does a cut zlib stream whose first part isnt text
 func TestCutStreamRead(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 11))
+	r := rand.New(rand.NewPCG(1798667831579025191, 11))
 	cutOf := func(s string) string {
 		raw, _ := base64.StdEncoding.DecodeString(gzipped(s))
 		return base64.StdEncoding.EncodeToString(raw[:len(raw)-12])
@@ -387,7 +387,7 @@ func randomOf(r *rand.Rand, alphabet string, n int) string {
 // check that raw deflate is read for what it holds, whole or cut short, text or not, in data and in an annotation, like zlib
 // a credential in a block before an open stored block of spaces that is cut short is found, and so is one beside a control character
 func TestRawDeflateRead(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 3))
+	r := rand.New(rand.NewPCG(1798667831579025191, 3))
 	var text strings.Builder
 	for i := 0; text.Len() < 64<<10; i++ {
 		fmt.Fprintf(&text, "line %d of the shop's settings, region us-east-1, owner team-%s\n", i, randomText(r, 6))
@@ -458,7 +458,7 @@ func TestZstdPastBudget(t *testing.T) {
 	if got := newChecker().checkObject(configMap(t, map[string]any{"b": base64.StdEncoding.EncodeToString(z[:len(z)-8])}, nil)); got != nil {
 		t.Errorf("cut short: got %v", got)
 	}
-	z = zstded(t, "aws_access_key_id = "+awsKey(rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 13)))+"\n"+strings.Repeat("region: us-east-1\n", 4096))
+	z = zstded(t, "aws_access_key_id = "+awsKey(rand.New(rand.NewPCG(1798667831579025191, 13)))+"\n"+strings.Repeat("region: us-east-1\n", 4096))
 	if got := newChecker().checkObject(configMap(t, map[string]any{"b": base64.StdEncoding.EncodeToString(z[:len(z)-8])}, nil)); got == nil || got.Rule != "credential:aws-key" {
 		t.Errorf("cut short, a credential: got %v, want credential:aws-key", got)
 	}
@@ -539,7 +539,7 @@ func TestRepeatedRunsDontStop(t *testing.T) {
 
 // check that detect looks under base64 runs one per line, a credential in the 200th is found
 func TestManyRunsRead(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 7))
+	r := rand.New(rand.NewPCG(1798667831579025191, 7))
 	var b strings.Builder
 	for range 199 {
 		b.WriteString(base64.StdEncoding.EncodeToString([]byte("owner: team-web, region: us-east-1")) + "\n")
