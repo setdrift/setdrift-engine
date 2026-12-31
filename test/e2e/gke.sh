@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# runs the GKE e2e, creating a two-node zonal GKE Standard cluster and running the shared checks in cloud-run.sh
+# runs the GKE e2e, creating a two-node zonal GKE Standard cluster, or a GKE Autopilot one, and running the shared checks in cloud-run.sh
 # it deletes the cluster when the run ends, however it ends, passed, failed, or stopped with ctrl-c
 # the reaper of the guardrails in guardrails/gcp is only a backstop for a run that crashed before it could clean up
 #
@@ -9,6 +9,9 @@
 #
 # GCP_PROJECT is required, the setdrift-e2e project
 # ZONE defaults to us-central1-a
+# GKE_AUTOPILOT=1 creates a GKE Autopilot cluster instead, sd-gcp-auto-<run>-gke in REGION (us-central1), since Autopilot is regional only
+# it has no node count or machine type, Autopilot makes nodes for the pods and bills by their requests, so GKE_MACHINE_TYPE and GKE_NODE_COUNT dont apply
+# Dataplane V2 and workload identity are always on there, and its lock is gke-autopilot, so it can run beside a Standard run
 # GKE_MACHINE_TYPE defaults to e2-standard-2, 2 vCPUs and 8 GiB, and GKE_NODE_COUNT to 2, the shape every cloud uses
 # GKE_DATAPLANE_V2=1 creates the cluster with Dataplane V2, which enforces NetworkPolicy
 # GKE_VERSION defaults to the minor 1.36, E2E_SKIP_PREFLIGHT=1 skips preflight.sh, for a run nested in matrix.sh
@@ -22,12 +25,26 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 project=${GCP_PROJECT:?set GCP_PROJECT to the setdrift-e2e project id}
 zone=${ZONE:-us-central1-a}
+autopilot=${GKE_AUTOPILOT:-}
+[[ -z $autopilot || $autopilot == 1 ]] || { echo "GKE_AUTOPILOT is 1 or unset, not $autopilot" >&2; exit 2; }
 machine=${GKE_MACHINE_TYPE:-e2-standard-2}
 nodes=${GKE_NODE_COUNT:-2}
 version=${GKE_VERSION:-1.36}
 run=$(date -u +%m%d%H%M%S)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
 name=setdrift-e2e-gke-$run
-context=gke_${project}_${zone}_${name}
+# where the cluster is, a zone for Standard and a region for Autopilot, every gcloud call on the cluster names it with loc
+loc=(--zone "$zone")
+where=$zone
+kind=gke
+if [[ -n $autopilot ]]; then
+  # the naming schema of the owner, sd-<platform>-<purpose>-<resource_type>, with the run's id in the purpose so runs never meet
+  name=sd-gcp-auto-$run-gke
+  where=${REGION:-us-central1}
+  loc=(--region "$where")
+  kind="gke-autopilot"
+  nodes=0
+fi
+context=gke_${project}_${where}_${name}
 cloud=gcp
 distribution=gke
 account=$project
@@ -55,9 +72,9 @@ command -v gke-gcloud-auth-plugin >/dev/null || { say "install the GKE auth plug
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" gke
 # what the run and its cleanup call, checked even when the preflight is skipped
 e2e_tools_ready gcloud jq kubectl helm || exit 1
-e2e_lock gke
+e2e_lock "$kind"
 e2e_stay_awake
-e2e_keep_dir gke
+e2e_keep_dir "$kind"
 say "run $run, its folder is $e2e_keep"
 
 # enabling the Compute Engine API GKE needs besides its own, a no-op after the first time
@@ -68,7 +85,7 @@ e2e_fetch_inputs
 
 # cluster_ops prints the operations still running on the cluster of the run, GKE refuses a delete while one runs
 cluster_ops() {
-  gcloud container operations list --project "$project" --zone "$zone" \
+  gcloud container operations list --project "$project" "${loc[@]}" \
     --filter="status=RUNNING AND targetLink~/clusters/$name\$" --format='value(name)' 2>/dev/null
 }
 # cluster_quiet succeeds when no operation runs on the cluster, a failed read isnt quiet
@@ -80,27 +97,29 @@ cluster_quiet() {
 # cluster_gone succeeds when GKE says the cluster of the run doesnt exist, in its own project and zone, a failed read isnt gone
 cluster_gone() {
   local err
-  err=$(gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
-  grep -qE "$(e2e_gcp_gone_of "$project" "$zone" "clusters/$name")" <<<"$err"
+  err=$(gcloud container clusters describe "$name" --project "$project" "${loc[@]}" --format='value(name)' 2>&1 >/dev/null) && return 1
+  grep -qE "$(e2e_gcp_gone_of "$project" "$where" "clusters/$name")" <<<"$err"
 }
 # disk_label is the cluster-id-gke-io label GKE puts on the disks the cluster's claims make, the base32 of the cluster's id, set after create
 disk_label=""
-# run_disks prints the disks in the zone with the cluster's label, never another cluster's, nothing before the label is known
+# run_disks prints the disks with the cluster's label as zone/name, never another cluster's, nothing before the label is known
+# an Autopilot cluster's disks can be in any zone of its region, so the zone comes from each disk
 run_disks() {
   [[ -n $disk_label ]] || return 0
-  e2e_read '' gcloud compute disks list --project "$project" --filter="zone:$zone AND labels.cluster-id-gke-io=$disk_label" --format='value(name)'
+  e2e_read '' gcloud compute disks list --project "$project" --filter="labels.cluster-id-gke-io=$disk_label" --format='value(zone.basename(),name)' |
+    awk 'NF == 2 {print $1 "/" $2}'
 }
-# disk_gone takes a disk and succeeds when GKE says it doesnt exist, in the run's project and zone
+# disk_gone takes a disk as zone/name and succeeds when GKE says it doesnt exist, in the run's project and that zone
 disk_gone() {
   local err
-  err=$(gcloud compute disks describe "$1" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
-  grep -qE "$(e2e_gcp_gone_of "$project" "$zone" "disks/$1")" <<<"$err"
+  err=$(gcloud compute disks describe "${1#*/}" --project "$project" --zone "${1%%/*}" --format='value(name)' 2>&1 >/dev/null) && return 1
+  grep -qE "$(e2e_gcp_gone_of "$project" "${1%%/*}" "disks/${1#*/}")" <<<"$err"
 }
 # diag_cloud prints the GKE view of the cluster and its operations, for diag_dump
 diag_cloud() {
-  gcloud container clusters describe "$name" --project "$project" --zone "$zone" \
+  gcloud container clusters describe "$name" --project "$project" "${loc[@]}" \
     --format='yaml(status,statusMessage,currentMasterVersion,currentNodeCount,nodePools[].config.machineType,nodePools[].status,conditions)'
-  gcloud container operations list --project "$project" --zone "$zone" --filter="targetLink~/clusters/$name\$" \
+  gcloud container operations list --project "$project" "${loc[@]}" --filter="targetLink~/clusters/$name\$" \
     --format='table(name,operationType,status,startTime,endTime,statusMessage)'
 }
 
@@ -125,7 +144,7 @@ cleanup() {
     e2e_min_uptime
     e2e_snapshot
     # the disks the claims made, named while the cluster can still say which, for the sweep after the delete
-    disks=$(kubectl --context "$context" --request-timeout=20s get pv -o jsonpath='{range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null | sed -n 's#^projects/[^/]*/zones/[^/]*/disks/##p' || true)
+    disks=$(kubectl --context "$context" --request-timeout=20s get pv -o jsonpath='{range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null | sed -n 's#^projects/[^/]*/zones/\([^/]*\)/disks/#\1/#p' || true)
     e2e_drain_skipped=""
     [[ -n ${e2e_ready_at:-} ]] && e2e_drain "$context"
     # checking if the drain couldnt reach the cluster and the disks' label isnt known, if so the sweep below cant find the claims' disks, so the run fails
@@ -136,7 +155,7 @@ cleanup() {
     e2e_wait_until 900 "the cluster's running operations ending" cluster_quiet || say "an operation still runs on $name, deleting anyway"
     until cluster_gone || ((tries >= 3)); do
       tries=$((tries + 1))
-      retry gcloud 600 -- gcloud container clusters delete "$name" --project "$project" --zone "$zone" --quiet >/dev/null ||
+      retry gcloud 600 -- gcloud container clusters delete "$name" --project "$project" "${loc[@]}" --quiet >/dev/null ||
         { say "delete of $name failed (try $tries of 3), again in 60s"; sleep 60; }
     done
     cluster_gone || left="$left"$'\n'"cluster $name"
@@ -148,7 +167,7 @@ cleanup() {
       while IFS= read -r d; do
         # checking if the drain already deleted the disk, if not its deleted here
         disk_gone "$d" && continue
-        retry gcloud 300 -- gcloud compute disks delete "$d" --project "$project" --zone "$zone" --quiet >/dev/null ||
+        retry gcloud 300 -- gcloud compute disks delete "${d#*/}" --project "$project" --zone "${d%%/*}" --quiet >/dev/null ||
           say "WARNING: disk $d was not deleted"
       done <<<"$disks"
     fi
@@ -208,25 +227,43 @@ if [[ -n ${E2E_AGENT:-} ]]; then
   agent_images
 fi
 
-say "creating GKE cluster $name: zonal Standard, Kubernetes $version, $nodes $machine nodes on pd-balanced, labeled for the reaper as a backstop"
-# creating the cluster with the same node shape as every other cloud, the labels the reaper and the disk sweep read, and the workload pool before_export uses
 # a failed create isnt retried, stockout and quota dont pass on a second try, and cleanup deletes the half-made cluster
 created=1
-phase create gcloud container clusters create "$name" --project "$project" --zone "$zone" \
-  --num-nodes "$nodes" --machine-type "$machine" --disk-size 30 --disk-type pd-balanced \
-  --cluster-version "$version" --release-channel regular ${GKE_DATAPLANE_V2:+--enable-dataplane-v2} \
-  --labels "setdrift-e2e=true,ttl-hours=1,setdrift-e2e-run=$run" --workload-pool "$project.svc.id.goog" --quiet >/dev/null
+if [[ -n $autopilot ]]; then
+  say "creating GKE Autopilot cluster $name in $where, Kubernetes $version, labeled for the reaper as a backstop"
+  # Autopilot makes its nodes for the pods, and has Dataplane V2 and the workload pool on by default
+  # its ttl is 2 hours, since its first nodes come with the first pods and the run takes longer than on Standard
+  phase create gcloud container clusters create-auto "$name" --project "$project" "${loc[@]}" \
+    --cluster-version "$version" --release-channel regular \
+    --labels "setdrift-e2e=true,ttl-hours=2,setdrift-e2e-run=$run,sd-platform=gcp,sd-purpose=auto" --quiet >/dev/null
+else
+  say "creating GKE cluster $name: zonal Standard, Kubernetes $version, $nodes $machine nodes on pd-balanced, labeled for the reaper as a backstop"
+  # creating the cluster with the same node shape as every other cloud, the labels the reaper and the disk sweep read, and the workload pool before_export uses
+  phase create gcloud container clusters create "$name" --project "$project" "${loc[@]}" \
+    --num-nodes "$nodes" --machine-type "$machine" --disk-size 30 --disk-type pd-balanced \
+    --cluster-version "$version" --release-channel regular ${GKE_DATAPLANE_V2:+--enable-dataplane-v2} \
+    --labels "setdrift-e2e=true,ttl-hours=1,setdrift-e2e-run=$run" --workload-pool "$project.svc.id.goog" --quiet >/dev/null
+fi
 # reading the cluster's id, whose base32 GKE puts on the disks of its claims as cluster-id-gke-io, so the sweep finds only this cluster's disks
-disk_label=$(retry gcloud 300 -- gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(id)' |
+disk_label=$(retry gcloud 300 -- gcloud container clusters describe "$name" --project "$project" "${loc[@]}" --format='value(id)' |
   python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))')
 # a maintenance exclusion stops upgrades for a day, since a zonal control plane goes away while it upgrades, create has no flag for it
+# Autopilot's regional control plane stays up while it upgrades, so there the exclusion only keeps nodes steady, and a refusal is a warning
 exclusion_end=$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1d +%Y-%m-%dT%H:%M:%SZ)
-retry gcloud 600 -- gcloud container clusters update "$name" --project "$project" --zone "$zone" \
-  --add-maintenance-exclusion-name e2e-run --add-maintenance-exclusion-start "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --add-maintenance-exclusion-end "$exclusion_end" --add-maintenance-exclusion-scope no_upgrades --quiet >/dev/null
+# add_exclusion adds the exclusion e2e-run to the cluster, no upgrades until exclusion_end
+add_exclusion() {
+  gcloud container clusters update "$name" --project "$project" "${loc[@]}" \
+    --add-maintenance-exclusion-name e2e-run --add-maintenance-exclusion-start "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --add-maintenance-exclusion-end "$exclusion_end" --add-maintenance-exclusion-scope no_upgrades --quiet >/dev/null
+}
+if [[ -n $autopilot ]]; then
+  retry gcloud 600 -- add_exclusion || say "WARNING: Autopilot refused the maintenance exclusion, an upgrade during the run shows in the diagnostics"
+else
+  retry gcloud 600 -- add_exclusion
+fi
 
 # writing the credentials into the kubeconfig of the run
-retry gcloud 300 -- gcloud container clusters get-credentials "$name" --project "$project" --zone "$zone" >/dev/null
+retry gcloud 300 -- gcloud container clusters get-credentials "$name" --project "$project" "${loc[@]}" >/dev/null
 phase ready gate_cluster_ready "$context" "$nodes"
 
 # running export with --cloud, which reads with the application default credentials of Google and finds the cluster from the context, so it needs no other flags
@@ -295,6 +332,10 @@ cloud_checks() {
   # the account of the test, picked by email, since the placeholder account of the shared fixtures sorts before it
   local g='d["inventory"]["gcp"]' ga="[x for x in d[\"inventory\"][\"gcp\"][\"googleServiceAccounts\"] if x[\"email\"] == \"$gsa\"][0]" gke
   check "--cloud read the GKE cluster" test "$(field "$g[\"clusterName\"]")" = "$name"
+  # checking if the run is on Autopilot, if so the inventory must say so, on Standard it must not
+  local ap=False
+  [[ -z $autopilot ]] || ap=True
+  check "--cloud read autopilot as $ap" test "$(field "$g.get(\"autopilot\", False)")" = "$ap"
   check "--cloud read the workload pool" test "$(field "$g[\"workloadPool\"]")" = "$project.svc.id.goog"
   # the shared fixtures give sd-apps/reports a placeholder account, which --cloud rightly says it can't read
   # checking if Google answers NOT_FOUND or, since December 2026, PERMISSION_DENIED "(or it may not exist)"
