@@ -9,10 +9,25 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+#   goose.sh        every check, for CI's door, where the build cache is warm, about 5 seconds
+#   goose.sh kind   the checks a kind or cloud run can fail on, without TestNoRawErrorText, which type checks the whole module and takes minutes on a cold cache
+case ${1:-ci} in
+ci)
+  run='^(TestNoRawErrorText|TestEveryWaitFitsItsDeadline|TestNoCallGetsPastItsDeadline|TestChartContainersHaveLimits)$'
+  pkgs=(./internal/rawerr ./test/e2e ./deploy/agent)
+  ;;
+kind)
+  run='^(TestEveryWaitFitsItsDeadline|TestNoCallGetsPastItsDeadline|TestChartContainersHaveLimits)$'
+  pkgs=(./test/e2e ./deploy/agent)
+  ;;
+*)
+  echo "goose.sh: say ci or kind, not $1" >&2
+  exit 2
+  ;;
+esac
+
 # the step running it caps its time too, this keeps a hung test from holding a local run
-go test -count=1 -timeout 2m \
-  -run '^(TestNoRawErrorText|TestEveryWaitFitsItsDeadline|TestNoCallGetsPastItsDeadline|TestChartContainersHaveLimits)$' \
-  ./internal/rawerr ./test/e2e ./deploy/agent
+go test -count=1 -timeout 2m -run "$run" "${pkgs[@]}"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

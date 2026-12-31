@@ -63,7 +63,7 @@ jobs:
       - name: Goose
         if: steps.diff.outputs.run == 'true'
         timeout-minutes: 3
-        run: scripts/goose.sh
+        run: scripts/goose.sh kind
       # kind at the version the Studio runs, kubectl, helm, jq and docker come with the runner
       - name: Install kind
         if: steps.diff.outputs.run == 'true'
