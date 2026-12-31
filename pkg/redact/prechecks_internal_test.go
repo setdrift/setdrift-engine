@@ -88,6 +88,10 @@ func TestRunStartsFindTheSame(t *testing.T) {
 		t.Fatal("no locator")
 	}
 	parts := []string{"https://", "HTTP://", "http:\\/\\/", "xhttp://", "_https://", "-http://", "api.acme.io", "/v1/", "bot123456:", "AAH9kq2Lx7Rm4Tz8Wn5Pv3Yb6Jc1Fd0GsQe", "/send", " ", "\"", ",", "h", "ttp", "s", "a", "9"}
+	// a pattern with no run start would find the same span both ways, so the comparison would prove nothing
+	if runStarts[p.what] == nil {
+		t.Fatalf("no run start for %q", p.what)
+	}
 	saved := runStarts
 	t.Cleanup(func() { runStarts = saved })
 	without := maps.Clone(saved)
