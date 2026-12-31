@@ -150,9 +150,63 @@ func BenchmarkSumsLong(b *testing.B) {
 	key := []byte("acme-shop-fake-mark-key-32-bytes")
 	m := newMarker(key)
 	root := map[string]any{"data": map[string]any{"ARGS": "export KEY=\"" + longSigned(1<<20) + "\"", "color": "teal"}}
+	// one hash to look for, so the run scan runs as it does with a marked value
+	want := map[[sha256.Size]byte]bool{{1}: true}
 	b.SetBytes(1 << 20)
 	for b.Loop() {
-		newSums(root, m)
+		newSums(root, m, want)
+	}
+}
+
+// compactJSON gives back about n bytes of compact JSON, keys and values like a ConfigMap's, so one run of the narrow split holds all of it
+func compactJSON(n int) string {
+	var b strings.Builder
+	b.WriteString(`{"items":[`)
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, `{"name":"acme-%06x","url":"https://db.acme.internal:5432/shop/%d","tags":["a","b"]},`, i, i)
+	}
+	return strings.TrimSuffix(b.String(), ",") + "]}"
+}
+
+// check that the bytes the run scan hashes and the spans it ends grow linearly with a long word and with compact JSON, never with its parts squared
+func TestScanLinear(t *testing.T) {
+	want := map[[sha256.Size]byte]bool{{1}: true}
+	cost := func(s string) (int, int) {
+		m := newMarker([]byte("acme-shop-fake-mark-key-32-bytes"))
+		m.scan(s, want)
+		return m.scanBytes, m.scanEnds
+	}
+	shapes := map[string]func(int) string{
+		"long word":    longSigned,
+		"line":         func(n int) string { return "export KEY=\"" + longSigned(n) + "\" && run" },
+		"compact JSON": compactJSON,
+	}
+	for name, shape := range shapes {
+		smallBytes, smallEnds := cost(shape(16 << 10))
+		largeBytes, largeEnds := cost(shape(256 << 10))
+		// 16 times the input, so linear gives 16 times, quadratic 256 times
+		if r := float64(largeBytes) / float64(smallBytes); r > 20 {
+			t.Errorf("%s: 256 KB hashes %d bytes, 16 KB %d, %.1f times, want about 16", name, largeBytes, smallBytes, r)
+		}
+		if r := float64(largeEnds) / float64(smallEnds); r > 20 {
+			t.Errorf("%s: 256 KB ends %d spans, 16 KB %d, %.1f times, want about 16", name, largeEnds, smallEnds, r)
+		}
+		// each byte is hashed once by each start of the midParts parts before it and its trimmed starts, two splits
+		if per := float64(largeBytes) / float64(256<<10); per > 2*(maxTrim+1)*midParts {
+			t.Errorf("%s: %.0f bytes hashed per byte of input", name, per)
+		}
+		t.Logf("%s: %.1f bytes hashed and %.2f spans ended per byte of 256 KB", name, float64(largeBytes)/float64(256<<10), float64(largeEnds)/float64(256<<10))
+	}
+}
+
+// the cost of the run scan over 1 MB of compact JSON
+func BenchmarkScanCompactJSON(b *testing.B) {
+	m := newMarker([]byte("acme-shop-fake-mark-key-32-bytes"))
+	want := map[[sha256.Size]byte]bool{{1}: true}
+	s := compactJSON(1 << 20)
+	b.SetBytes(int64(len(s)))
+	for b.Loop() {
+		m.scan(s, want)
 	}
 }
 
