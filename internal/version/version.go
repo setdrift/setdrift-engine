@@ -67,5 +67,7 @@ func resolve(info *debug.BuildInfo, setVersion, setCommit string) (version, comm
 	return version, commit
 }
 
+var  doorProbe = 1
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
