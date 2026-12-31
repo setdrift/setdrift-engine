@@ -81,7 +81,7 @@ type Unusable struct {
 	Reason string
 }
 
-// Unusables gives back every way the mark of v, made under key, cant be trusted, other a second 32-byte key: no key, a key of each wrong length, another key, a check that isnt, another key's check, a hash that isnt, anchors that dont match the steps, and another key's empty mark
+// Unusables gives back every way the mark of v, made under key, cant be trusted, other a second 32-byte key: no key, a key of each wrong length, another key, a check that isnt, another key's check, a hash that isnt, anchors that dont match the steps, inner hashes that arent a pair of hashes, and another key's empty mark
 // an empty mark made under key is no such way, it tells nothing and its value is followed as with no mark
 func Unusables(v agentprotocol.ReportedValue, key, other []byte) ([]Unusable, error) {
 	if v.Mark == nil {
@@ -115,6 +115,8 @@ func Unusables(v agentprotocol.ReportedValue, key, other []byte) ([]Unusable, er
 			m.Anchors = make([]string, len(v.Keys))
 			m.Anchors[len(m.Anchors)-1] = "x"
 		}), key, redact.FallbackMarkMalformed},
+		{"one inner hash", with(func(m *agentprotocol.ReportedMark) { m.Inner = []string{m.Check} }), key, redact.FallbackMarkMalformed},
+		{"an inner hash that isnt", with(func(m *agentprotocol.ReportedMark) { m.Inner = []string{m.Check, "x"} }), key, redact.FallbackMarkMalformed},
 		{"another key's empty mark", with(func(m *agentprotocol.ReportedMark) { *m = *otherEmpty }), key, redact.FallbackMarkUnverifiable},
 	}, nil
 }
