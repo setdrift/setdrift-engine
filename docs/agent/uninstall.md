@@ -1,6 +1,6 @@
 # Uninstall
 
-`helm uninstall` removes the agent, its RBAC, its NetworkPolicies, its PriorityClass and its claim, with the key and any snapshot not yet sent. What you made yourself stays, the namespace and the Secrets among them. Snapshots already at the destination stay there too.
+`helm uninstall` removes the agent, its RBAC, its NetworkPolicies, its PriorityClass and its claim, with the key and any snapshot not yet sent. Its pre-delete hook removes the role syncer's ClusterRole, `setdrift-agent-crds`, which the chart never rendered. Under Argo CD, or if the hook fails, the garbage collector removes that role with its owner, the binding `setdrift-agent-crds`. What you made yourself stays, the namespace and the Secrets among them. Snapshots already at the destination stay there too.
 
 | Install | Run | Left behind |
 |---|---|---|
@@ -60,5 +60,3 @@ kubectl get pv | grep setdrift-agent-buffer
 ```
 
 Under Argo CD, delete the Application with cascading deletion, then the namespace and, for the guarded install with your own bucket, the RBAC and policy Application.
-
-> **To revisit:** sync with #524. The role syncer's ClusterRole `<release>-crds` is owned by the `<release>-crds` binding, so `helm uninstall` removes it with its pre-delete hook Job, and after an Argo CD prune the garbage collector deletes it with the binding. Add a check line for it.

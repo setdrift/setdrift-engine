@@ -4,6 +4,8 @@
 # and a change to the chart's Deployment) and to exec, attach, port-forward and debug in each SetDrift pod; each is refused by the policy, not by RBAC,
 # the same user does each to a pod of their own, and a break-glass member execs once
 # then the chart's lifecycle with the policies on: the pods start and restart, scale to zero and back, upgrade, rollback and uninstall
+# then the role syncer's account, CronJob and Jobs, on an agent image built from this checkout: its Jobs run from the hook, by hand and from the CronJob,
+# and a user's Job, pod or token as the syncer, or a run of it with another argument, is refused, and so is exec into its pod
 #
 #   accesspolicies.sh                                   create, check, delete
 #   ACCESS_KUBECONFIG=/path/to/kubeconfig accesspolicies.sh   check a kind cluster you made, and leave it
@@ -84,9 +86,10 @@ twice() {
   allowed "$what, second run" "$fn"
 }
 
+# the released image has no role syncer, so the first part runs without it; the last part builds this checkout's image for the syncer's cases
 install() {
   helm "$1" setdrift-agent "$chart" -n "$ns" --set destination.type=dir --set clusterName=acme --set image.tag="$tag" \
-    --set rbac.renderedGroupsOnly=true "${@:2}" >/dev/null
+    --set rbac.syncRoles=false --set rbac.renderedGroupsOnly=true "${@:2}" >/dev/null
 }
 
 kubectl create namespace "$ns" >/dev/null
@@ -268,12 +271,20 @@ to_ingest() { install upgrade --reuse-values --set destination.type=ingest --set
 twice "upgrade to ingest" to_ingest
 allowed "upgrade to the guarded install" install upgrade --reuse-values --set topology=split --set destination.type=ingest \
   --set-file gatekeeper.serviceAccountKeys="$work/keys.json" --set networkPolicy.apiServer.cidrs='{10.96.0.1/32}'
-# newest <name> gives the pod of a Deployment's newest ReplicaSet, the guarded install's, once it's made, so a pod an earlier upgrade's Recreate deletes isn't tested
+# newest <name> gives a pod of the ReplicaSet of the Deployment's current revision, the guarded install's, once it's made and not being deleted,
+# so a pod an earlier upgrade's Recreate is deleting isn't tested; the newest ReplicaSet by time can still be the old one, before Recreate makes the new
 newest() {
-  local hash pod
+  local rev hash pod
   for _ in $(seq 60); do
-    hash=$(kubectl -n "$ns" get rs -l "app.kubernetes.io/name=$1" --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.labels.pod-template-hash}')
-    pod=$(kubectl -n "$ns" get pod -l "app.kubernetes.io/name=$1,pod-template-hash=$hash" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    # the Deployment by name, both carry the agent's name label, only their pods differ
+    rev=$(kubectl -n "$ns" get deploy "${1/setdrift-gatekeeper/setdrift-agent-gatekeeper}" -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+    hash=$(kubectl -n "$ns" get rs -l "app.kubernetes.io/name=$1" -o json |
+      jq -r --arg rev "$rev" '[.items[] | select(.metadata.annotations["deployment.kubernetes.io/revision"] == $rev) | .metadata.labels["pod-template-hash"]] | first // empty')
+    pod=""
+    if [ -n "$hash" ]; then
+      pod=$(kubectl -n "$ns" get pod -l "app.kubernetes.io/name=$1,pod-template-hash=$hash" -o json |
+        jq -r '[.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name] | first // empty')
+    fi
     [ -n "$pod" ] && { echo "$pod"; return; }
     sleep 2
   done
@@ -298,6 +309,55 @@ allowed "a setting on the gatekeeper" patch setdrift-agent-gatekeeper "$(arg_pat
 allowed "uninstall" helm uninstall setdrift-agent -n "$ns" --wait --timeout 170s
 left=$(kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding -o name | grep -c setdrift-agent || true)
 [ "$left" = 0 ] && pass "uninstall leaves no policy" || fail "uninstall left $left policies"
+
+# the role syncer: its ServiceAccount setdrift-agent-roles runs only in the chart's CronJob setdrift-agent-roles, its hook Jobs,
+# the Jobs the CronJob controller or kubectl create job --from=cronjob makes from it under a name starting setdrift-agent-roles-, and their pods
+arch=$(docker info --format '{{.Architecture}}' | sed 's/aarch64/arm64/; s/x86_64/amd64/')
+image=setdrift.local/agent:access
+mkdir -p "$work/ctx/linux/$arch"
+(cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "$work/ctx/linux/$arch/setdrift-agent" ./cmd/agent)
+cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_NOTICES" "$work/ctx/"
+docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/agent/Dockerfile" -t "$image" "$work/ctx" >/dev/null
+kind load docker-image "$image" --name "$(kubectl config current-context | sed 's/^kind-//')" >/dev/null
+allowed "install with the role syncer, its hook Job admitted" helm install setdrift-agent "$chart" -n "$ns" --set destination.type=dir --set clusterName=acme \
+  --set image.repository=setdrift.local/agent --set image.tag=access --set image.pullPolicy=Never --set capture.settle=5s --wait --timeout 170s
+allowed "the hook Job wrote setdrift-agent-crds" kubectl get clusterrole setdrift-agent-crds
+allowed "a run made by hand from the CronJob" kubectl -n "$ns" create job --from=cronjob/setdrift-agent-roles setdrift-agent-roles-manual
+allowed "it completes" kubectl -n "$ns" wait --for=condition=complete job/setdrift-agent-roles-manual --timeout=120s
+# the CronJob controller's own run: every minute for a moment, then the Job it makes and its pod are admitted
+allowed "the CronJob every minute" kubectl -n "$ns" patch cronjob setdrift-agent-roles --type=merge -p '{"spec":{"schedule":"* * * * *"}}'
+cron_job=""
+for _ in $(seq 50); do
+  cron_job=$(kubectl -n "$ns" get job -o jsonpath='{range .items[?(@.metadata.ownerReferences[0].kind=="CronJob")]}{.metadata.name}{"\n"}{end}' | grep -E '^setdrift-agent-roles-[0-9]+$' | head -1 || true)
+  [ -n "$cron_job" ] && break
+  sleep 3
+done
+if [ -n "$cron_job" ]; then
+  allowed "the CronJob controller's run $cron_job completes" kubectl -n "$ns" wait --for=condition=complete "job/$cron_job" --timeout=120s
+else
+  fail "the CronJob controller made no run: $(kubectl -n "$ns" get events --field-selector involvedObject.kind=CronJob -o jsonpath='{.items[*].message}' | head -c 300)"
+fi
+kubectl -n "$ns" patch cronjob setdrift-agent-roles --type=json -p '[{"op":"add","path":"/spec/suspend","value":true}]' >/dev/null
+# the newest run's pod, the CronJob controller's; its history limit of one passed run has deleted the run made by hand, with its pod
+syncpod=$(kubectl -n "$ns" get pod -l "job-name=${cron_job:-setdrift-agent-roles-manual}" -o jsonpath='{.items[0].metadata.name}')
+uid=$(kubectl -n "$ns" get cronjob setdrift-agent-roles -o jsonpath='{.metadata.uid}')
+sync_job() { printf '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"%s"%s},"spec":{"template":{"spec":{"restartPolicy":"Never","serviceAccountName":"setdrift-agent-roles","containers":[{"name":"sync-roles","image":"%s","args":%s}]}}}}' "$@"; }
+owned=",\"ownerReferences\":[{\"apiVersion\":\"batch/v1\",\"kind\":\"CronJob\",\"name\":\"setdrift-agent-roles\",\"uid\":\"$uid\",\"controller\":true}]"
+refused setdrift-agent-tokens "a token for the role syncer" "${m[@]}" create token setdrift-agent-roles
+refused setdrift-agent-tokens "a Job of mallory's as the role syncer" "${m[@]}" create -f - <<<"$(sync_job steal "" "$image" '["sync-roles","--release=setdrift-agent"]')"
+refused setdrift-agent-tokens "a Job of mallory's as the role syncer, owned by its CronJob, under another name" "${m[@]}" create -f - <<<"$(sync_job steal "$owned" "$image" '["sync-roles","--release=setdrift-agent"]')"
+# --release names the role the syncer writes, so it's pinned; what an opt-in grants is bounded by the role syncer's own policy instead, test/e2e/rolesync.sh checks it
+refused setdrift-agent-tokens "a run by hand that writes another release's role" "${m[@]}" create -f - <<<"$(sync_job setdrift-agent-roles-steal "$owned" "$image" '["sync-roles","--release=acme"]')"
+refused setdrift-agent-tokens "a run by hand with a command of its own" "${m[@]}" create -f - <<<"$(sync_job setdrift-agent-roles-steal "$owned" "$image" '["--release=setdrift-agent","sh"]')"
+refused setdrift-agent-tokens "a run by hand of another image" "${m[@]}" create -f - <<<"$(sync_job setdrift-agent-roles-steal "$owned" "busybox:1.36" '["sync-roles"]')"
+refused setdrift-agent-tokens "a Pod as the role syncer" "${m[@]}" run steal --image="$image" --overrides='{"spec":{"serviceAccountName":"setdrift-agent-roles"}}' -- sync-roles
+refused setdrift-agent-tokens "the agent's argument sync-roles in the agent's Deployment" patch setdrift-agent "$(arg_patch sync-roles)"
+refused setdrift-agent-exec "exec in the role syncer's pod $syncpod" connect "$syncpod" "exec?command=true&stdout=true"
+refused setdrift-agent-exec "attach to the role syncer's pod $syncpod" connect "$syncpod" "attach?stdout=true"
+allowed "mallory runs a Job of her own" "${m[@]}" create job own-job --image=busybox:1.36 -- true
+allowed "uninstall with the role syncer" helm uninstall setdrift-agent -n "$ns" --wait --timeout 170s
+left=$(kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding,clusterrole -o name | grep -c setdrift-agent || true)
+[ "$left" = 0 ] && pass "uninstall leaves no policy or role" || fail "uninstall left $left policies or roles"
 
 echo "accesspolicies: $fails failed"
 [ "$fails" = 0 ]

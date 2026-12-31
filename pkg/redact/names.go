@@ -64,8 +64,13 @@ var (
 // one segment after the secret word that means the value is about a secret, like file or ref, rules the name out
 // id is the exception right after secret, a Vault AppRole secret ID like VAULT_SECRET_ID is a credential
 func secretName(name string) bool {
-	// invoking segments to split the name into lower-case words, its defined below
-	segs := segments(name)
+	// invoking segments to split the name into lower-case words, its defined below, and credentialSegments to judge them
+	return credentialSegments(segments(name))
+}
+
+// credentialSegments tells if a name's lower-case words say its value is a secret, as secretName does for the name
+// CredentialName judges a CRD field's words by it too, so redaction and the role syncer read one list
+func credentialSegments(segs []string) bool {
 	// dropping trailing numbers, so DB_PASS_2 ends in pass like DB_PASS
 	for len(segs) > 0 && isDigits(segs[len(segs)-1]) {
 		segs = segs[:len(segs)-1]

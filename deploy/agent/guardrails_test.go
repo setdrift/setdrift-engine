@@ -28,7 +28,8 @@ const rbacHeader = `# the SetDrift agent's ClusterRole and ClusterRoleBinding, a
 #
 #   kubectl apply -f rbac.yaml
 #
-# its custom resource groups are the chart's rbac.renderedGroups; add your own CRDs' groups to the second rule
+# every rule names its resources, none grants a whole group; its custom resources are those of the chart's rbac.renderedGroups
+# add a rule like theirs for each of your own CRDs' groups, naming its resources, from kubectl api-resources --api-group=GROUP -o name
 `
 
 // rbacFooter closes rbac.yaml
@@ -38,13 +39,14 @@ const rbacFooter = `
 `
 
 // renderRBAC renders the chart's RBAC with helm for the release setdrift-agent in setdrift, skipping the test without helm
+// with rbac.syncRoles=false, the static role a file you apply yourself holds, since rbac.create=false runs no role syncer
 func renderRBAC(t *testing.T) (*rbacv1.ClusterRole, *rbacv1.ClusterRoleBinding) {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm isn't installed")
 	}
 	out, err := exec.Command("helm", "template", "setdrift-agent", "../../charts/setdrift-agent", "--namespace", "setdrift",
-		"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--set", "rbac.renderedGroupsOnly=true",
+		"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--set", "rbac.renderedGroupsOnly=true", "--set", "rbac.syncRoles=false",
 		"--show-only", "templates/rbac.yaml").Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)
@@ -150,8 +152,8 @@ func TestRBACRefusesSecretGroups(t *testing.T) {
 	}
 	// naming the group in each list the chart reads groups from
 	for _, set := range [][]string{
-		{"rbac.extraApiGroups={argoproj.io,aks.clusterconfig.azure.com}"},
-		{"rbac.renderedGroups={argoproj.io,aks.clusterconfig.azure.com}", "rbac.renderedGroupsOnly=true"},
+		{"rbac.extraApiResources[0].group=aks.clusterconfig.azure.com", "rbac.extraApiResources[0].resource=extensionconfigs"},
+		{"rbac.renderedGroups={argoproj.io,aks.clusterconfig.azure.com}", "rbac.renderedGroupsOnly=true", "rbac.syncRoles=false"},
 	} {
 		args := []string{"template", "setdrift-agent", "../../charts/setdrift-agent", "--namespace", "setdrift",
 			"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--show-only", "templates/rbac.yaml"}
@@ -162,7 +164,7 @@ func TestRBACRefusesSecretGroups(t *testing.T) {
 		if err == nil {
 			t.Fatalf("with %v the chart granted aks.clusterconfig.azure.com:\n%s", set, out)
 		}
-		if !strings.Contains(string(out), "can't hold aks.clusterconfig.azure.com") {
+		if !strings.Contains(string(out), "can't hold aks.clusterconfig.azure.com") && !strings.Contains(string(out), "can't name aks.clusterconfig.azure.com") {
 			t.Fatalf("with %v the chart failed for another reason:\n%s", set, out)
 		}
 	}

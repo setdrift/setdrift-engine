@@ -101,7 +101,6 @@ func TestLoadCaseRules(t *testing.T) {
 		{"no reads", "reads:\n  source: [the frontend's address]\n", "reads:\n", "reads.source and reads.target"},
 		{"no reads of the target", "  target: [the translated Service's load balancer]\n", "", "reads.source and reads.target"},
 		{"an unknown field", "meaning: same", "meaning: same\nmeanings: same", "unknown field"},
-		{"an aks-automatic source, which has no sweep yet", "source: {cloud: azure,", "source: {cloud: azure, cluster: aks-automatic,", "no sweep"},
 		{"an aks-standard source, which has no sweep yet", "source: {cloud: azure,", "source: {cloud: azure, cluster: aks-standard,", "no sweep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -692,7 +691,13 @@ func testSweepBlindSpots(t *testing.T) {
 	if _, err := SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: "sd-aws-fixture-eks", Fixture: "sd-aws-fixture-eks"}); err == nil {
 		t.Error("the fixture was swept as an Auto Mode cluster of the run")
 	}
-	for _, c := range []string{"sd-gt-auto", "sd-gt-abcd9999-auto", "prod-cluster"} {
+	// a cluster eks-auto.sh made for a 6-way run is the run's own too, its load balancers swept by its tag
+	e2eAuto := strings.ReplaceAll(aws, "sd-gt-abcd1234-auto", "setdrift-e2e-auto-12310130000a1b")
+	got, err = SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(e2eAuto), AutoCluster: "setdrift-e2e-auto-12310130000a1b", Fixture: "sd-aws-fixture-eks"})
+	if err != nil || len(got) != 1 || !strings.HasSuffix(got[0].ID, "net/auto/1") {
+		t.Errorf("an eks-auto.sh cluster picked %+v, %v, want its load balancer only", got, err)
+	}
+	for _, c := range []string{"sd-gt-auto", "sd-gt-abcd9999-auto", "prod-cluster", "setdrift-e2e-auto-", "setdrift-e2e-auto-shop", "setdrift-e2e-137"} {
 		if _, err := SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: c, Fixture: "sd-aws-fixture-eks"}); err == nil || !strings.Contains(err.Error(), "isnt the run's own") {
 			t.Errorf("the Auto Mode cluster %s, not named for the run, gave %v", c, err)
 		}
@@ -1177,7 +1182,7 @@ var targetJudged = map[string][]string{
 	"ingress/eks-alb-default": {"exposure"}, "ingress/eks-alb-internet-facing": {"exposure"}, "ingress/gke-class-on-eks": {"class_exists", "controller"},
 	"ingress/gke-foreign-alb-key": {"exposure"}, "ingress/gke-gce-external": {"exposure"}, "ingress/gke-gce-internal": {"exposure"},
 	"lb/aks-bare": {"exposure"}, "lb/aks-bare-target-defaults": {"exposure"}, "lb/aks-foreign-gke-key": {"exposure"}, "lb/aks-health-probe-setting": {"exposure"},
-	"lb/aks-idle-ten-minutes": {"exposure", "idle_timeout_seconds"}, "lb/aks-internal": {"exposure"}, "lb/aks-internal-capital-true": {"exposure"},
+	"lb/aks-idle-ten-minutes": {"exposure", "idle_timeout_seconds"}, "lb/aks-internal": {"exposure"}, "lb/aks-automatic-internal": {"exposure"}, "lb/aks-internal-capital-true": {"exposure"},
 	"lb/aks-internal-target-defaults": {"exposure"}, "lb/aks-private-link": {"exposure", "private_link"}, "lb/aks-unknown-value-decision": {"exposure"},
 	"lb/eks-auto-mode-to-standard": {"exposure"}, "lb/eks-classless-default": {"exposure"}, "lb/eks-foreign-azure-key": {"exposure"}, "lb/eks-foreign-gke-key": {"exposure"},
 	"lb/eks-idle-to-aks": {"exposure", "idle_timeout_seconds"}, "lb/eks-nlb-class-conflict": {"exposure"}, "lb/eks-scheme-internal": {"exposure"},
@@ -1330,7 +1335,8 @@ func TestPlanCountsGCPVCPUs(t *testing.T) {
 		{"autopilot source", "gcp", "autopilot", nil, nil, nil, 2},
 		{"autopilot target from aws", "aws", "fixture", nil, []string{"gke/autopilot"}, nil, 2},
 		{"autopilot both ways", "gcp", "autopilot", nil, []string{"gke/autopilot"}, nil, 2},
-		{"a gke target", "aws", "fixture", nil, []string{"gke"}, nil, 0},
+		// with an Autopilot cluster up, a gke target gets its Autopilot sibling, see Siblings
+		{"a gke target and its autopilot sibling", "aws", "fixture", nil, []string{"gke"}, nil, 2},
 		{"a pool on the source", "gcp", "fixture", []string{"n4-pool"}, nil, nil, 2},
 		{"a pool on the target", "aws", "fixture", nil, []string{"gke"}, map[string][]string{"gke": {"n4-pool"}}, 2},
 		{"a pool named twice", "gcp", "fixture", []string{"n4-pool"}, []string{"gke"}, map[string][]string{"gke": {"n4-pool"}}, 2},
@@ -1352,6 +1358,83 @@ func TestPlanCountsGCPVCPUs(t *testing.T) {
 		if ap := strings.Contains(c.name, "autopilot"); p[0].GCPAutopilot != ap && p[0].Skipped == "" {
 			t.Errorf("%s: autopilot %v, want %v", c.name, p[0].GCPAutopilot, ap)
 		}
+	}
+}
+
+// check every fixture target gets an Automatic sibling on its own cloud, with its choice, answers and the needs Automatic can have,
+// and a case that already targets the Automatic cluster gets none for it
+func TestSiblings(t *testing.T) {
+	k := &Case{ID: "lb/a", Probe: "lb-exposure", Source: Source{Cloud: "azure", Cluster: "fixture"}, Translate: &Translate{
+		Targets:     []string{"eks/standard", "aks", "gke", "gke/autopilot"},
+		TargetNeeds: map[string][]string{"eks/standard": {"lbc", "internal-elb-subnets"}, "gke": {"proxy-only-subnet"}},
+		Decisions:   map[string][]string{"exposure/{ns}/shop": {"internal", "external"}},
+	}}
+	got := map[string]Run{}
+	for _, r := range Siblings(k, "abcd1234") {
+		got[r.Key()] = r
+	}
+	want := []string{"lb/a@eks/auto-mode+internal", "lb/a@eks/auto-mode+external", "lb/a@aks/automatic+internal", "lb/a@aks/automatic+external"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d siblings, want %d: %v", len(got), len(want), got)
+	}
+	for _, w := range want {
+		r, ok := got[w]
+		if !ok {
+			t.Fatalf("no sibling %s in %v", w, got)
+		}
+		if !r.Automatic || r.Feature != "exposure/sd-gt-abcd1234-lb-a/shop" {
+			t.Errorf("%s: %+v", w, r)
+		}
+	}
+	if n := got["lb/a@eks/auto-mode+internal"].Needs; !slices.Equal(n, []string{"internal-elb-subnets"}) {
+		t.Errorf("auto-mode needs %v, want only internal-elb-subnets, Auto Mode builds load balancers without the controller", n)
+	}
+	seen := map[string]bool{}
+	for _, r := range ExpandAll(k, "abcd1234") {
+		if seen[r.Namespace] {
+			t.Errorf("two runs share the namespace %s", r.Namespace)
+		}
+		seen[r.Namespace] = true
+	}
+	if TargetCluster("aks/automatic") != "aks-automatic" {
+		t.Errorf("aks/automatic runs on %s", TargetCluster("aks/automatic"))
+	}
+}
+
+// check a plan adds Automatic runs only for a cluster the run has, skips one Automatic cant host with its reason, and a release doesnt fail on it
+func TestPlanAutomatic(t *testing.T) {
+	k := &Case{ID: "lb/a", Probe: "lb-exposure", Source: Source{Cloud: "aws", Cluster: "fixture"}, Translate: &Translate{
+		Targets: []string{"aks", "gke"}, TargetNeeds: map[string][]string{"gke": {"n4-pool"}},
+	}}
+	keys := func(caps Capabilities) ([]string, map[string]string) {
+		p, err := Plan([]*Case{k}, "abcd1234", caps, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ks []string
+		for _, r := range p[0].Runs {
+			ks = append(ks, r.Key())
+		}
+		return ks, p[0].SkippedRuns
+	}
+	ks, sk := keys(Capabilities{"aws": {"fixture": nil}, "azure": {"fixture": nil}, "gcp": {"fixture": {"n4-pool"}}})
+	if !slices.Equal(ks, []string{"lb/a@aks", "lb/a@gke"}) || len(sk) != 0 {
+		t.Errorf("a 3-way run got %v, skipped %v", ks, sk)
+	}
+	ks, sk = keys(Capabilities{"aws": {"fixture": nil}, "azure": {"fixture": nil, "aks-automatic": nil}, "gcp": {"fixture": {"n4-pool"}, "autopilot": {"n4-pool"}}})
+	if !slices.Equal(ks, []string{"lb/a@aks", "lb/a@gke", "lb/a@aks/automatic"}) {
+		t.Errorf("a 6-way run got %v", ks)
+	}
+	if why := sk["lb/a@gke/autopilot"]; !strings.Contains(why, "takes no node pools") {
+		t.Errorf("the autopilot run is skipped with %q, want the node pool reason", why)
+	}
+	if r := missing(k, []Result{{Case: "lb/a", Run: "lb/a@aks", Status: StatusPass}, {Case: "lb/a", Run: "lb/a@gke", Status: StatusPass},
+		{Case: "lb/a", Run: "lb/a@gke/autopilot", Status: StatusSkipped}}); len(r) != 0 {
+		t.Errorf("a stated Automatic skip kept the case from covering: %v", r)
+	}
+	if r := missing(k, []Result{{Case: "lb/a", Run: "lb/a@aks", Status: StatusPass}, {Case: "lb/a", Run: "lb/a@gke", Status: StatusPass},
+		{Case: "lb/a", Run: "lb/a@aks/automatic", Status: StatusFail}}); len(r) != 1 {
+		t.Errorf("a failed Automatic run didnt count: %v", r)
 	}
 }
 

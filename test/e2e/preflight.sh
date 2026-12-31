@@ -63,6 +63,8 @@ fi
 # aks checks the Azure side, the login, the e2e group, providers, the VM size policy, quota and leftovers
 aks() {
   local sub=${AZURE_SUBSCRIPTION:-} size=${AKS_VM_SIZE:-Standard_D2as_v7} location=${LOCATION:-eastus} nodes=${AKS_NODE_COUNT:-2}
+  # an Automatic run needs its NodePool's cap, 2 vCPUs a node, and the 4-vCPU system-surge node AKS runs in the subscription for it
+  [[ ${AKS_SKU:-} != automatic ]] || nodes=$(( (${AKS_AUTO_CPU:-6} + 1) / 2 + 2 ))
   local allowed state ns used limit left
   [[ -n $sub ]] || { problem "AZURE_SUBSCRIPTION is not set"; return; }
   az account show --subscription "$sub" --query id -o tsv >/dev/null 2>&1 || { problem "the az login cant read $sub, run az login with AZURE_CONFIG_DIR=~/.azure-mfs"; return; }
@@ -102,6 +104,8 @@ aks() {
 # gke checks the Google side, both logins, the trial's running vCPU cap, quota and leftovers
 gke() {
   local project=${GCP_PROJECT:-} zone=${ZONE:-us-central1-a} nodes=${GKE_NODE_COUNT:-2} running left
+  # an Autopilot run asks for no nodes, Autopilot makes them for the pods, so only what runs now is checked against the cap
+  [[ -z ${GKE_AUTOPILOT:-} ]] || nodes=0
   [[ -n $project ]] || { problem "GCP_PROJECT is not set"; return; }
   gcloud auth print-access-token >/dev/null 2>&1 || problem "gcloud isnt logged in, run gcloud auth login"
   # kubectl and setdrift sign in to GKE through the auth plugin, on PATH or in the bin folder of the SDK
@@ -120,7 +124,7 @@ gke() {
   ok "GCP: $running vCPUs running, the run needs $((nodes * 2))"
   # leftovers, an e2e cluster, an unattached claim disk, an e2e service account or any forwarding rule in the trial project
   local left_over
-  left_over=$(e2e_read '' gcloud container clusters list --project "$project" --filter='name~^setdrift-e2e-gke' --format='value(name)') ||
+  left_over=$(e2e_read '' gcloud container clusters list --project "$project" --filter='name~^setdrift-e2e-gke OR name~^sd-gcp-auto-' --format='value(name)') ||
     problem "couldnt list the clusters, GKE e2e clusters may be left and billing"
   [[ -z $left_over ]] || problem "GKE e2e clusters are left: $left_over"
   left_over=$(e2e_read '' gcloud compute disks list --project "$project" --filter='name~^pvc-' --format='value(name,users.len())') ||

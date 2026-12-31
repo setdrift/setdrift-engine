@@ -36,6 +36,9 @@ type ReportedMark struct {
 	// Anchors are one per step, the keyed hash of what names the step's item apart from its position, like the flag before an arg, an item's name or a key, hex
 	// empty for a step that cant drift, or one whose item has nothing stable beside it
 	Anchors []string `json:"anchors,omitempty"`
+	// Inner are the keyed hashes of the second and second last parts of a value split at = : @ and /, hex, set for a value of more than six parts with no whitespace
+	// they find a long value in the middle of a longer run of parts, like a long base64 key in a URL path, without hashing every span of the run
+	Inner []string `json:"inner,omitempty"`
 	// Check is the keyed hash of nothing, hex, so a side can tell the mark was made under the key it holds before it matches anything by it
 	// a mark whose check fails, or that has none, is never matched, its drifting steps blank their container
 	Check string `json:"check,omitempty"`

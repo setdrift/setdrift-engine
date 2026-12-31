@@ -59,6 +59,7 @@ case " $* " in
   *" get namespace "* | *" get crd "*) ;;
   *" apply "*" -f - "*) cat >/dev/null ;;
   *" apply "*) ;;
+  *" logs "*" --previous "*) cat "$FAKE_DIR/agent-prev.log" 2>/dev/null ;;
   *" logs "*) cat "$FAKE_DIR/agent.log" ;;
   *" get cronjobs,jobs,pods,configmaps -A -o json "*) cat "$FAKE_DIR/cronjobs" 2>/dev/null || echo '{"items": []}' ;;
   *" get services -A -o json "*) cat "$FAKE_DIR/services" 2>/dev/null || echo '{"items": []}' ;;
@@ -333,21 +334,78 @@ expect "the run's findings are its namespaces' and its cluster-wide objects', no
 expect "the token is sent in a header read from stdin, never in an argument" \
   sh_eval '! grep -q sdt_fake_token_value "$FAKE_LOG" && grep -q "Authorization: Bearer sdt_fake_token_value" "$FAKE_DIR/header"'
 expect "the cluster's findings CSV is the one read" grep -q "https://app.setdrift.io/api/v1/clusters/azure-fixture/findings/export.csv" "$FAKE_LOG"
+# the agent's log, its snapshot and sent lines paired by id, times as slog writes them, the agent's newest snapshot is the one judged
+agent_line() { printf '{"time":"%s","level":"%s","msg":"%s","id":"%s"%s}\n' "$@"; }
+agent_line 2026-12-01T21:07:00.123456789-06:00 INFO snapshot a ',"seq":4,"objects":10,"trigger":"watch"' >"$FAKE_DIR/agent.log"
+agent_line 2026-12-01T21:07:01.5-06:00 INFO sent a ',"seq":4,"to":"ingest"' >>"$FAKE_DIR/agent.log"
+export E2E_AGENT_QUIET=0 E2E_AGENT_POLL=0
 expect "open findings of the run fail the check, within its time" \
-  sh_eval '! E2E_FINDINGS_SECONDS=0 E2E_FINDINGS_POLL=0 fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
+  sh_eval '! E2E_FINDINGS_SECONDS=0 E2E_FINDINGS_POLL=0 fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
+expect "open findings fail at the deadline the check began with, the poll starts no wait of its own" \
+  sh_eval 's=$(date +%s); fx_findings_end=$((s - 1)) E2E_FINDINGS_POLL=60; ! fx_findings_poll "$1" 2>/dev/null && (( $(date +%s) - s < 5 ))' _ "$rec"
 head -1 "$FAKE_DIR/findings.csv" >"$FAKE_DIR/clean.csv"
 grep shop "$FAKE_DIR/findings.csv" >>"$FAKE_DIR/clean.csv"
+cp "$FAKE_DIR/findings.csv" "$FAKE_DIR/findings-open.csv"
 mv "$FAKE_DIR/clean.csv" "$FAKE_DIR/findings.csv"
-printf '%s\n' '{"time":"x","level":"INFO","msg":"snapshot","objects":10}' '{"time":"x","level":"INFO","msg":"sent","id":"a"}' >"$FAKE_DIR/agent.log"
-expect "after a snapshot sent since the cleanup and no open finding of the run, the check passes" \
-  sh_eval 'E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
-expect "a snapshot then a sent is enough" fx_snapshot_after 0
-printf '%s\n' '{"time":"x","level":"INFO","msg":"sent","id":"a"}' '{"time":"x","level":"INFO","msg":"snapshot","objects":10}' >"$FAKE_DIR/agent.log"
-expect "a snapshot taken but not yet sent isnt enough" sh_eval '! fx_snapshot_after 0'
-expect "the check is skipped with a note without a token" sh_eval 'SETDRIFT_TOKEN= fx_findings_check "$1" 0 2>&1 | grep -q "SKIPPED: the fixture org findings check needs SETDRIFT_TOKEN"' _ "$rec"
-expect "E2E_FINDINGS=require fails a run that cant check" sh_eval '! SETDRIFT_TOKEN= E2E_FINDINGS=require fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
-expect "E2E_FINDINGS=off skips the check" sh_eval 'SETDRIFT_TOKEN= E2E_FINDINGS=off fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
-unset SETDRIFT_TOKEN
+cp "$FAKE_DIR/findings.csv" "$FAKE_DIR/findings-clean.csv"
+: >"$FAKE_LOG"
+expect "after the agent sent its newest snapshot and no open finding of the run, the check passes" \
+  sh_eval 'E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
+expect "the agent's log is read whole, never since a time, so a snapshot sent before the check began counts, with its age" \
+  sh_eval '! grep -q -- "--since" "$FAKE_LOG" && e2e_agent_sent 0 "$(date +%s)" <"$FAKE_DIR/agent.log" | grep -q "snapshot a, taken [0-9]*s before"'
+agent_line 2026-12-02T03:00:00Z INFO snapshot b ',"seq":3' | cat - "$FAKE_DIR/agent.log" >"$FAKE_DIR/agent-tz.log"
+expect "the newest snapshot is found by its time, whatever its offset" sh_eval 'e2e_agent_sent 0 0 <"$FAKE_DIR/agent-tz.log" | grep -q "snapshot a,"'
+agent_line 2026-12-02T03:09:00Z INFO snapshot b ',"seq":5' >>"$FAKE_DIR/agent.log"
+expect "a sent line of an older snapshot doesnt send the newest" sh_eval 'rc=0; e2e_agent_sent 0 0 <"$FAKE_DIR/agent.log" >/dev/null || rc=$?; ((rc == 3))'
+expect "the newest snapshot not sent by the deadline fails the check, saying why" \
+  sh_eval 'out=$(E2E_FINDINGS_SECONDS=0 fx_findings_check "$1" 0 0 2>&1) && exit 1; grep -q "FAILED: the agent sent no snapshot of the cleaned cluster by the findings check.s deadline, the agent.s newest snapshot b" <<<"$out"' _ "$rec"
+agent_line 2026-12-02T03:09:02Z WARN sent b ',"seq":5,"note":"held by policy shop-7"' >>"$FAKE_DIR/agent.log"
+expect "a sent line with a note, quarantined, is refused and fails at once, before the deadline" \
+  sh_eval 's=$(date +%s); rc=0; out=$(E2E_FINDINGS_SECONDS=600 fx_findings_check "$1" 0 0 2>&1) || rc=$?; (( rc != 0 && $(date +%s) - s < 5 )) && grep -q "was sent with a note" <<<"$out" && ! grep -q "shop-7" <<<"$out"' _ "$rec"
+agent_line 2026-12-01T21:09:00Z INFO snapshot b ',"seq":5' >"$FAKE_DIR/agent-drop.log"
+agent_line 2026-12-01T21:09:02Z ERROR dropped b ',"seq":5,"reason":"the destination refused it for good"' >>"$FAKE_DIR/agent-drop.log"
+expect "a dropped snapshot is refused" sh_eval 'rc=0; e2e_agent_sent 0 0 <"$FAKE_DIR/agent-drop.log" >/dev/null || rc=$?; ((rc == 2))'
+expect "no snapshot counts while the agent may still take one after the run's objects went" \
+  sh_eval 'rc=0; E2E_AGENT_QUIET=600 e2e_agent_sent 0 "$(date +%s)" <"$FAKE_DIR/agent-tz.log" >/dev/null || rc=$?; ((rc == 3))'
+# a container restart during the cleanup, the snapshot and its sent line are in the log before it, the new container hasnt taken one yet
+mv "$FAKE_DIR/agent.log" "$FAKE_DIR/agent-prev.log"
+agent_line 2026-12-02T03:10:00Z INFO started "" >"$FAKE_DIR/agent.log"
+sed -i.bak '/WARN/d' "$FAKE_DIR/agent-prev.log"
+agent_line 2026-12-02T03:09:03Z INFO sent b ',"seq":5,"to":"ingest"' >>"$FAKE_DIR/agent-prev.log"
+expect "a container restart keeps the lines the check pairs, read from the log before it" \
+  sh_eval 'out=$(E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 0 2>&1) && grep -q "ok: the agent sent its newest snapshot b" <<<"$out"' _ "$rec"
+rm -f "$FAKE_DIR/agent-prev.log" "$FAKE_DIR/agent-prev.log.bak"
+# the axis of when the agent's snapshot was taken, against the cleanup that began at 12:00 and the run's objects gone at 12:10, 2026-12-01 UTC
+B=1796126400 G=1796127000
+# agent_case takes the log lines as time level msg id extra, five words each, and prints e2e_agent_sent's exit and line
+agent_case() {
+  local rc=0 out
+  out=$(while (($# >= 5)); do agent_line "$1" "$2" "$3" "$4" "$5"; shift 5; done | e2e_agent_sent "$B" "$G") || rc=$?
+  echo "$rc $out"
+}
+expect "a snapshot from before the cleanup never counts, however it was sent" sh_eval '
+  [[ $(agent_case 2026-12-01T11:50:00Z INFO snapshot p "" 2026-12-01T11:50:01Z INFO sent p "") == "3 the agent took no snapshot since the cleanup began"* ]]'
+expect "a 2020 snapshot then a capture that fails never counts" sh_eval '
+  [[ $(agent_case 2020-01-01T00:00:00Z INFO snapshot p "" 2020-01-01T00:00:01Z INFO sent p "" 2026-12-01T12:05:00Z ERROR capture "" ",\"error\":\"x\"") == 3\ * ]]'
+expect "a snapshot taken in the cleanup, before the objects were gone, counts with its age" sh_eval '
+  [[ $(agent_case 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "") == "0 the agent sent its newest snapshot c, taken 300s before"* ]]'
+expect "a snapshot taken after the objects were gone counts" sh_eval '
+  [[ $(agent_case 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "" 2026-12-01T12:11:00Z INFO snapshot d "" 2026-12-01T12:11:01Z INFO sent d "") == "0 the agent sent its newest snapshot d, taken 60s after"* ]]'
+expect "a capture that failed after the newest snapshot holds the check" sh_eval '
+  [[ $(agent_case 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "" 2026-12-01T12:06:00Z ERROR capture "" ",\"error\":\"x\"") == "3 the agent'"'"'s capture failed at capture after its newest snapshot c"* ]]'
+expect "a capture that failed before the newest snapshot doesnt" sh_eval '
+  [[ $(agent_case 2026-12-01T12:04:00Z ERROR capture "" ",\"error\":\"x\"" 2026-12-01T12:05:00Z INFO snapshot c "" 2026-12-01T12:05:01Z INFO sent c "") == 0\ * ]]'
+# a capture still going at the deadline, the newest snapshot shows the run's objects, so the poll fails the check red
+agent_line 2026-12-01T12:05:00Z INFO snapshot c "" >"$FAKE_DIR/agent.log"
+agent_line 2026-12-01T12:05:01Z INFO sent c "" >>"$FAKE_DIR/agent.log"
+cp "$FAKE_DIR/findings-open.csv" "$FAKE_DIR/findings.csv"
+expect "a capture still going at the deadline leaves the findings open, a red check, never a green one" \
+  sh_eval '! E2E_FINDINGS_SECONDS=0 E2E_FINDINGS_POLL=0 fx_findings_check "$1" "$B" "$G" 2>/dev/null' _ "$rec"
+cp "$FAKE_DIR/findings-clean.csv" "$FAKE_DIR/findings.csv"
+expect "the check is skipped with a note without a token" sh_eval 'SETDRIFT_TOKEN= fx_findings_check "$1" 0 0 2>&1 | grep -q "SKIPPED: the fixture org findings check needs SETDRIFT_TOKEN"' _ "$rec"
+expect "E2E_FINDINGS=require fails a run that cant check" sh_eval '! SETDRIFT_TOKEN= E2E_FINDINGS=require fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
+expect "E2E_FINDINGS=off skips the check" sh_eval 'SETDRIFT_TOKEN= E2E_FINDINGS=off fx_findings_check "$1" 0 0 2>/dev/null' _ "$rec"
+unset SETDRIFT_TOKEN E2E_AGENT_QUIET E2E_AGENT_POLL
 
 # the AWS sweep: the run's NLB and volume found by their tags, one of the fixture's never asked for
 uid_arn=arn:aws:elasticloadbalancing:us-east-2:000000000000:loadbalancer/net/k8s-sde2e-web-1a2b/0123456789abcdef
@@ -839,7 +897,8 @@ fx_cluster_clean() { step cluster-clean; }
 fx_cluster_left() { echo "namespace sd-e2e-0101abcd-apps"; }
 fx_cloud_left() { echo "loadbalancer of the run"; }
 fx_azure_verify() { step azure-verify; }
-fx_findings_check() { step findings; }
+fx_findings_begin() { fx_findings_go=""; step findings && fx_findings_go=1; }
+fx_findings_poll() { step findings-poll; }
 e2e_wait_until() { shift 2; "$@"; }
 e2e_lock "testcluster-$cloud-fixture"
 started=$(date +%s)
@@ -887,7 +946,7 @@ fx_matrix() {
   ((rc != 0)) && test "$(grep -v '^diag ' "$tmp/fx.log" | tr '\n' ' ')" = "$want" &&
     [[ ! -d $tmp/fxcache/setdrift-e2e/locks/testcluster-$cloud-fixture ]] && [[ -n $work && ! -d $work ]]
 }
-full_azure="snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean azure-verify findings testclusters backstop azure "
+full_azure="snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean azure-verify findings findings-poll testclusters backstop azure "
 for how in fail term int unset hang second-int; do
   for at in login build; do
     for c in azure aws gcp; do
@@ -903,19 +962,22 @@ for how in fail term int unset hang second-int; do
   for at in ready test; do
     expect "a $how at $at on azure cleans, verifies and checks the findings" fx_matrix azure "$at" "$how" "$full_azure"
     for c in aws gcp; do
-      expect "a $how at $at on $c cleans, verifies, checks the findings, then downs" fx_matrix "$c" "$at" "$how" \
-        "snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean findings testclusters down $c fixture testclusters backstop $c "
+      expect "a $how at $at on $c cleans, verifies, waits for the agent's snapshot, downs, then polls the findings" fx_matrix "$c" "$at" "$how" \
+        "snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean findings testclusters down $c fixture findings-poll testclusters backstop $c "
     done
   done
 done
 # a cleanup step that fails never stops the ones after it, and fails the run, even when the run itself passed
-for f in clean-cluster cloud-cleanup cluster-clean azure-verify findings; do
+for f in clean-cluster cloud-cleanup cluster-clean azure-verify findings-poll; do
   expect "a failed $f in the cleanup goes on to every later step" sh_eval 'FX_FAIL=$1 fx_matrix azure test fail "$2"' _ "$f" "$full_azure"
 done
+expect "a failed wait for the agent's snapshot skips the findings poll, and the nodes still go down" \
+  sh_eval 'FX_FAIL=findings fx_matrix aws test fail "snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean findings testclusters down aws fixture testclusters backstop aws "'
+
 expect "a cloud resource still there after the sweep is a loud leftover, and the cleanup goes on" \
-  sh_eval 'FX_FAIL=cloud-clean fx_matrix aws test fail "snapshot clean-cluster cloud-cleanup cloud-clean sweep cluster-clean cloud-clean findings testclusters down aws fixture testclusters backstop aws "'
+  sh_eval 'FX_FAIL=cloud-clean fx_matrix aws test fail "snapshot clean-cluster cloud-cleanup cloud-clean sweep cluster-clean cloud-clean findings testclusters down aws fixture findings-poll testclusters backstop aws "'
 expect "a failed down fails the run, and the backstop still runs" \
-  sh_eval 'FX_FAIL=down fx_matrix gcp test fail "snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean findings testclusters down gcp fixture testclusters backstop gcp "'
+  sh_eval 'FX_FAIL=down fx_matrix gcp test fail "snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean findings testclusters down gcp fixture findings-poll testclusters backstop gcp "'
 # pass_run_fails_on_step takes a cloud and a cleanup step, and succeeds when a run that passed fails because that step did
 pass_run_fails_on_step() {
   local rc=0
@@ -924,7 +986,7 @@ pass_run_fails_on_step() {
     "$BASH" "$tmp/fxrun.sh" "$here" "$1" none fail >/dev/null 2>&1 || rc=$?
   ((rc != 0))
 }
-for f in cloud-cleanup cluster-clean cloud-clean findings down; do
+for f in cloud-cleanup cluster-clean cloud-clean findings findings-poll down; do
   expect "a run that passed fails when $f in its cleanup did, on aws" pass_run_fails_on_step aws "$f"
 done
 expect "a run that passed fails when the Azure verify in its cleanup did" pass_run_fails_on_step azure azure-verify

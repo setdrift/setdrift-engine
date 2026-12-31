@@ -55,7 +55,9 @@ The suite runs on the standing fixtures and never creates, scales, stops or dele
 | Azure | `setdrift-fixture` in `setdrift-fixtures-rg` | `FIXTURE_AZURE_SUBSCRIPTION` |
 | GCP | `sd-gcp-fixture-gke` in us-central1-a | `FIXTURE_GCP_PROJECT`, required |
 
-A per-run cluster, like EKS Auto Mode or GKE Autopilot, is made and deleted by the caller. `GT_KUBECONFIG_AWS_AUTO_MODE` and `GT_NAME_AWS_AUTO_MODE` name it, and without them its cases are skipped. Its name must start `sd-gt-<run>-`, since the sweep picks everything with that cluster's tag, and a run refuses any other name. The `aks-automatic` and `aks-standard` clusters are refused, in a case and in `GT_KUBECONFIG_AZURE_*` or `GT_NAME_AZURE_*`, until a sweep exists for them.
+A per-run cluster, like EKS Auto Mode, GKE Autopilot or AKS Automatic, is made and deleted by the caller. `GT_KUBECONFIG_<CLOUD>_<CLUSTER>` and `GT_NAME_<CLOUD>_<CLUSTER>` name it, like `GT_KUBECONFIG_AWS_AUTO_MODE`, and without them its cases are skipped. Its name must be a per-run one. On AWS that's `sd-gt-<run>-` or `setdrift-e2e-auto-<run>` from `eks-auto.sh`, since the sweep picks everything with that cluster's tag. On GCP it's `sd-gt-<run>-` or `sd-gcp-auto-<run>-gke` from `gke.sh`, in the GCP fixture's project. On Azure it's `sd-azure-auto-<run>-aks` from `aks.sh`, whose node resource group AKS deletes with the cluster, so that deletion is its sweep. A run refuses any other name. The `aks-standard` cluster is refused until a sweep exists for it.
+
+The 6-way release run holds the three Automatic clusters with `E2E_HOLD`, see `e2e_hold` in `cloud-run.sh`, and sources the env files it writes. With an Automatic cluster up, each case's run on a fixture target is run again on its cloud's Automatic cluster (`Siblings` in `compare/expand.go`), with the case's own meaning. One the Automatic cluster can't host is skipped with the reason (`AutomaticSkip`), listed in the plan and `results.tsv`, and never fails a release. One that runs and fails counts like any other run.
 
 A real run starts only on the Studio, since the locks the backstop reads are files on the host a run starts from. `E2E_NOT_STUDIO=1` starts one elsewhere, with a warning. A dry run starts anywhere.
 
@@ -118,7 +120,7 @@ A run that applies on `setdrift-fixture` without the check is refused before it 
 
 ## Bad user values
 
-`values/` holds what a user could write into a target profile that the target cloud refuses, or takes and reads another way. The property is that none of them leaves translate without a refusal, a question or a warning naming it, and a value that weakens security is stopped on, or refused with the source's exposure written instead, not only warned of. A case is one field on one cloud, its variants are the forms a wrong value takes, like case, spaces, units, out of range and the wrong type, beside at least one control translate must take.
+`values/` holds what a user could write into a target profile that the target cloud refuses, or takes and reads another way. The property is that none of them leaves translate without a refusal, a question or a warning naming it, and a value that weakens security is stopped on, or refused with the source's exposure written instead, not only warned of. A load balancer value the cloud misreads may build it public, so translate has to stop on it too. A case is one field on one cloud, its variants are the forms a wrong value takes, like case, spaces, units, out of range and the wrong type, beside at least one control translate must take.
 
 `values_test.go` runs setdrift on each case's own manifests, so it needs no cluster and runs with `go test`. A variant marked `xfail` is one SetDrift doesn't catch yet. The test fails once it does, so the mark is removed then.
 

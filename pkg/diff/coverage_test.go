@@ -153,11 +153,13 @@ func TestCompareUnreadGroups(t *testing.T) {
 	b := takenAt(shopSnap(), 2)
 	b.Findings = []*snapshotv1alpha1.Finding{
 		{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: snapshot.UnreadGroups, Message: "the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart)"},
-		{Severity: snapshotv1alpha1.Severity_SEVERITY_INFO, Code: snapshot.UnreadAggregatedGroup, Message: "optional: subresources.kubevirt.io is an aggregated API"},
+		{Severity: snapshotv1alpha1.Severity_SEVERITY_INFO, Code: snapshot.UnreadAggregatedResource, Message: "optional: subresources.kubevirt.io is an aggregated API"},
+		{Severity: snapshotv1alpha1.Severity_SEVERITY_INFO, Code: snapshot.UnreadCRDNeedsOptIn, Message: "opt-in: payments in shop.acme.example.com (Payment) isn't read unless you opt in"},
 		{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: "LIST_FAILED", Message: "shop.acme.example.com/v1, Resource=carts: forbidden"},
 	}
 	r := mustCompare(t, a, b, Options{LabelA: "then", LabelB: "now"})
-	want := []string{"now: the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart)", "now: optional: subresources.kubevirt.io is an aggregated API"}
+	want := []string{"now: the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart)", "now: optional: subresources.kubevirt.io is an aggregated API",
+		"now: opt-in: payments in shop.acme.example.com (Payment) isn't read unless you opt in"}
 	if strings.Join(r.UnreadGroups, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("unread groups %q, want %q", r.UnreadGroups, want)
 	}

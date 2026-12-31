@@ -121,15 +121,15 @@ probe_cluster_platform() {
   jq -c '{cluster: .}' <<<"$c"
 }
 
-# gt_aws_caps takes a kubeconfig and prints the fixture's capabilities as a JSON list, read-only
+# gt_aws_caps takes a kubeconfig and the cluster's name, the fixture's when empty, and prints its capabilities as a JSON list, read-only
 # lbc is the AWS Load Balancer Controller's Deployment, internal-elb-subnets a subnet of the cluster's VPC tagged for internal load balancers
 gt_aws_caps() {
-  local kubeconfig=$1 caps=() deps c vpc subnets n
+  local kubeconfig=$1 cluster=${2:-$gt_aws_cluster} caps=() deps c vpc subnets n
   deps=$(gt_read "the cluster's Deployments" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get deploy -A -o json) || return 1
   n=$(jq '[.items | .[] | .spec.template.spec.containers[].image | select(split("@")[0] | test("(^|/)aws-load-balancer-controller(:[^/]*)?$"))] | length' <<<"$deps") ||
     { say "couldnt read the cluster's Deployments, the answer lists none"; return 1; }
   ((n > 0)) && caps+=(lbc)
-  c=$(gt_read "the EKS cluster" gt_aws eks describe-cluster --name "$gt_aws_cluster") || return 1
+  c=$(gt_read "the EKS cluster" gt_aws eks describe-cluster --name "$cluster") || return 1
   vpc=$(jq -er '.cluster.resourcesVpcConfig.vpcId' <<<"$c") || { say "couldnt read the EKS cluster's VPC, the answer names none"; return 1; }
   subnets=$(gt_read "the VPC's internal load balancer subnets" gt_aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" "Name=tag:kubernetes.io/role/internal-elb,Values=1") || return 1
   n=$(jq '.Subnets | arrays | length' <<<"$subnets") && [[ -n $n ]] || { say "couldnt read the VPC's subnets, the answer lists none"; return 1; }

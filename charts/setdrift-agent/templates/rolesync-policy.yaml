@@ -1,0 +1,245 @@
+{{- /* written by internal/rolesync/template_test.go from Policy and PolicyBinding, run make golden after changing them; never edit it by hand */}}
+{{- if include "setdrift-agent.syncRoles" . }}
+# bounds the agent's two ClusterRoles, the bindings that name the agent or its role syncer, and everything the syncer writes
+# the syncer won't write and the agent raises an RBAC_POLICY_MISSING finding while this policy or its binding is missing or changed
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+  name: {{ include `setdrift-agent.name` . }}-rbac
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include `setdrift-agent.name` . }}-roles'
+      || (request.resource.resource == 'clusterroles' && object.metadata.name in ['{{ include `setdrift-agent.name` . }}',
+      '{{ include `setdrift-agent.name` . }}-crds', '{{ include `setdrift-agent.name` . }}-roles']) || (request.resource.resource
+      == 'clusterrolebindings' && object.metadata.name in ['{{ include `setdrift-agent.name` . }}', '{{ include `setdrift-agent.name` . }}-crds',
+      '{{ include `setdrift-agent.name` . }}-roles']) || (request.resource.resource in ['clusterrolebindings',
+      'rolebindings'] && has(object.subjects) && object.subjects.exists(s, (s.kind
+      == 'ServiceAccount' && s.name == '{{ include `setdrift-agent.name` . }}' && ((has(s.namespace) &&
+      s.namespace == '{{ .Release.Namespace }}') || ((!has(s.namespace) || s.namespace ==
+      '') && request.resource.resource == 'rolebindings' && request.namespace == '{{ .Release.Namespace }}')))
+      || (s.kind == 'User' && s.name == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include `setdrift-agent.name` . }}')
+      || (s.kind == 'Group' && s.name == 'system:serviceaccounts:{{ .Release.Namespace }}')
+      || (s.kind == 'ServiceAccount' && s.name == '{{ include `setdrift-agent.name` . }}-roles' && ((has(s.namespace)
+      && s.namespace == '{{ .Release.Namespace }}') || ((!has(s.namespace) || s.namespace
+      == '') && request.resource.resource == 'rolebindings' && request.namespace ==
+      '{{ .Release.Namespace }}'))) || (s.kind == 'User' && s.name == 'system:serviceaccount:{{ .Release.Namespace }}:{{ include `setdrift-agent.name` . }}-roles')
+      || (s.kind == 'Group' && s.name == 'system:serviceaccounts:{{ .Release.Namespace }}')))
+    name: setdrift-agent
+  matchConstraints:
+    matchPolicy: Equivalent
+    namespaceSelector: {}
+    objectSelector: {}
+    resourceRules:
+    - apiGroups:
+      - rbac.authorization.k8s.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      resources:
+      - clusterroles
+      - clusterrolebindings
+      - roles
+      - rolebindings
+      scope: '*'
+  paramKind:
+    apiVersion: apiregistration.k8s.io/v1
+    kind: APIService
+  validations:
+  - expression: request.userInfo.username != 'system:serviceaccount:{{ .Release.Namespace }}:{{ include `setdrift-agent.name` . }}-roles'
+      || (request.resource.resource == 'clusterroles' && object.metadata.name == '{{ include `setdrift-agent.name` . }}-crds')
+    message: the SetDrift role syncer may write only the ClusterRole {{ include `setdrift-agent.name` . }}-crds
+    reason: Forbidden
+  - expression: variables.role != '{{ include `setdrift-agent.name` . }}-roles' || (!has(object.aggregationRule)
+      && variables.chartLabelsOK && has(object.rules) && type(object.rules) != null_type
+      && object.rules.all(r, (!has(r.nonResourceURLs) || size(r.nonResourceURLs) ==
+      0) && has(r.apiGroups) && has(r.resources) && has(r.verbs) && ((r.apiGroups
+      == ['apiextensions.k8s.io'] && r.resources == ['customresourcedefinitions']
+      && (!has(r.resourceNames) || size(r.resourceNames) == 0) && r.verbs == ['get',
+      'list']) || (r.apiGroups == ['apiregistration.k8s.io'] && r.resources == ['apiservices']
+      && (!has(r.resourceNames) || size(r.resourceNames) == 0) && r.verbs == ['get',
+      'list']) || (r.apiGroups == ['admissionregistration.k8s.io'] && r.resources
+      == ['validatingadmissionpolicies', 'validatingadmissionpolicybindings'] && (has(r.resourceNames)
+      && r.resourceNames == ['{{ include `setdrift-agent.name` . }}-rbac']) && r.verbs == ['get']) || (r.apiGroups
+      == ['rbac.authorization.k8s.io'] && r.resources == ['clusterroles'] && (has(r.resourceNames)
+      && r.resourceNames == ['{{ include `setdrift-agent.name` . }}-crds']) && r.verbs == ['get', 'create',
+      'update', 'patch', 'escalate', 'delete']) || (r.apiGroups == ['rbac.authorization.k8s.io']
+      && r.resources == ['clusterrolebindings'] && (has(r.resourceNames) && r.resourceNames
+      == ['{{ include `setdrift-agent.name` . }}-crds']) && r.verbs == ['get']))))
+    message: the ClusterRole {{ include `setdrift-agent.name` . }}-roles holds exactly the role syncer's
+      rules the chart gives it, without aggregation or labels outside the chart's
+    reason: Forbidden
+  - expression: '!(variables.role in [''{{ include `setdrift-agent.name` . }}'', ''{{ include `setdrift-agent.name` . }}-crds''])
+      || (variables.role == ''{{ include `setdrift-agent.name` . }}-crds'' && variables.onlyRemoves) ||
+      (!has(object.aggregationRule) && variables.rulesOK && variables.wildcardGroupsOK
+      && variables.labelsOK && variables.chartLabelsOK)'
+    messageExpression: '''the ClusterRole '' + variables.role + '' may only get, list
+      and watch named resources, never Secrets, a wildcard, a subresource, a URL,
+      aks.clusterconfig.azure.com, clusterconfig.azure.com, tap.linkerd.io or the
+      core group outside {{ include `setdrift-agent.name` . }}, or a built-in group in {{ include `setdrift-agent.name` . }}-crds,
+      a wildcard only on the groups v0.6.1 read and none an aggregated API serves,
+      and may not aggregate other roles; the role of the role syncer carries no labels
+      outside app.kubernetes.io/, no finalizer and no owner but its binding; to roll
+      back to v0.6.1 with an aggregated API group in rbac.extraApiGroups, first run
+      helm upgrade to v0.6.1 with that group taken out of rbac.extraApiGroups, then
+      add it back with another helm upgrade once the policy is gone; if this was that
+      second upgrade, the policy went only seconds ago, so run it again in a few seconds'''
+    reason: Forbidden
+  - expression: variables.chartBinding || (size(variables.agent) == 0 && size(variables.syncer)
+      == 0 && !(variables.binding in ['{{ include `setdrift-agent.name` . }}', '{{ include `setdrift-agent.name` . }}-crds', '{{ include `setdrift-agent.name` . }}-roles']))
+    messageExpression: request.resource.resource + ' ' + object.metadata.name + '
+      names the SetDrift agent or its role syncer, or takes a chart binding name;
+      only the chart bindings {{ include `setdrift-agent.name` . }}, {{ include `setdrift-agent.name` . }}-crds and {{ include `setdrift-agent.name` . }}-roles
+      may, each to its own ClusterRole and ServiceAccount'
+    reason: Forbidden
+  variables:
+  - expression: 'request.resource.resource == ''clusterroles'' ? object.metadata.name
+      : '''''
+    name: role
+  - expression: 'request.resource.resource == ''clusterrolebindings'' ? object.metadata.name
+      : '''''
+    name: binding
+  - expression: 'request.resource.resource in [''clusterrolebindings'', ''rolebindings'']
+      && has(object.subjects) ? object.subjects.filter(s, (s.kind == ''ServiceAccount''
+      && s.name == ''{{ include `setdrift-agent.name` . }}'' && ((has(s.namespace) && s.namespace == ''{{ .Release.Namespace }}'')
+      || ((!has(s.namespace) || s.namespace == '''') && request.resource.resource
+      == ''rolebindings'' && request.namespace == ''{{ .Release.Namespace }}''))) || (s.kind
+      == ''User'' && s.name == ''system:serviceaccount:{{ .Release.Namespace }}:{{ include `setdrift-agent.name` . }}'')
+      || (s.kind == ''Group'' && s.name == ''system:serviceaccounts:{{ .Release.Namespace }}''))
+      : []'
+    name: agent
+  - expression: 'request.resource.resource in [''clusterrolebindings'', ''rolebindings'']
+      && has(object.subjects) ? object.subjects.filter(s, (s.kind == ''ServiceAccount''
+      && s.name == ''{{ include `setdrift-agent.name` . }}-roles'' && ((has(s.namespace) && s.namespace
+      == ''{{ .Release.Namespace }}'') || ((!has(s.namespace) || s.namespace == '''') &&
+      request.resource.resource == ''rolebindings'' && request.namespace == ''{{ .Release.Namespace }}'')))
+      || (s.kind == ''User'' && s.name == ''system:serviceaccount:{{ .Release.Namespace }}:{{ include `setdrift-agent.name` . }}-roles'')
+      || (s.kind == ''Group'' && s.name == ''system:serviceaccounts:{{ .Release.Namespace }}''))
+      : []'
+    name: syncer
+  - expression: 'variables.binding != '''' && object.roleRef.kind == ''ClusterRole''
+      && ((variables.binding == ''{{ include `setdrift-agent.name` . }}'' && object.roleRef.name == ''{{ include `setdrift-agent.name` . }}'')
+      || (variables.binding == ''{{ include `setdrift-agent.name` . }}-crds'' && object.roleRef.name ==
+      ''{{ include `setdrift-agent.name` . }}-crds'') || (variables.binding == ''{{ include `setdrift-agent.name` . }}-roles''
+      && object.roleRef.name == ''{{ include `setdrift-agent.name` . }}-roles'')) && has(object.subjects)
+      && size(object.subjects) == 1 && object.subjects[0].kind == ''ServiceAccount''
+      && has(object.subjects[0].namespace) && object.subjects[0].namespace == ''{{ .Release.Namespace }}''
+      && object.subjects[0].name == (variables.binding == ''{{ include `setdrift-agent.name` . }}-roles''
+      ? ''{{ include `setdrift-agent.name` . }}-roles'' : ''{{ include `setdrift-agent.name` . }}'')'
+    name: chartBinding
+  - expression: variables.role == '{{ include `setdrift-agent.name` . }}' && has(object.rules) && type(object.rules)
+      != null_type && size(object.rules) >= 2 && has(object.rules[0].apiGroups) &&
+      object.rules[0].apiGroups == [''] && has(object.rules[0].resources) && object.rules[0].resources
+      == ['configmaps', 'endpoints', 'limitranges', 'namespaces', 'nodes', 'persistentvolumeclaims',
+      'persistentvolumes', 'pods', 'podtemplates', 'replicationcontrollers', 'resourcequotas',
+      'serviceaccounts', 'services'] && has(object.rules[0].verbs) && object.rules[0].verbs
+      == ['get', 'list', 'watch'] && (!has(object.rules[0].resourceNames) || size(object.rules[0].resourceNames)
+      == 0) && has(object.rules[1].resources) && object.rules[1].resources == ['*']
+      && (!has(object.rules[1].resourceNames) || size(object.rules[1].resourceNames)
+      == 0)
+    name: wildcardOK
+  - expression: '!has(object.rules) || type(object.rules) == null_type || object.rules.all(r,
+      (!has(r.nonResourceURLs) || size(r.nonResourceURLs) == 0) && has(r.verbs) &&
+      r.verbs.all(v, v in [''get'', ''list'', ''watch'']) && has(r.apiGroups) && size(r.apiGroups)
+      > 0 && r.apiGroups.map(g, g.lowerAscii()).all(g, g != ''*'' && (g != '''' ||
+      variables.role == ''{{ include `setdrift-agent.name` . }}'') && (variables.wildcardOK && r == object.rules[1]
+      ? !(g in [''aks.clusterconfig.azure.com'', ''aks.clusterconfig.azure.com.''])
+      && ![''.aks.clusterconfig.azure.com'', ''.aks.clusterconfig.azure.com.''].exists(x,
+      g.endsWith(x)) : !(g in [''aks.clusterconfig.azure.com'', ''clusterconfig.azure.com'',
+      ''tap.linkerd.io'', ''aks.clusterconfig.azure.com.'', ''clusterconfig.azure.com.'',
+      ''tap.linkerd.io.'']) && ![''.aks.clusterconfig.azure.com'', ''.aks.clusterconfig.azure.com.'',
+      ''.clusterconfig.azure.com'', ''.clusterconfig.azure.com.'', ''.tap.linkerd.io'',
+      ''.tap.linkerd.io.''].exists(x, g.endsWith(x))) && (variables.role != ''{{ include `setdrift-agent.name` . }}-crds''
+      || (g.contains(''.'') && g != ''.'' && !(g in [''admissionregistration.k8s.io'',
+      ''apiextensions.k8s.io'', ''apiregistration.k8s.io'', ''apps'', ''authentication.k8s.io'',
+      ''authorization.k8s.io'', ''autoscaling'', ''batch'', ''certificates.k8s.io'',
+      ''coordination.k8s.io'', ''custom.metrics.k8s.io'', ''discovery.k8s.io'', ''events.k8s.io'',
+      ''extensions'', ''external.metrics.k8s.io'', ''flowcontrol.apiserver.k8s.io'',
+      ''internal.apiserver.k8s.io'', ''metrics.k8s.io'', ''networking.k8s.io'', ''node.k8s.io'',
+      ''policy'', ''rbac.authorization.k8s.io'', ''resource.k8s.io'', ''scheduling.k8s.io'',
+      ''storage.k8s.io'', ''storagemigration.k8s.io'', ''admissionregistration.k8s.io.'',
+      ''apiextensions.k8s.io.'', ''apiregistration.k8s.io.'', ''apps.'', ''authentication.k8s.io.'',
+      ''authorization.k8s.io.'', ''autoscaling.'', ''batch.'', ''certificates.k8s.io.'',
+      ''coordination.k8s.io.'', ''custom.metrics.k8s.io.'', ''discovery.k8s.io.'',
+      ''events.k8s.io.'', ''extensions.'', ''external.metrics.k8s.io.'', ''flowcontrol.apiserver.k8s.io.'',
+      ''internal.apiserver.k8s.io.'', ''metrics.k8s.io.'', ''networking.k8s.io.'',
+      ''node.k8s.io.'', ''policy.'', ''rbac.authorization.k8s.io.'', ''resource.k8s.io.'',
+      ''scheduling.k8s.io.'', ''storage.k8s.io.'', ''storagemigration.k8s.io.'']))))
+      && has(r.resources) && size(r.resources) > 0 && r.resources.all(x, (x != ''*''
+      || (variables.wildcardOK && r == object.rules[1] && !('''' in r.apiGroups)))
+      && !x.contains(''/'') && x.lowerAscii() != ''secrets''))'
+    name: rulesOK
+  - expression: 'params != null && has(params.spec) && has(params.spec.service) &&
+      has(params.spec.group) ? params.spec.group.lowerAscii() : '''''
+    name: aggregated
+  - expression: '!variables.wildcardOK || (has(object.rules[1].apiGroups) && object.rules[1].apiGroups.map(g,
+      g.lowerAscii()).all(g, g in [''admissionregistration.k8s.io'', ''apiextensions.k8s.io'',
+      ''apiregistration.k8s.io'', ''apps'', ''autoscaling'', ''batch'', ''certificates.k8s.io'',
+      ''discovery.k8s.io'', ''flowcontrol.apiserver.k8s.io'', ''internal.apiserver.k8s.io'',
+      ''networking.k8s.io'', ''node.k8s.io'', ''policy'', ''rbac.authorization.k8s.io'',
+      ''resource.k8s.io'', ''scheduling.k8s.io'', ''storage.k8s.io'', ''storagemigration.k8s.io'']
+      || (g.contains(''.'') && g != ''.'' && !(g in [''admissionregistration.k8s.io'',
+      ''apiextensions.k8s.io'', ''apiregistration.k8s.io'', ''apps'', ''authentication.k8s.io'',
+      ''authorization.k8s.io'', ''autoscaling'', ''batch'', ''certificates.k8s.io'',
+      ''coordination.k8s.io'', ''custom.metrics.k8s.io'', ''discovery.k8s.io'', ''events.k8s.io'',
+      ''extensions'', ''external.metrics.k8s.io'', ''flowcontrol.apiserver.k8s.io'',
+      ''internal.apiserver.k8s.io'', ''metrics.k8s.io'', ''networking.k8s.io'', ''node.k8s.io'',
+      ''policy'', ''rbac.authorization.k8s.io'', ''resource.k8s.io'', ''scheduling.k8s.io'',
+      ''storage.k8s.io'', ''storagemigration.k8s.io'', ''admissionregistration.k8s.io.'',
+      ''apiextensions.k8s.io.'', ''apiregistration.k8s.io.'', ''apps.'', ''authentication.k8s.io.'',
+      ''authorization.k8s.io.'', ''autoscaling.'', ''batch.'', ''certificates.k8s.io.'',
+      ''coordination.k8s.io.'', ''custom.metrics.k8s.io.'', ''discovery.k8s.io.'',
+      ''events.k8s.io.'', ''extensions.'', ''external.metrics.k8s.io.'', ''flowcontrol.apiserver.k8s.io.'',
+      ''internal.apiserver.k8s.io.'', ''metrics.k8s.io.'', ''networking.k8s.io.'',
+      ''node.k8s.io.'', ''policy.'', ''rbac.authorization.k8s.io.'', ''resource.k8s.io.'',
+      ''scheduling.k8s.io.'', ''storage.k8s.io.'', ''storagemigration.k8s.io.''])
+      && (variables.aggregated == '''' || (g != variables.aggregated && g != variables.aggregated
+      + ''.'')))))'
+    name: wildcardGroupsOK
+  - expression: variables.role != '{{ include `setdrift-agent.name` . }}-crds' || ((!has(object.metadata.labels)
+      || object.metadata.labels.all(k, k.startsWith('app.kubernetes.io/'))) && (!has(object.metadata.finalizers)
+      || size(object.metadata.finalizers) == 0) && (!has(object.metadata.ownerReferences)
+      || size(object.metadata.ownerReferences) == 0 || (size(object.metadata.ownerReferences)
+      == 1 && object.metadata.ownerReferences[0].apiVersion == 'rbac.authorization.k8s.io/v1'
+      && object.metadata.ownerReferences[0].kind == 'ClusterRoleBinding' && object.metadata.ownerReferences[0].name
+      == '{{ include `setdrift-agent.name` . }}-crds' && (!has(object.metadata.ownerReferences[0].controller)
+      || !object.metadata.ownerReferences[0].controller) && (!has(object.metadata.ownerReferences[0].blockOwnerDeletion)
+      || !object.metadata.ownerReferences[0].blockOwnerDeletion))))
+    name: labelsOK
+  - expression: '!(variables.role in [''{{ include `setdrift-agent.name` . }}'', ''{{ include `setdrift-agent.name` . }}-roles''])
+      || !has(object.metadata.labels) || object.metadata.labels.all(k, k.startsWith(''app.kubernetes.io/'')
+      || k.startsWith(''helm.sh/''))'
+    name: chartLabelsOK
+  - expression: request.operation == 'UPDATE' && oldObject != null && has(object.rules)
+      == has(oldObject.rules) && (!has(object.rules) || object.rules == oldObject.rules)
+      && has(object.aggregationRule) == has(oldObject.aggregationRule) && (!has(object.aggregationRule)
+      || object.aggregationRule == oldObject.aggregationRule) && (!has(object.metadata.labels)
+      || object.metadata.labels.all(k, has(oldObject.metadata.labels) && k in oldObject.metadata.labels
+      && object.metadata.labels[k] == oldObject.metadata.labels[k])) && (!has(object.metadata.finalizers)
+      || object.metadata.finalizers.all(f, has(oldObject.metadata.finalizers) && f
+      in oldObject.metadata.finalizers)) && (!has(object.metadata.ownerReferences)
+      || object.metadata.ownerReferences.all(o, has(oldObject.metadata.ownerReferences)
+      && o in oldObject.metadata.ownerReferences))
+    name: onlyRemoves
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+  name: {{ include `setdrift-agent.name` . }}-rbac
+spec:
+  paramRef:
+    parameterNotFoundAction: Deny
+    selector: {}
+  policyName: {{ include `setdrift-agent.name` . }}-rbac
+  validationActions:
+  - Deny
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
