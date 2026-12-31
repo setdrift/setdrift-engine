@@ -50,6 +50,7 @@ tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-ho
 e2e_tools_ready az jq kubectl helm || exit 1
 e2e_bound_clis 3600
 e2e_lock aks
+e2e_claim "$run" azure "$name"
 e2e_stay_awake
 e2e_keep_dir aks
 say "run $run, its folder is $e2e_keep"
@@ -174,6 +175,7 @@ cleanup() {
     say "deleted; nothing of run $run is left, and $rg stays"
   fi
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  e2e_unclaim
   e2e_unlock
   rm -rf "$work"
   exit "$rc"
