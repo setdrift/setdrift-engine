@@ -144,6 +144,9 @@ var valuePatterns = []valuePattern{
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
 	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	// the same names with a space before the value, not = or :, like token <value>, --password <value> or export API_TOKEN <value> in a shell line, a log or a config file
+	// a word after a space is as often prose or a name, like token expired, secret shop-db-7f9c2 or --password $DB_PASSWORD, so only a value shaped like a password is one (afterSpace)
+	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:A-Za-z0-9_-])([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?[ \t]+["'\x60]?([^\s"'\x60,;]{8,})`), afterSpace},
 }
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
@@ -1023,6 +1026,42 @@ func assignedValue(m []string) bool {
 	}
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
+
+// afterSpace tells if a name and the value a space after it are a secret, as assignedValue does, and the value is shaped like a password (passwordShape)
+func afterSpace(m []string) bool {
+	name, v := strings.TrimLeft(m[1], "-"), m[2]
+	return passwordShape(v) && plausibleAssigned(v) && !fillIn(name, v) && !notSecretNames[strings.Join(segments(name), " ")]
+}
+
+// passwordShape tells if a word of 8 to 128 bytes reads as a password rather than a word, a name, a number or a blob, it holds a letter and a digit or a password symbol, like ! @ # %,
+// and isnt an object or host name in lower case, like shop-db-7f9c2 or redis:6379, or a variable's name in upper case, like GITHUB_TOKEN2
+// it doesnt start like a sign, a flag, a variable or a template, like =, --stdin, $DB_PASSWORD or {{, and holds no slash, as a path or a Secret's namespace/name does
+// prose punctuation, a bracket, a period or a star, isnt a password symbol, so default), Deployments). and *.example.com read as words
+func passwordShape(v string) bool {
+	if len(v) < 8 || len(v) > 128 || strings.IndexByte("=:<>|&-$({[%*^", v[0]) >= 0 || strings.IndexByte(v, '/') >= 0 {
+		return false
+	}
+	letter, mark, lowerName, upperName := false, false, true, true
+	// going through each byte, a byte past ASCII reads as neither
+	for i := range len(v) {
+		switch c := v[i]; {
+		case c >= 'a' && c <= 'z':
+			letter, upperName = true, false
+		case c >= 'A' && c <= 'Z':
+			letter, lowerName = true, false
+		case c >= '0' && c <= '9':
+			mark = true
+		default:
+			mark = mark || strings.IndexByte(passwordSymbols, c) >= 0
+			lowerName = lowerName && strings.IndexByte("._:@-", c) >= 0
+			upperName = upperName && strings.IndexByte("._-", c) >= 0
+		}
+	}
+	return letter && mark && !lowerName && !upperName
+}
+
+// passwordSymbols are the symbols that make a word read as a password, the ones password rules ask for, not prose punctuation or a name's joiners
+const passwordSymbols = "!@#%^&+~?$"
 
 // quoteRun matches a run of up to six plain ', YAML inside single quotes writes each one twice, so a password holding a run of two has four there and one holding three has six
 const quoteRun = `'{1,6}`
