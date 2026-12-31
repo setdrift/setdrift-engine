@@ -28,7 +28,7 @@ const (
 // heavyRun is the whole script of the heavy step, pinned as written, so no hand list, flag, variable or extra command changes what it runs
 const heavyRun = "packages=$(go list -f '" + heavyList + "' ./... | sort -u)\n" +
 	"echo \"$packages\"\n" +
-	"go test -shuffle=on -timeout 20m $packages\n"
+	"scripts/ci-test.sh -timeout=20m $packages\n"
 
 // the parts of ci.yaml the check reads, jobs and steps as plain maps so a key the check doesn't expect is seen
 type workflow struct {

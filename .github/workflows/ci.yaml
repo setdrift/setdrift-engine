@@ -6,6 +6,8 @@
 # each platform is compiled once, by GoReleaser in release-build, and make size measures those binaries
 # the Go build cache is kept between runs, so only what changed is compiled again
 # runs on main save the cache, every other run, like pull requests, Dependabot and the release tag, restores the copy from main and never writes one
+# tests run through scripts/ci-test.sh, uncached and shuffled on main, the release tag and runs by hand
+# on a pull request each test job also keeps what its pushes added to the Go cache, so a push reruns only the packages its change touches and the ones that failed last time
 # the release job in release.yaml builds what it publishes without any cache
 
 name: ci
@@ -33,6 +35,9 @@ concurrency:
 env:
   # only runs on main write caches, see the note at the top
   SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  # pr takes a package's test result from the cache when its inputs are unchanged, anything else runs every test, see scripts/ci-test.sh
+  # a release calls this workflow from its tag push, so its event is push and it runs in full
+  TEST_MODE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
 
 jobs:
   # tells whether the change can affect the release archives
@@ -224,13 +229,22 @@ jobs:
             ~/go/pkg/mod
           key: go-test-${{ hashFiles('go.sum') }}
           restore-keys: go-test-
+      # on a pull request, the Go cache entries this shard's earlier pushes added, the newest first, see scripts/ci-test.sh
+      # a pull request's caches are scoped to its merge ref, so main and other pull requests never read them
+      - if: env.TEST_MODE == 'pr'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-delta
+          key: go-delta-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: go-delta-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
       - name: Test
         env:
+          SHARD: race (${{ matrix.shard }})
           PACKAGES: ${{ matrix.packages }}
           TIMEOUT: ${{ matrix.timeout }}
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
-        # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
+        # on main and the release tag -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails there instead of in a later PR
         run: |
           set -euo pipefail
           read -ra packages <<<"$PACKAGES"
@@ -245,9 +259,15 @@ jobs:
             echo "rest runs ${#packages[@]} packages, the other shards ${#sharded[@]}"
           fi
           filter=()
-          if [ -n "$RUN" ]; then filter+=(-run "$RUN"); fi
-          if [ -n "$SKIP" ]; then filter+=(-skip "$SKIP"); fi
-          go test -race -shuffle=on -timeout "$TIMEOUT" "${filter[@]}" "${packages[@]}"
+          if [ -n "$RUN" ]; then filter+=("-run=$RUN"); fi
+          if [ -n "$SKIP" ]; then filter+=("-skip=$SKIP"); fi
+          scripts/ci-test.sh -race "-timeout=$TIMEOUT" "${filter[@]}" "${packages[@]}"
+      # saved when the tests passed or failed, so the next push reruns only what changed and what failed, and only when this run added entries
+      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.GO_DELTA_NEW != '0' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-delta
+          key: go-delta-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # the tests testguard.Heavy skips under -race, which finds nothing in their one goroutine and runs them about ten times slower, so they run here without it
   # every test of these packages runs, the heavy ones with them, so a skipped test is never left untested
@@ -269,13 +289,27 @@ jobs:
             ~/go/pkg/mod
           key: go-test-${{ hashFiles('go.sum') }}
           restore-keys: go-test-
+      # on a pull request, the Go cache entries this job's earlier pushes added, the newest first, see scripts/ci-test.sh
+      # a pull request's caches are scoped to its merge ref, so main and other pull requests never read them
+      - if: env.TEST_MODE == 'pr'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-delta
+          key: go-delta-heavy-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: go-delta-heavy-${{ hashFiles('go.sum') }}-
       # every package whose tests import internal/testguard, the only way a test skips under race, so a package is in it the moment it marks its first
       # internal/testguard's ci_test.go pins this script, and fails if this list stops matching that, or if a test finds another way to skip under race
       - name: Heavy tests without race
         run: |
           packages=$(go list -f '{{range .TestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}{{range .XTestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}' ./... | sort -u)
           echo "$packages"
-          go test -shuffle=on -timeout 20m $packages
+          scripts/ci-test.sh -timeout=20m $packages
+      # saved when the tests passed or failed, so the next push reruns only what changed and what failed, and only when this run added entries
+      - if: ${{ !cancelled() && env.TEST_MODE == 'pr' && env.GO_DELTA_NEW != '0' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-delta
+          key: go-delta-heavy-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
   # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it
