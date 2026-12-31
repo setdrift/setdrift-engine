@@ -15,7 +15,7 @@ import (
 	"encoding/binary"
 	"math/big"
 	"math/bits"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -26,11 +26,11 @@ import (
 
 var (
 	// blockBegin matches the line a PEM block starts with, or an SSH2 one with its four dashes, its group is the block's type
-	blockBegin = regexp.MustCompile(`----[- ]BEGIN ([A-Za-z0-9][A-Za-z0-9 ._]*?)[- ]----`)
+	blockBegin = workcount.MustCompile(`----[- ]BEGIN ([A-Za-z0-9][A-Za-z0-9 ._]*?)[- ]----`)
 	// bareDER matches base64 of a long DER sequence, over any number of lines, like a certificate in XML with no PEM lines
-	bareDER = regexp.MustCompile(`MI[GHI](?:[A-Za-z0-9+/]|\s)+={0,2}`)
+	bareDER = workcount.MustCompile(`MI[GHI](?:[A-Za-z0-9+/]|\s)+={0,2}`)
 	// bareSSH matches base64 of an SSH public key with no type before it, its type's length is the 4 bytes it starts with, AAAA
-	bareSSH = regexp.MustCompile(`AAAA[A-Za-z0-9+/]{16,}={0,2}`)
+	bareSSH = workcount.MustCompile(`AAAA[A-Za-z0-9+/]{16,}={0,2}`)
 )
 
 // proof gathers the text inside public material that its structure doesnt prove, which the judge reads in place of the material,
@@ -160,10 +160,10 @@ func heldWhy(held string) string {
 }
 
 // caLocator matches a URL of a certificate or CRL file, its groups are the URL up to the file, the file's name and its extension
-var caLocator = regexp.MustCompile(`(?i)\b(https?://[^\s"'<>?#]*/)([A-Za-z0-9_.%-]+)(\.(?:crt|cer|crl|p7b|p7c))\b`)
+var caLocator = workcount.MustCompile(`(?i)\b(https?://[^\s"'<>?#]*/)([A-Za-z0-9_.%-]+)(\.(?:crt|cer|crl|p7b|p7c))\b`)
 
 // caWord matches a word a CA's file name holds
-var caWord = regexp.MustCompile(`Root|Cert|CerAut|CA`)
+var caWord = workcount.MustCompile(`Root|Cert|CerAut|CA`)
 
 // plainLocator gives a locator back with a CA's file name taken out, unless the name is a credential by itself
 func plainLocator(s string) string {
@@ -276,6 +276,7 @@ func derPublic(der []byte) (string, bool) {
 // a header after the base64 starts, or a line after PGP's checksum, means it isnt public, so is a PEM block with headers, as an encrypted key's Proc-Type
 // der is what the block's base64 holds, when it decodes, for the caller to check for a private key
 func publicArmor(kind, body string) (string, bool, []byte) {
+	workcount.Add(len(body))
 	if proofFault != nil {
 		proofFault()
 	}
@@ -653,6 +654,7 @@ func holdBytes(b []byte, p *proof) {
 // holdASCII holds s, a decode in a byte order a string's tag doesnt name, only when it reads some printable ASCII, as a token written in that order does,
 // so a real name, whose bytes read in the other order are other scripts' letters, adds nothing
 func holdASCII(s string, p *proof) {
+	workcount.Add(len(s))
 	for _, c := range s {
 		if c >= 0x20 && c < 0x7f {
 			p.hold(s)

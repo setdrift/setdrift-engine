@@ -4,19 +4,19 @@
 package redact
 
 import (
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 )
 
 // narrowWebhookPatterns are, in order, the webhook patterns valuePatterns had before, the two for Slack and the two for other webhook URLs
 var narrowWebhookPatterns = map[string][]valuePattern{
 	"a Slack webhook URL": {
-		{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
-		{"a Slack webhook URL", regexp.MustCompile(`(?:^|[^A-Za-z0-9._/-])(hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,})`), nil},
+		{"a Slack webhook URL", workcount.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
+		{"a Slack webhook URL", workcount.MustCompile(`(?:^|[^A-Za-z0-9._/-])(hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,})`), nil},
 	},
 	"a webhook URL token": {
-		{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), notInCluster},
-		{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-])(` + makeHosts + `|hooks\.slack\.com)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), nil},
+		{"a webhook URL token", workcount.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), notInCluster},
+		{"a webhook URL token", workcount.MustCompile(`(?i)(?:^|[^a-z0-9._/-])(` + makeHosts + `|hooks\.slack\.com)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), nil},
 	},
 }
 

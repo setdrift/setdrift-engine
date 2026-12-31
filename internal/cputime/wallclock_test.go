@@ -28,7 +28,7 @@ var wallClockAllowed = map[string]string{
 var reportCalls = map[string]bool{"Log": true, "Logf": true, "Error": true, "Errorf": true, "Fatal": true, "Fatalf": true, "Skip": true, "Skipf": true, "Sprintf": true, "Printf": true, "Fprintf": true}
 
 // check that every time.Since or time.Until in a test only reports, or is in a test allowed to read wall time, so a new wall-clock bound is caught here
-// a test bounding how work grows times it with Thread or Growth, a wait for something to happen gives it a long deadline, and a timeout path takes an injected clock
+// a test bounding how work grows counts it with testguard.Linear, a wait for something to happen gives it a long deadline, and a timeout path takes an injected clock
 func TestNoWallClockBounds(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -70,7 +70,7 @@ func TestNoWallClockBounds(t *testing.T) {
 	}
 	sort.Strings(found)
 	for _, f := range found {
-		t.Errorf("%s reads elapsed wall time, time it with cputime.Thread or cputime.Growth, wait with a long deadline, or add it to wallClockAllowed with why", f)
+		t.Errorf("%s reads elapsed wall time, count it with testguard.Linear, time it with cputime.Thread, wait with a long deadline, or add it to wallClockAllowed with why", f)
 	}
 	// checking every allowed test still reads wall time, so the list never keeps a test that no longer needs it
 	for key := range wallClockAllowed {

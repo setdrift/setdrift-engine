@@ -5,12 +5,12 @@ package redact
 import (
 	"errors"
 	"fmt"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strconv"
 )
 
 // parseLine finds the line a yaml error gives, after the prefix sigs.k8s.io/yaml puts on it, for a syntax error or the first of a decode's errors
-var parseLine = regexp.MustCompile(`^(?:error converting YAML to JSON: )?yaml: (?:unmarshal errors:\n\s*)?line (\d+):`)
+var parseLine = workcount.MustCompile(`^(?:error converting YAML to JSON: )?yaml: (?:unmarshal errors:\n\s*)?line (\d+):`)
 
 // ParseLine takes an error from a yaml parser and gives back the line it names, 0 when it names none
 func ParseLine(err error) int {

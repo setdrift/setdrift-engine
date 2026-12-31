@@ -7,7 +7,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"net/url"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strings"
 	"testing"
@@ -80,7 +80,7 @@ func TestMinMatchLen(t *testing.T) {
 		`(?i)bearer\s+[a-z]{20,}`: 27,
 		`é`:                       1,
 	} {
-		if got := minMatchLen(regexp.MustCompile(re)); got != want {
+		if got := minMatchLen(workcount.MustCompile(re)); got != want {
 			t.Errorf("%s: got %d, want %d", re, got, want)
 		}
 	}

@@ -5,7 +5,7 @@
 package redact
 
 import (
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strconv"
 	"strings"
 
@@ -25,7 +25,7 @@ var podSpecs = map[string]string{
 }
 
 // movedPath matches what comes after the Pod spec in a path that can move, a container's env value or a command or args item
-var movedPath = regexp.MustCompile(`^\.(containers|initContainers)\[([a-z0-9]([-a-z0-9]*[a-z0-9])?)\]\.(?:env\[(.+)\]\.value|(command|args)\[(\d+)\])$`)
+var movedPath = workcount.MustCompile(`^\.(containers|initContainers)\[([a-z0-9]([-a-z0-9]*[a-z0-9])?)\]\.(?:env\[(.+)\]\.value|(command|args)\[(\d+)\])$`)
 
 // MovedValue is one redacted value the export moves into a Secret, where it was in the workload
 type MovedValue struct {

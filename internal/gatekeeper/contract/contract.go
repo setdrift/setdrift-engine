@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,10 +159,10 @@ func unredactedField(v any, path []string, at string) string {
 }
 
 // fieldName is the shape of a top-level key in a custom resource, whose names the gatekeeper cant list
-var fieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,62}$`)
+var fieldName = workcount.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,62}$`)
 
 // uuid is the shape of a snapshot id and a cluster fingerprint
-var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var uuid = workcount.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // IsUUID tells if s has the shape of a snapshot id or a cluster fingerprint
 func IsUUID(s string) bool { return uuid.MatchString(s) }

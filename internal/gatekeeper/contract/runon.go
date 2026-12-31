@@ -6,6 +6,7 @@ package contract
 
 import (
 	"math"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"strings"
 )
 
@@ -152,6 +153,7 @@ const minSideRun = 12
 // randomBeside tells if a run of u other than longest, which wordsRunTogether read as words, is lower case, holds a digit or holds both cases, and isnt words, so a name doesnt hide a token beside it
 // in both cases words are camelName's, in lower case wordsRunTogether's, theres no entropy floor, a random run of 12 to 16 often repeats a character
 func randomBeside(u, longest string) bool {
+	workcount.Add(len(u))
 	passed := false
 	for _, r := range userSeparators.Split(u, -1) {
 		if r == longest && !passed {

@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/url"
-	"regexp"
+	"setdrift.io/setdrift-engine/internal/workcount"
 	"slices"
 	"strconv"
 	"strings"
@@ -172,7 +172,7 @@ func segments(name string) []string {
 
 // objectName matches a Kubernetes object name with a dash in it, like shop-db-creds, the shape of a Secret's name
 // each part between dashes is shorter than minLongSegment, a long random run with a dash in it isnt taken for a name
-var objectName = regexp.MustCompile(`^[a-z0-9]{1,15}(?:-[a-z0-9]{1,15})+$`)
+var objectName = workcount.MustCompile(`^[a-z0-9]{1,15}(?:-[a-z0-9]{1,15})+$`)
 
 // webhookAddress tells if a name says its value is a webhook URL and the URL ends in a token, on any host outside the cluster
 func webhookAddress(name, value string) bool {
@@ -209,14 +209,14 @@ func namedSecret(name, value string) bool {
 // a bare $ word isnt one, $uperS3cret could be a password as easily as a shell variable
 // Argo CD's $secret:key and $dex.github.clientSecret, a lower-case word then dotted or colon parts, are references too, its argocd-cm would be kept out of the applied set otherwise
 // so are Grafana's $__file{/etc/secrets/x}, $__env{X} and $__vault{x}, which read the value from a file, a variable or Vault when Grafana starts
-var reference = regexp.MustCompile(`^(?:\$\([A-Za-z_][A-Za-z0-9_.-]*\)|\$\{[A-Za-z_][A-Za-z0-9_.:-]*(?:[:]?[-=?+][^{}]*)?\}|\$[a-z][a-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)+|\$__(?:file|env|vault)\{[^{}]*\}|\{\{.*\}\}|<%.*%>)$`)
+var reference = workcount.MustCompile(`^(?:\$\([A-Za-z_][A-Za-z0-9_.-]*\)|\$\{[A-Za-z_][A-Za-z0-9_.:-]*(?:[:]?[-=?+][^{}]*)?\}|\$[a-z][a-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)+|\$__(?:file|env|vault)\{[^{}]*\}|\{\{.*\}\}|<%.*%>)$`)
 
 // pointer matches a value that names a secret kept in a cloud secret manager, which points at the value rather than holding it
 // an AWS Secrets Manager, Parameter Store or KMS ARN, an Azure Key Vault URI, and a Google Secret Manager secret or version
-var pointer = regexp.MustCompile(`^(?:arn:aws[a-z-]*:(?:secretsmanager|ssm|kms):[A-Za-z0-9:/_+=.@!-]+|https://[a-z0-9-]+\.vault\.(?:azure\.net|azure\.cn|usgovcloudapi\.net)(?::443)?(?:/[A-Za-z0-9/_.-]*)?|(?:projects/[a-z0-9-]+/)?(?:locations/[a-z0-9-]+/)?secrets/[A-Za-z0-9_-]+(?:/versions/(?:latest|\d+))?)$`)
+var pointer = workcount.MustCompile(`^(?:arn:aws[a-z-]*:(?:secretsmanager|ssm|kms):[A-Za-z0-9:/_+=.@!-]+|https://[a-z0-9-]+\.vault\.(?:azure\.net|azure\.cn|usgovcloudapi\.net)(?::443)?(?:/[A-Za-z0-9/_.-]*)?|(?:projects/[a-z0-9-]+/)?(?:locations/[a-z0-9-]+/)?secrets/[A-Za-z0-9_-]+(?:/versions/(?:latest|\d+))?)$`)
 
 // filePath matches an absolute file path in lower case, like /run/secrets/db, which points at a secret rather than holding one
-var filePath = regexp.MustCompile(`^(?:/[a-z0-9._-]+)+/?$`)
+var filePath = workcount.MustCompile(`^(?:/[a-z0-9._-]+)+/?$`)
 
 // fillInLeads start a stand-in in words, your-api-key or replace-db-password, fillInEnds end one, and fillInMiddles may come between, at most two
 // fillInAngleWords are the words a stand-in in angle brackets is made of, with fillInMiddles and the name's own words, like <insert-token-here> or <SHOP_DB_PASSWORD> under SHOP_DB_PASSWORD
@@ -226,8 +226,8 @@ var (
 	fillInEnds       = map[string]bool{"password": true, "token": true, "key": true, "secret": true, "apikey": true, "auth": true}
 	fillInMiddles    = map[string]bool{"own": true, "real": true, "actual": true, "api": true, "access": true, "db": true, "admin": true, "app": true, "value": true, "here": true, "default": true}
 	fillInAngleWords = map[string]bool{"insert": true, "enter": true, "your": true, "password": true, "token": true, "key": true, "secret": true, "here": true, "value": true}
-	fillInAngle      = regexp.MustCompile(`^(?:<([A-Za-z]+(?:[-_ ][A-Za-z]+)*)>|<<([A-Za-z]+(?:[-_ ][A-Za-z]+)*)>>)$`)
-	fillInMask       = regexp.MustCompile(`^(?:x{4,}|X{4,}|\*{4,})$`)
+	fillInAngle      = workcount.MustCompile(`^(?:<([A-Za-z]+(?:[-_ ][A-Za-z]+)*)>|<<([A-Za-z]+(?:[-_ ][A-Za-z]+)*)>>)$`)
+	fillInMask       = workcount.MustCompile(`^(?:x{4,}|X{4,}|\*{4,})$`)
 )
 
 // plausibleValue takes a value under a secret-like name and tells if it may be the secret itself, rather than empty, a flag, or a reference to a variable or template
@@ -301,7 +301,7 @@ func fillIn(name, v string) bool {
 // constantName matches a value written like an env var name with letters only, like MY_AWS_SECRET_ACCESS_KEY
 // constantLeads are the words that may come before the name in it
 var (
-	constantName  = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
+	constantName  = workcount.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
 	constantLeads = map[string]bool{"my": true, "your": true, "the": true, "some": true, "enter": true, "insert": true}
 )
 
@@ -371,9 +371,9 @@ func namedPlace(name, value string) bool {
 // mixedFilePath matches an absolute path after two lower-case folders, its group is the file name, like serviceAccountKey or key.json
 // camelWords matches a file name of letters only in camel case, an extension matches one after a dot
 var (
-	mixedFilePath = regexp.MustCompile(`^(?:/[a-z0-9._-]+){2,}/([A-Za-z0-9._-]+)$`)
-	camelWords    = regexp.MustCompile(`^[a-z]+(?:[A-Z][a-z]+)+$`)
-	extension     = regexp.MustCompile(`^[A-Za-z0-9_-]+\.(?:json|pem|key|crt|p12|pfx|txt|ya?ml)$`)
+	mixedFilePath = workcount.MustCompile(`^(?:/[a-z0-9._-]+){2,}/([A-Za-z0-9._-]+)$`)
+	camelWords    = workcount.MustCompile(`^[a-z]+(?:[A-Z][a-z]+)+$`)
+	extension     = workcount.MustCompile(`^[A-Za-z0-9_-]+\.(?:json|pem|key|crt|p12|pfx|txt|ya?ml)$`)
 )
 
 // credentialPath tells if v is the path of a credential file, its name camel-case letters like serviceAccountKey or with an extension like key.json
@@ -384,7 +384,7 @@ func credentialPath(v string) bool {
 }
 
 // urlShape matches a URL with no user, password, query or fragment, like http://10.0.0.1:8080/auth/check, its groups are the host and the path
-var urlShape = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://([A-Za-z0-9.:\[\]-]*)((?:/[A-Za-z0-9._~-]*)*)$`)
+var urlShape = workcount.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://([A-Za-z0-9.:\[\]-]*)((?:/[A-Za-z0-9._~-]*)*)$`)
 
 // plainURL tells if v is a URL that names a place and holds no credential
 // a URL with a password or a token in its query is caught by the patterns first, a host or path part that could be a token means it may be the secret
@@ -466,6 +466,7 @@ func mixedCaseWord(s string) bool {
 
 // digitCount counts the digits in s
 func digitCount(s string) int {
+	workcount.Add(len(s))
 	n := 0
 	// going through the bytes, counting digits
 	for i := range len(s) {

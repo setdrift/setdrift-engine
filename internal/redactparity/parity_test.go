@@ -6,10 +6,11 @@ package redactparity_test
 import (
 	"fmt"
 	"math/rand/v2"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"testing"
+	"time"
 
-	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/testnames"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -658,12 +659,12 @@ func TestStrayHostEndParity(t *testing.T) {
 	}
 }
 
-// check that both detectors judge a value of 1 MB and one of 8 MB made of stray %s, %25s or URLs whose host ends at one, over and over, in linear time
-// 8 times longer takes about 8 times as long in linear time and 64 times in quadratic time, so a ratio over 24 fails, between the two
+// check that both detectors judge a value of 128 KB and one of 1 MB made of stray %s, %25s or URLs whose host ends at one, over and over, in linear time
+// by the work counted, invoking testguard.Linear, which no load on the machine changes, 8 times longer does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails
 func TestStrayHostEndLinear(t *testing.T) {
-	const small, large, maxRatio = 1 << 20, 8 << 20, 24.0
+	const small, large, maxRatio = 128 << 10, 1 << 20, 12.0
 	twiceRef := "redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache"
-	// judge gives back both detectors judging a value of n bytes of unit, timed by the CPU it takes, so a busy machine doesnt stretch it
+	// judge gives back both detectors judging a value of n bytes of unit
 	judge := func(unit string, n int) func() {
 		v := strings.Repeat(unit, n/len(unit))
 		return func() {
@@ -672,16 +673,8 @@ func TestStrayHostEndLinear(t *testing.T) {
 		}
 	}
 	heavy(t)
-	// checking if its a short run, if so the 8 MB values are skipped
-	if testing.Short() {
-		t.Skip("8 MB values take seconds")
-	}
 	for _, unit := range []string{"%Z", "%25Z", strayRef + "%Fs", twiceRef + "%25Fs", "x%3A%2F%2Fu%3A%Z%40db%Z"} {
-		ratio, base, took := cputime.Growth(judge(unit, small), judge(unit, large), 3, maxRatio)
-		t.Logf("%q: 1 MB %.1fms, 8 MB %.1fms, ratio %.1f", unit, base.Seconds()*1000, took.Seconds()*1000, ratio)
-		if ratio > maxRatio {
-			t.Errorf("%q took %.1f times as long at 8 MB as at 1 MB, linear is about 8, the limit %.0f", unit, ratio, maxRatio)
-		}
+		testguard.Linear(t, fmt.Sprintf("128 KB then 1 MB of %q", unit), judge(unit, small), judge(unit, large), maxRatio, 512<<20, 10*time.Second)
 	}
 }
 

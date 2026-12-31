@@ -3,11 +3,11 @@
 package redact
 
 import (
+	"fmt"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"strings"
 	"testing"
 	"time"
-
-	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // the fake password and user, each address split at its @ so secret scanners dont flag this file
@@ -153,25 +153,19 @@ func TestURLApostropheJoined(t *testing.T) {
 	}
 }
 
-// check that values dense with ' and URL starts are judged in linear time, a path 8 times longer takes about 8 times as long, a ratio over 24 fails
+// check that values dense with ' and URL starts are judged in linear time, by the work counted, invoking testguard.Linear, which no load on the machine changes
+// a value 8 times longer does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails
 func TestURLApostropheLinear(t *testing.T) {
 	heavy(t)
-	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	// judge gives back judging n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	const small, large, maxRatio = 1_250, 10_000, 12.0
+	// judge gives back judging n units
 	judge := func(unit string, n int) func() {
 		v := strings.Repeat(unit, n)
 		return func() { CredentialKind(v) }
 	}
 	// going through the shapes, none reaches a host
 	for _, unit := range []string{"a'b", "a''b'", "a://o'b:q'Z7", "a://o'b:q''Z'", "p://u:a'b'c'd", "a://a'a'a'a:", "x://u:${P}@h,a'b", "a://'b:'''c-'d", "a://u:!'!'!'", "a%3A%2F%2Fu%3Aq%27%27b%27", "a://u%3A%27'%27b", "a://u:q''''''b'.'c", "a://u:'.'..'-'", "a%3A%2F%2Fu%3Aq%2F%27%2E%27b", "a://u%3A%27%2E%27'.%27", "a://u%3Ap%40-'0'", "a://u%3Ap%40x'%40'", "a%3A%2F%2Fu%3Ap%40x%27y%27"} {
-		ratio, base, took := cputime.Growth(judge(unit, small), judge(unit, large), 5, maxRatio)
-		t.Logf("%q: %d units %.1fms, %d units %.1fms, ratio %.1f", unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
-		if ratio > maxRatio {
-			t.Errorf("%q took %.1f times as long at %d units as at %d, the limit %.0f", unit, ratio, large, small, maxRatio)
-		}
-		if took > maxLarge {
-			t.Errorf("%d %q took %.2fs, the cap is %s", large, unit, took.Seconds(), maxLarge)
-		}
+		testguard.Linear(t, fmt.Sprintf("%d then %d of %q", small, large, unit), judge(unit, small), judge(unit, large), maxRatio, 512<<20, 10*time.Second)
 	}
 }
 
