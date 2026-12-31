@@ -399,6 +399,15 @@ jobs:
           bin=$(command -v setdrift || echo "$HOME/.local/bin/setdrift")
           "$bin" version | grep -F "v$version"
           "$bin" export --help >/dev/null
+          # these archives were built here, so GitHub attests none of them, and gh isn't signed in
+          # with SETDRIFT_REQUIRE_ATTESTATION=1 the install must stop rather than skip the attestation check, and say that's why
+          if GH_TOKEN= SETDRIFT_REQUIRE_ATTESTATION=1 SETDRIFT_VERSION=$version SETDRIFT_DOWNLOAD_URL=http://127.0.0.1:8765 SETDRIFT_INSTALL_DIR="$(mktemp -d)" sh scripts/install.sh >require.log 2>&1; then
+            cat require.log
+            echo "install.sh installed without the attestation check SETDRIFT_REQUIRE_ATTESTATION asks for"
+            exit 1
+          fi
+          cat require.log
+          grep -F "SETDRIFT_REQUIRE_ATTESTATION is set" require.log
 
   install-windows:
     needs: release-build

@@ -1,0 +1,12 @@
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata: {name: acme}
+target:
+  platform: aks
+objects:
+  StorageClass/fast:
+    set:
+      parameters.skuName: __VALUE__
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- configmap/escaped.yaml
+- configmap/json-in-string.yaml
+- configmap/neutral-base64.yaml
+- configmap/neutral-cert.yaml
+- configmap/neutral-escaped.yaml
+- configmap/neutral-json.yaml
+- configmap/neutral.yaml
