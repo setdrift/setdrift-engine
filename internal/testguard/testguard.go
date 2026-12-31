@@ -41,7 +41,7 @@ func Main(m *testing.M, limit uint64) {
 	os.Exit(m.Run())
 }
 
-// Guard watches one test's heap, it cancels its context when the heap grows past its limit or the time runs out, and panics past twice either,
+// Guard watches one test's heap and CPU time, it cancels its context when the heap grows past its limit or the CPU time runs out, and panics past twice either,
 // so a check that doesn't stop on the context can't keep growing or running, tests using it must not run in parallel, so the heap's growth is the test's own
 type Guard struct {
 	Ctx    context.Context
@@ -51,6 +51,7 @@ type Guard struct {
 	mu     sync.Mutex
 	peak   uint64
 	over   bool
+	late   bool
 	done   chan struct{}
 	wg     sync.WaitGroup
 }
@@ -85,12 +86,13 @@ func Heavy(t testing.TB) {
 }
 
 // Start starts a guard of limit bytes and timeout, a timeout set for a plain run, invoking Within for the mode the tests run in
+// the timeout counts the process's CPU time, invoking CPU, never the wall clock, so a test waiting its turn on a busy machine isnt failed for it, one that hangs without using CPU is left to go test's -timeout
 func Start(limit uint64, timeout time.Duration) *Guard {
 	timeout = Within(timeout)
 	runtime.GC()
 	g := &Guard{base: read(heapMem), limit: limit, done: make(chan struct{})}
-	g.Ctx, g.cancel = context.WithTimeout(context.Background(), timeout)
-	start := time.Now()
+	g.Ctx, g.cancel = context.WithCancel(context.Background())
+	spent := since()
 	g.wg.Add(1)
 	go func() {
 		defer g.wg.Done()
@@ -104,15 +106,20 @@ func Start(limit uint64, timeout time.Duration) *Guard {
 			}
 			h := read(heapMem)
 			grew := h - min(h, g.base)
+			used := spent()
 			g.mu.Lock()
 			g.peak = max(g.peak, grew)
 			if grew > g.limit {
 				g.over = true
 				g.cancel()
 			}
+			if used > timeout && !g.over {
+				g.late = true
+				g.cancel()
+			}
 			g.mu.Unlock()
-			if time.Since(start) > 2*timeout {
-				panic(fmt.Sprintf("testguard: a crafted input's test ran past twice its %s, without stopping on its context", timeout))
+			if used > 2*timeout {
+				panic(fmt.Sprintf("testguard: a crafted input's test used past twice its %s of CPU, without stopping on its context", timeout))
 			}
 			if grew > 2*g.limit {
 				panic(fmt.Sprintf("testguard: a crafted input's test grew the heap %d MiB, past twice its %d MiB ceiling", grew>>20, g.limit>>20))
@@ -122,18 +129,29 @@ func Start(limit uint64, timeout time.Duration) *Guard {
 	return g
 }
 
+// since gives back a func that tells the process's CPU time used since now, invoking CPU, or the wall time where theres no CPU time to go by
+func since() func() time.Duration {
+	cpu, wall := CPU(), time.Now()
+	if cpu <= 0 {
+		return func() time.Duration { return time.Since(wall) }
+	}
+	return func() time.Duration { return CPU() - cpu }
+}
+
 // Stop ends the guard and gives back the heap's peak growth, failing t if it crossed the limit or the time ran out
 func (g *Guard) Stop(t testing.TB) uint64 {
 	t.Helper()
 	close(g.done)
 	g.wg.Wait()
-	timedOut := g.Ctx.Err() != nil && !g.over
 	g.cancel()
-	if g.over {
+	g.mu.Lock()
+	over, timedOut := g.over, g.late
+	g.mu.Unlock()
+	if over {
 		t.Errorf("the heap grew %d MiB, past its %d MiB ceiling", g.peak>>20, g.limit>>20)
 	}
 	if timedOut {
-		t.Errorf("the test ran out its time")
+		t.Errorf("the test used up its CPU time")
 	}
 	return g.peak
 }
