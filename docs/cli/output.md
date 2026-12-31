@@ -24,6 +24,24 @@ clusters/<cluster>/
   .setdrift-export          where and when the export was taken, what enforced NetworkPolicies there, and the ARNs of the node roles it left out of aws-auth
 ```
 
+## What export leaves out
+
+An export holds the resources you and your tools created. It leaves out the rest, and the summary and the export's README count what went.
+
+| Left out | Why | Where it's listed |
+|---|---|---|
+| What the platform makes in every cluster, like EKS's, AKS's, GKE's or kind's own objects | The new platform makes its own | [Platform identification](#platform-identification) |
+| Nodes, and runtime state like Events, Leases, CSINodes, VolumeAttachments and metrics | It's state, not configuration. Runtime types are never listed, and Nodes are read only for the platform and the node summary | [Kubernetes permissions](permissions/kubernetes.md) |
+| Any object whose controller owner was collected, like the Pods, ReplicaSets, ControllerRevisions, Jobs and EndpointSlices of the objects exported | The owner's controller makes them again | [How it works](how-it-works.md) |
+| Objects the cluster makes itself, like `kube-root-ca.crt`, default RBAC and dynamically provisioned volumes | The new cluster makes its own | [How it works](how-it-works.md) |
+| Terminated Pods, finished Jobs, the hooks that run (Pods, Jobs and Workflows with a Helm or Argo CD hook annotation), and objects being deleted | Applying them would run them again or bring back what's going away. RESTORE.md lists finished Jobs. A hook's other objects, like its ConfigMaps and RBAC, are kept, with a `HOOK_RESOURCE` note, since the hook makes them again on each sync | [How it works](how-it-works.md) |
+| Server defaults, status and controller state on each object | The API server and controllers set them again | [How it works](how-it-works.md) |
+| What some webhooks add to a bare Pod | The webhook adds it again | [What export leaves out of Pods](how-it-works.md#what-export-leaves-out-of-pods) |
+| Secret values, and values that look like credentials | They're replaced in memory as they're read. Secrets are written with placeholders under `redacted/` | [Handle secrets](secrets.md) |
+| The data in volumes | Export reads the API, not the disks. RESTORE.md has the commands to copy each volume, or points to Velero or the app's own tools | [Storage](#storage) |
+| Cloud settings outside Kubernetes, like node pools and IAM | Kubernetes doesn't hold them. With `--cloud`, RESTORE.md lists them, to set up by hand | [How it works](how-it-works.md) |
+| Types your credentials can't list | Skipped, and named in the summary | [Kubernetes permissions](permissions/kubernetes.md) |
+
 ## Platform identification
 
 The cluster's directory applies to any Kubernetes cluster. SetDrift also works out the platform it ran on (EKS, AKS, GKE, OpenShift, k3s, RKE2, kubeadm, kind, minikube, Docker Desktop, and the cloud underneath) from the kubeconfig, the API server and the cluster's objects, and acts only when the evidence is clear. Then `platform/<cloud>/<distribution>/` (or `platform/<cloud>/vm/` for a self-managed cluster on a cloud's VMs) is an overlay of the generic set plus the objects only that platform serves, with its own README and, for AWS, EKS, AKS and GKE, its own restore steps (`platform/aws/RESTORE.md`, `platform/aws/eks/RESTORE.md`, `platform/azure/aks/RESTORE.md`, `platform/gcp/gke/RESTORE.md`). With `--cloud`, `platform/<cloud>/identities/` has a reference template per service account's cloud identity, what it may do, for people to read and for `translate`; SetDrift assigns no IAM.

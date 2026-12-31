@@ -23,7 +23,9 @@ case "$*" in
   *"get ns -l"*) if [[ -n ${NS_ONLY_RUN:-} ]]; then echo "sd-gt-abcd1234-lb-x"; else echo "sd-gt-abcd1234-lb-x default"; fi ;;
   *"--ignore-not-found -o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
   *"get services,ingresses"*) [[ -n ${RECORD_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }; echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
-  *"get configmap"*) echo "configmap/shop" ;;
+  *"get configmap"*) echo '{"items":[{"metadata":{"name":"shop","finalizers":["service.k8s.aws/resources"]}},{"metadata":{"name":"kube-root-ca.crt"}}]}' ;;
+  *" logs "*"--previous"*) exit 1 ;;
+  *" logs "*) printf '%s\n' "${AGENT_LOG:-}" ;;
 esac
 exit 0
 `
@@ -113,7 +115,7 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	}
 	log := filepath.Join(dir, "fake.log")
 	src := "set -uo pipefail\nsource " + abs("../e2e-lib.sh") + "\n"
-	for _, f := range []string{"kube.sh", "probe-aws.sh", "probe-azure.sh", "probe-gcp.sh", "sweep.sh", "findings.sh"} {
+	for _, f := range []string{"kube.sh", "probe-aws.sh", "probe-azure.sh", "probe-gcp.sh", "sweep.sh", "findings.sh", "capture.sh"} {
 		src += "source " + abs("lib/"+f) + "\n"
 	}
 	src += "gt=" + gtBin + " gt_run=abcd1234 gt_work=" + work + "\n" + body + "\n"
@@ -187,6 +189,10 @@ func TestCleanupDeletesOnlyTheRun(t *testing.T) {
 	if !strings.Contains(log, "delete ns sd-gt-abcd1234-lb-x") || strings.Contains(log, "delete ns default") {
 		t.Errorf("deleted the wrong namespaces:\n%s", log)
 	}
+	// only a ConfigMap holding a finalizer is patched, kube-root-ca.crt, which has none, is left alone
+	if !strings.Contains(log, "patch configmap/shop") || strings.Contains(log, "kube-root-ca.crt") {
+		t.Errorf("patched the wrong ConfigMaps:\n%s", log)
+	}
 	if !strings.Contains(out, "uid 5f6e7d8c-1111-4111-8111-00000000000b") || !strings.Contains(out, "ip 10.224.0.7") || !strings.Contains(out, "name url-map k8s2-um-shop") {
 		t.Errorf("the record misses the Service's uid or address or the Ingress's url map:\n%s", out)
 	}
@@ -238,6 +244,33 @@ func TestFindingsExport(t *testing.T) {
 	out, _, _ = runLib(t, `[[ -z $(gt_findings_open azure) ]] && echo CLEAN-RC`, "SETDRIFT_TOKEN=x", "CURL_MODE=clean")
 	if !strings.Contains(out, "CLEAN-RC") {
 		t.Errorf("an export with no finding of the run wasnt clean:\n%s", out)
+	}
+}
+
+// check the findings check judges the fixture agent's newest snapshot by its id, so a send quarantined for review fails it at once,
+// a snapshot from before the cleanup never counts, and only a snapshot sent with no note goes on to the findings, with the one deadline of the check
+func TestFindingsCheckPairsSnapshotAndSent(t *testing.T) {
+	snap := `{"time":"2026-12-01T21:09:00Z","level":"INFO","msg":"snapshot","id":"b","seq":5}`
+	// QUICK, asked of the cases with the long deadline, is an answer well inside the check's deadline, half of it, so it holds on a loaded machine
+	body := `s=$(date +%s); gt_findings_check azure kc "$BEGUN" 0 && echo PASSED || echo FAILED-RC; (( $(date +%s) - s < GT_FINDINGS_SECONDS / 2 )) && echo QUICK`
+	for name, c := range map[string]struct{ log, want string }{
+		"quarantined":        {snap + "\n" + `{"time":"2026-12-01T21:09:01Z","level":"WARN","msg":"sent","id":"b","seq":5,"note":"held by policy shop-7"}`, "FAILED-RC"},
+		"older sent":         {`{"time":"2026-12-01T21:08:00Z","level":"INFO","msg":"snapshot","id":"a","seq":4}` + "\n" + `{"time":"2026-12-01T21:08:01Z","level":"INFO","msg":"sent","id":"a","seq":4}` + "\n" + snap, "FAILED-RC"},
+		"sent":               {snap + "\n" + `{"time":"2026-12-01T21:09:01Z","level":"INFO","msg":"sent","id":"b","seq":5,"to":"ingest"}`, "PASSED"},
+		"before the cleanup": {`{"time":"2026-11-30T21:09:00Z","level":"INFO","msg":"snapshot","id":"p","seq":5}` + "\n" + `{"time":"2026-11-30T21:09:01Z","level":"INFO","msg":"sent","id":"p","seq":5}`, "FAILED-RC"},
+	} {
+		limit, begun := "600", "0"
+		switch name {
+		case "older sent":
+			limit = "4"
+		case "before the cleanup":
+			limit, begun = "4", "1796126400"
+		}
+		out, _, _ := runLib(t, body, "SETDRIFT_TOKEN=x", "CURL_MODE=clean", "E2E_AGENT_QUIET=0", "E2E_AGENT_POLL=1", "GT_FINDINGS_SECONDS="+limit,
+			"BEGUN="+begun, "AGENT_LOG="+c.log)
+		if !strings.Contains(out, c.want) || (limit == "600" && !strings.Contains(out, "QUICK")) || strings.Contains(out, "shop-7") {
+			t.Errorf("%s: want %s, quick, no note text:\n%s", name, c.want, out)
+		}
 	}
 }
 

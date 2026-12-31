@@ -9,8 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,6 +56,8 @@ type Client struct {
 	resources map[string]*metav1.APIResourceList
 	// the group versions aggregated discovery marked stale, with the error to give back for each
 	failed map[string]error
+	// the API server's time from the newest response's Date header
+	serverTime atomic.Pointer[time.Time]
 }
 
 // New takes a rest config and gives back a Client for the API server it names
@@ -70,12 +74,44 @@ func New(cfg *rest.Config) (*Client, error) {
 	s := runtime.NewScheme()
 	metav1.AddToGroupVersion(s, schema.GroupVersion{Version: "v1"})
 	c.NegotiatedSerializer = serializer.NewCodecFactory(s).WithoutConversion()
+	cl := &Client{}
+	// invoking Wrap to read the Date header of every response, the API server's own time, its defined in k8s.io/client-go/rest
+	c.Wrap(func(rt http.RoundTripper) http.RoundTripper { return dateReader{rt: rt, c: cl} })
 	// building the client with no group version, since discovery spans every group
 	rc, err := rest.UnversionedRESTClientFor(c)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{rest: rc}, nil
+	cl.rest = rc
+	return cl, nil
+}
+
+// dateReader passes each request on and keeps the Date header of its response as the server's time
+type dateReader struct {
+	rt http.RoundTripper
+	c  *Client
+}
+
+// RoundTrip implements http.RoundTripper
+func (d dateReader) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := d.rt.RoundTrip(r)
+	// checking if theres a response with a Date header that parses, if so its kept
+	if resp != nil {
+		if t, perr := http.ParseTime(resp.Header.Get("Date")); perr == nil {
+			d.c.serverTime.Store(&t)
+		}
+	}
+	return resp, err
+}
+
+// ServerTime gives back the API server's time from the newest response's Date header, to the second, and false before any response had one
+// the API server sets the times in managedFields from its own clock, so ages measured against this one dont depend on this machine's clock
+func (c *Client) ServerTime() (time.Time, bool) {
+	t := c.serverTime.Load()
+	if t == nil {
+		return time.Time{}, false
+	}
+	return *t, true
 }
 
 // RESTClient gives back the client discovery requests go through, so a caller can make its own request, like the reachability check in cmd/setdrift/kubeconfig.go

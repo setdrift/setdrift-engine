@@ -150,6 +150,15 @@ jobs:
             echo "error: the public repo references the private module" >&2
             exit 1
           fi
+      # the secret corpus in testdata/corpus/secret-bar is the release bar, a pull request may do better on it than main, never worse
+      # TestSecretBar in the test jobs checks baseline.json is what the code does, this checks it against main's, so a worse baseline cant be committed
+      - name: Secret corpus no worse than main
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE:testdata/corpus/secret-bar/baseline.json" > "$RUNNER_TEMP/main-baseline.json" 2>/dev/null || rm -f "$RUNNER_TEMP/main-baseline.json"
+          SECRETBAR_MAIN=$RUNNER_TEMP/main-baseline.json go test ./internal/secretbar -run '^TestRatchet$' -count=1 -v
       # generated code and THIRD_PARTY_NOTICES are committed, this regenerates both and fails if a file changed or a new one appeared
       # git status sees new files, git diff wouldnt
       - name: Generated files are up to date
@@ -433,6 +442,15 @@ jobs:
           bin=$(command -v setdrift || echo "$HOME/.local/bin/setdrift")
           "$bin" version | grep -F "v$version"
           "$bin" export --help >/dev/null
+          # these archives were built here, so GitHub attests none of them, and gh isn't signed in
+          # with SETDRIFT_REQUIRE_ATTESTATION=1 the install must stop rather than skip the attestation check, and say that's why
+          if GH_TOKEN= SETDRIFT_REQUIRE_ATTESTATION=1 SETDRIFT_VERSION=$version SETDRIFT_DOWNLOAD_URL=http://127.0.0.1:8765 SETDRIFT_INSTALL_DIR="$(mktemp -d)" sh scripts/install.sh >require.log 2>&1; then
+            cat require.log
+            echo "install.sh installed without the attestation check SETDRIFT_REQUIRE_ATTESTATION asks for"
+            exit 1
+          fi
+          cat require.log
+          grep -F "SETDRIFT_REQUIRE_ATTESTATION is set" require.log
 
   install-windows:
     needs: release-build

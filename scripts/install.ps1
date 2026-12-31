@@ -1,5 +1,5 @@
 # installs the setdrift cli from the latest GitHub release, or the release $env:SETDRIFT_VERSION names
-# run it in PowerShell on Windows with irm https://raw.githubusercontent.com/setdrift/setdrift-engine/main/scripts/install.ps1 | iex
+# run it in PowerShell on Windows with irm https://setdrift.io/install.ps1 | iex
 # it downloads the archive for this OS and CPU and checks it against the release's checksums.txt
 # then, when gh is installed and signed in, it checks GitHub's attestation that the release workflow built the archive from the release's tag
 # $env:SETDRIFT_REQUIRE_ATTESTATION = 1 (any value but empty, 0 or false, in any case) makes an unchecked attestation stop the install instead of skipping that check
@@ -97,8 +97,8 @@ try {
   # checking if the archive matches its checksum, if not the install stops
   if ($got -ne $want) { Fail "checksum mismatch for ${archive}: got $got, want $want" }
 
-  # reading SETDRIFT_REQUIRE_ATTESTATION, unset, empty, 0 or false leave the check optional, any other value requires it
-  $require = -not (@('', '0', 'false', 'False', 'FALSE') -ccontains "$env:SETDRIFT_REQUIRE_ATTESTATION")
+  # reading SETDRIFT_REQUIRE_ATTESTATION, unset, empty, 0 or false in any case leave the check optional, any other value requires it
+  $require = -not (@('', '0', 'false') -contains "$env:SETDRIFT_REQUIRE_ATTESTATION")
   # the checksum shows the download is whole, the attestation shows where it came from
   # Invoke-Gh runs the gh program with the arguments and nothing on its input, and gives back its output, with $LASTEXITCODE set
   # Windows PowerShell 5.1 turns a native command's stderr into an error that Stop would throw, so errors only continue while it runs

@@ -35,8 +35,8 @@ func TestGolden(t *testing.T) {
 	}
 	// going over each case directory, a stray file is skipped
 	for _, c := range cases {
-		// checking if its a stray file, if so its skipped
-		if !c.IsDir() {
+		// checking if its a stray file, or the secret corpus, which cmd/setdrift/secretbar_test.go measures, if so its skipped
+		if !c.IsDir() || c.Name() == "secret-bar" {
 			continue
 		}
 		t.Run(c.Name(), func(t *testing.T) {

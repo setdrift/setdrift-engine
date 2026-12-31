@@ -1,0 +1,30 @@
+# what the AKS fixture has that kind doesnt, a SetDrift agent whose log says it sent a snapshot, which the findings check waits for, for a fake run, see ../fake.sh
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: setdrift
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: setdrift-agent
+  namespace: setdrift
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: setdrift-agent}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: setdrift-agent}
+    spec:
+      containers:
+        - name: agent
+          image: alpine:3.22
+          imagePullPolicy: Never
+          command: ["sh", "-c", "while true; do echo '{\"msg\":\"snapshot\"}'; echo '{\"msg\":\"sent\"}'; sleep 10; done"]
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 16Mi}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
