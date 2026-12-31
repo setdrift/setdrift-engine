@@ -6,6 +6,8 @@ Every test a pull request adds or changes must pass the test door, also called t
 
 A test that was already on main when the door started and fails a check is listed in [internal/testguard/bouncer.tsv](https://github.com/setdrift/setdrift-engine/blob/main/internal/testguard/bouncer.tsv). It keeps its place until a pull request changes its code. From then on it has to pass like a new test. A row comes out once its test passes, and the list only shrinks.
 
+A listed test is quarantined. CI's merge gate leaves it out, and the nightly quarantine workflow runs it three times and posts how it did in the run's summary, without failing anything. `make quarantine` runs them the same way. A row marked security stays in the gate, since a test guarding secrets or access gets fixed, never set aside. A pull request can't turn a security row to no.
+
 | Check | What it looks for | How to pass |
 |---|---|---|
 | unseeded | random input no seed fixes, math/rand's global source, a clock seed, or crypto/rand with no `cryptotest.SetGlobalRandom` | seed it with a constant, `rand.New(rand.NewPCG(1, n))`, or call `cryptotest.SetGlobalRandom(t, 1)` first |
@@ -20,4 +22,4 @@ A test that was already on main when the door started and fails a check is liste
 
 A check that misreads a test can be answered in `doorAllowed` in internal/testguard/door_test.go, with the reason, in the pull request.
 
-The door reads a test and the helpers it calls in the same package, one call deep. It can't see what only shows when the test runs, like data races, map order, a time or memory budget set by the machine, or state left by an earlier test. The same-result-twice check catches those by running the changed tests twice.
+The door reads a test and the helpers it calls in the same package, one call deep. It can't see what only shows when the test runs, like data races, map order, a time or memory budget set by the machine, or state left by an earlier test. The same-result-twice check catches those by running the changed tests twice. Each night the quarantine workflow also runs the whole suite twice, each run with its own shuffle seed, and once with the race detector, and lists the tests whose result differs.

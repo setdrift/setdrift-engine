@@ -97,6 +97,8 @@ Every test a pull request adds or changes must pass the test door, also called t
 
 A test that was already on main when the door started and fails a check is listed in [internal/testguard/bouncer.tsv](https://github.com/setdrift/setdrift-engine/blob/main/internal/testguard/bouncer.tsv). It keeps its place until a pull request changes its code. From then on it has to pass like a new test. A row comes out once its test passes, and the list only shrinks.
 
+A listed test is quarantined. CI's merge gate leaves it out, and the nightly quarantine workflow runs it three times and posts how it did in the run's summary, without failing anything. ` + "`make quarantine`" + ` runs them the same way. A row marked security stays in the gate, since a test guarding secrets or access gets fixed, never set aside. A pull request can't turn a security row to no.
+
 | Check | What it looks for | How to pass |
 |---|---|---|
 `)
@@ -104,7 +106,7 @@ A test that was already on main when the door started and fails a check is liste
 		b.WriteString("| " + c.name + " | " + c.tell + " | " + c.pass + " |\n")
 	}
 	b.WriteString("\nA check that misreads a test can be answered in `doorAllowed` in internal/testguard/door_test.go, with the reason, in the pull request.\n")
-	b.WriteString("\nThe door reads a test and the helpers it calls in the same package, one call deep. It can't see what only shows when the test runs, like data races, map order, a time or memory budget set by the machine, or state left by an earlier test. The same-result-twice check catches those by running the changed tests twice.\n")
+	b.WriteString("\nThe door reads a test and the helpers it calls in the same package, one call deep. It can't see what only shows when the test runs, like data races, map order, a time or memory budget set by the machine, or state left by an earlier test. The same-result-twice check catches those by running the changed tests twice. Each night the quarantine workflow also runs the whole suite twice, each run with its own shuffle seed, and once with the race detector, and lists the tests whose result differs.\n")
 	return b.String()
 }
 
@@ -177,13 +179,53 @@ func TestBouncerOnlyShrinks(t *testing.T) {
 		t.Logf("main doesnt have %s yet, this pull request adds it", bouncerFile)
 		return
 	}
-	in := map[string]bool{}
-	for _, r := range parseBouncer(t, base, "main's "+bouncerFile) {
-		in[r.file+" "+r.test+" "+r.checks+" "+r.sum] = true
+	for _, e := range shrinkErrors(parseBouncer(t, base, "main's "+bouncerFile), readBouncer(t)) {
+		t.Error(e)
 	}
-	for _, r := range readBouncer(t) {
-		if !in[r.file+" "+r.test+" "+r.checks+" "+r.sum] {
-			t.Errorf("bouncer.tsv has %s %s %s %s, which main's copy doesnt, the list only shrinks, a test gets in by passing the door", r.file, r.test, r.checks, r.sum)
+}
+
+// shrinkErrors compares bouncer.tsv with main's copy and gives back what breaks the ratchet: a row main's copy doesnt have, and a security row turned no
+// a row marked no is quarantined, out of the merge gate, so turning a security row no would move a test guarding secrets or access to the bench, it gets fixed instead
+// turning a row yes is fine, it only moves a test back into the gate
+func shrinkErrors(base, cur []bouncerRow) []string {
+	security := map[string]string{}
+	for _, r := range base {
+		security[r.file+" "+r.test+" "+r.checks+" "+r.sum] = r.security
+	}
+	var errs []string
+	for _, r := range cur {
+		was, ok := security[r.file+" "+r.test+" "+r.checks+" "+r.sum]
+		switch {
+		case !ok:
+			errs = append(errs, fmt.Sprintf("bouncer.tsv has %s %s %s %s, which main's copy doesnt, the list only shrinks, a test gets in by passing the door", r.file, r.test, r.checks, r.sum))
+		case was == "yes" && r.security != "yes":
+			errs = append(errs, fmt.Sprintf("bouncer.tsv turns %s %s from security yes to %s, which would quarantine a test guarding secrets or access, fix the test instead", r.file, r.test, r.security))
+		}
+	}
+	return errs
+}
+
+// check the ratchet against main's copy refuses a new row and a security row turned no, and takes a row turned yes and a row taken out
+func TestShrinkErrors(t *testing.T) {
+	base := []bouncerRow{
+		{"cart/cart_test.go", "TestGuard", "sleep", "yes", "aaaaaaaaaaaa"},
+		{"cart/cart_test.go", "TestTotal", "sleep", "no", "bbbbbbbbbbbb"},
+		{"orders/orders_test.go", "TestShip", "write", "no", "cccccccccccc"},
+	}
+	for name, c := range map[string]struct {
+		cur  []bouncerRow
+		want int
+	}{
+		"same":                      {base, 0},
+		"a row taken out":           {base[1:], 0},
+		"a row turned yes":          {[]bouncerRow{base[0], {"cart/cart_test.go", "TestTotal", "sleep", "yes", "bbbbbbbbbbbb"}, base[2]}, 0},
+		"a security row no":         {[]bouncerRow{{"cart/cart_test.go", "TestGuard", "sleep", "no", "aaaaaaaaaaaa"}, base[1], base[2]}, 1},
+		"a security row gone empty": {[]bouncerRow{{"cart/cart_test.go", "TestGuard", "sleep", "", "aaaaaaaaaaaa"}, base[1], base[2]}, 1},
+		"a new row":                 {append(slices.Clone(base), bouncerRow{"cart/cart_test.go", "TestNew", "sleep", "no", "dddddddddddd"}), 1},
+		"a row's sum edited":        {[]bouncerRow{base[0], {"cart/cart_test.go", "TestTotal", "sleep", "no", "eeeeeeeeeeee"}, base[2]}, 1},
+	} {
+		if got := shrinkErrors(base, c.cur); len(got) != c.want {
+			t.Errorf("%s: got %d errors, want %d: %v", name, len(got), c.want, got)
 		}
 	}
 }
