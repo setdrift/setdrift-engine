@@ -18,6 +18,10 @@ import (
 // wallClockAllowed are the tests, by file and function, that may read elapsed wall time, each with why wall time is the behavior under test and how loose its bound is
 var wallClockAllowed = map[string]string{
 	"test/e2e/groundtruth/lib_test.go:TestProbeCallsHaveADeadline": "a hung CLI's child must be stopped, its 300 second hang holds the output open, the 30 second bound is 15 times the 2 second deadline",
+	"internal/cputime/cputime.go:Thread":                           "the fallback where the system has no clock for a thread's CPU, theres no CPU time to go by",
+	"internal/cputime/cputime.go:Process":                          "the fallback where the system doesnt count a process's CPU, theres no CPU time to go by",
+	"internal/testguard/spent.go:Spent":                            "the fallback where theres no getrusage, theres no CPU time to go by",
+	"internal/testguard/testguard.go:since":                        "the guard's fallback where theres no getrusage, theres no CPU time to go by",
 }
 
 // reportCalls are the calls that only report a time, a time.Since inside one of them is a message, never a bound
@@ -33,6 +37,7 @@ func TestNoWallClockBounds(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("no go.mod at %s: %v", root, err)
 	}
+	testOnly := testOnlyDirs(t, root)
 	var found []string
 	used := map[string]bool{}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -45,7 +50,7 @@ func TestNoWallClockBounds(t *testing.T) {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, "_test.go") {
+		if !strings.HasSuffix(path, ".go") || !strings.HasSuffix(path, "_test.go") && !testOnly[filepath.Dir(path)] {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
@@ -73,6 +78,61 @@ func TestNoWallClockBounds(t *testing.T) {
 			t.Errorf("%s is in wallClockAllowed but reads no wall time, take it out", key)
 		}
 	}
+}
+
+// the module path, which the imports of the repository's own packages start with
+const module = "setdrift.io/setdrift-engine"
+
+// testOnlyDirs gives back the folders of the packages only tests import, like testguard, by every import in the repository's Go files outside testdata and vendor
+// a helper there is a test's code that happens to sit outside a _test.go file, so a wall-clock bound in it is a test's bound, a main package is a command, never one of them
+func testOnlyDirs(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	byProduct, byTest, isMain := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); path != root && (name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		test := strings.HasSuffix(path, "_test.go")
+		if !test && file.Name.Name == "main" {
+			isMain[filepath.Dir(path)] = true
+		}
+		for _, imp := range file.Imports {
+			p, _ := strconv.Unquote(imp.Path.Value)
+			if p != module && !strings.HasPrefix(p, module+"/") {
+				continue
+			}
+			dir := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(p, module), "/")))
+			if test {
+				byTest[dir] = true
+			} else {
+				byProduct[dir] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := map[string]bool{}
+	for dir := range byTest {
+		if !byProduct[dir] && !isMain[dir] {
+			only[dir] = true
+		}
+	}
+	return only
 }
 
 // wallClockRead is a time.Since or time.Until outside a report, by its line and function
