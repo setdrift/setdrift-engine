@@ -17,7 +17,7 @@
 # TEST_REUSE=true, on a pull request, also takes a hermetic package's result from Go's test cache when its inputs are unchanged since an earlier push
 # only packages in .github/ci/hermetic are taken from the cache, internal/testguard's hermetic_test.go fails if a listed package's tests stop looking hermetic
 # the cache entries earlier pushes added are kept in GO_DELTA, by default ~/.cache/go-delta, which the workflow restores before and saves after
-# a delta from another day, runner image or Go version is dropped, so a test that depends on the date or a tool on the runner reruns at least daily
+# the delta keeps a folder per runner image and Go version, and drops one from another day, so a test that depends on the date or a tool on the runner reruns at least daily
 #
 # TEST_BASE is the commit the change is measured from, by default HEAD^1, the base branch's side of a pull request's merge commit
 # the step summary gets one line, how many packages were picked, ran, came from the cache and failed
@@ -45,7 +45,25 @@ out=$(mktemp)
 touch "$out"
 status=0
 all=()
-while read -r p; do all+=("$p"); done < <(go list "${pkgs[@]}")
+# golist runs go list into the file it names, a failure, like a test file that doesnt parse or imports a package that isnt there,
+# prints go list's error and returns 1, and the caller runs every package, so go test reports the failure
+golist() {
+  local f=$1
+  shift
+  if ! go list "$@" >"$f" 2>"$f.err"; then
+    echo "go list failed, every package runs:" >&2
+    cat "$f.err" >&2
+    return 1
+  fi
+}
+listfail=false
+listed=$(mktemp)
+if golist "$listed" "${pkgs[@]}"; then
+  while read -r p; do all+=("$p"); done <"$listed"
+else
+  listfail=true
+  all=("${pkgs[@]}")
+fi
 picked=${#all[@]}
 
 summary() {
@@ -75,10 +93,16 @@ esac
 
 # the change, as the files it touched, any that cant be listed means every package runs
 base=${TEST_BASE:-HEAD^1}
-everything=false
+everything=$listfail
 changed=()
-if files=$(git diff --name-only "$base" HEAD 2>/dev/null); then
-  dirs=$(go list -f '{{.Dir}}' ./... | sed "s#^$(pwd)/##")
+dirlist=$(mktemp)
+# --no-renames lists a renamed file under its old path and its new one, so the package it left is picked too
+if [ "$everything" = true ]; then
+  :
+elif ! golist "$dirlist" -f '{{.Dir}}' ./...; then
+  everything=true
+elif files=$(git diff --no-renames --name-only "$base" HEAD 2>/dev/null); then
+  dirs=$(sed "s#^$(pwd)/##" "$dirlist")
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     d=$(dirname "$f")
@@ -102,6 +126,8 @@ else
   echo "changed packages: ${changed[*]-none}"
   # the packages whose tests read Go source their test binary doesnt build, so any change can change their result, run on every change
   # a test file that runs go or git, or parses or walks folders and names a parent folder, marks its package
+  readlist=$(mktemp)
+  golist "$readlist" -f '{{.ImportPath}} {{.Dir}}{{range .TestGoFiles}} {{.}}{{end}}{{range .XTestGoFiles}} {{.}}{{end}}' "${all[@]}" || everything=true
   walks='"go/parser"|"go/build"|"golang\.org/x/tools/go/packages"|filepath\.Walk(Dir)?\('
   while read -r p dir files; do
     for f in $files; do
@@ -110,9 +136,12 @@ else
         break
       fi
     done
-  done < <(go list -f '{{.ImportPath}} {{.Dir}}{{range .TestGoFiles}} {{.}}{{end}}{{range .XTestGoFiles}} {{.}}{{end}}' "${all[@]}")
+  done <"$readlist"
   # every package whose test binary builds a changed package, the test variants of a package go list names "p [q.test]"
-  if [ ${#changed[@]} -gt 0 ]; then
+  deplist=$(mktemp)
+  if [ ${#changed[@]} -gt 0 ] && ! golist "$deplist" -test -f '{{.ImportPath}}|{{join .Deps " "}}' "${all[@]}"; then
+    everything=true
+  elif [ ${#changed[@]} -gt 0 ]; then
     while IFS='|' read -r p deps; do
       p=${p%.test}
       for c in "${changed[@]}"; do
@@ -121,7 +150,7 @@ else
           break
         fi
       done
-    done < <(go list -test -f '{{.ImportPath}}|{{join .Deps " "}}' "${all[@]}" | grep '\.test|')
+    done < <(grep '\.test|' "$deplist")
   fi
   # each package once, and none when nothing was picked
   uniq=()
@@ -129,6 +158,9 @@ else
     if [ -n "$p" ]; then uniq+=("$p"); fi
   done < <(printf '%s\n' ${run[@]+"${run[@]}"} | sort -u)
   run=(${uniq[@]+"${uniq[@]}"})
+fi
+if [ "$everything" = true ]; then
+  run=("${all[@]}")
 fi
 picked=${#run[@]}
 if [ "$picked" -eq 0 ]; then
@@ -184,19 +216,20 @@ EOF
   GO_DELTA=${GO_DELTA:-$HOME/.cache/go-delta}
   cache=$(go env GOCACHE)
   stamp="$(date -u +%F) ${ImageOS:-} ${ImageVersion:-} $(go env GOVERSION)"
+  # the delta keeps one folder per runner image, since runners of two images can serve one pull request while GitHub rolls a new one out
+  # a folder from an earlier day is dropped when the delta is saved
+  slot=$GO_DELTA/$(printf '%s' "$stamp" | cksum | cut -d' ' -f1)
   # the listing of main's cache, taken once per job
   listing=$GO_DELTA.base
   if [ ! -f "$listing" ]; then
     mkdir -p "$(dirname "$listing")"
     (cd "$cache" && find . -type f | sort) >"$listing"
-    # checking if the delta is from today and this runner image and Go, if so its entries go into the cache, else its dropped
-    if [ -f "$GO_DELTA/stamp" ]; then
-      if [ "$(cat "$GO_DELTA/stamp")" = "$stamp" ]; then
-        echo "restoring $(find "$GO_DELTA/cache" -type f | wc -l) cache entries from earlier pushes"
-        cp -Rp "$GO_DELTA/cache/." "$cache/"
-      else
-        echo "dropping the delta from $(cat "$GO_DELTA/stamp"), this run is $stamp"
-      fi
+    # checking if the delta has a folder for today, this runner image and Go, if so its entries go into the cache
+    if [ -f "$slot/stamp" ] && [ "$(cat "$slot/stamp")" = "$stamp" ]; then
+      echo "restoring $(find "$slot/cache" -type f | wc -l) cache entries from earlier pushes"
+      cp -Rp "$slot/cache/." "$cache/"
+    else
+      echo "no delta for $stamp"
     fi
   fi
   before=$(mktemp)
@@ -216,14 +249,18 @@ if [ ${#cached[@]} -gt 0 ]; then
     if [ -n "${GITHUB_ENV:-}" ]; then
       echo "GO_DELTA_NEW=1" >>"$GITHUB_ENV"
     fi
-    rm -rf "$GO_DELTA"
-    mkdir -p "$GO_DELTA/cache"
+    # the other images' folders from today stay, this image's is written again
+    for d in "$GO_DELTA"/*/; do
+      if [ -f "$d/stamp" ] && [ "$(cut -d' ' -f1 "$d/stamp")" != "$(date -u +%F)" ]; then rm -rf "$d"; fi
+    done
+    rm -rf "$slot"
+    mkdir -p "$slot/cache"
     (cd "$cache" && find . -type f | sort | comm -13 "$listing" - | while read -r f; do
-      mkdir -p "$GO_DELTA/cache/$(dirname "$f")"
-      cp -p "$f" "$GO_DELTA/cache/$f"
+      mkdir -p "$slot/cache/$(dirname "$f")"
+      cp -p "$f" "$slot/cache/$f"
     done)
-    echo "$stamp" >"$GO_DELTA/stamp"
-    echo "delta: $added new entries, $(find "$GO_DELTA/cache" -type f | wc -l) in all, $(du -sh "$GO_DELTA" | cut -f1)"
+    echo "$stamp" >"$slot/stamp"
+    echo "delta: $added new entries, $(find "$slot/cache" -type f | wc -l) for this image, $(du -sh "$GO_DELTA" | cut -f1) in all"
   fi
 fi
 
