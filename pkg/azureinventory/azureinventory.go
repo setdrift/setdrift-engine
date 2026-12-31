@@ -54,6 +54,25 @@ func Reads() []string {
 	return out
 }
 
+// Permission takes an ARM path or nextLink that Collect reads and gives back the Azure RBAC action the read needs, empty for a path Collect never reads
+// the cloud read records each call's outcome under its action, so the record names exactly what to grant
+func Permission(path string) string {
+	p, _, _ := strings.Cut(strings.ToLower(path), "?")
+	// going through the reads, the federated credentials first since their path is under an identity's
+	for _, r := range []read{readFederated, readRoleDefinitions, readRoleAssignments, readIdentities, readCluster} {
+		// the action names the path's provider and type, like Microsoft.ManagedIdentity/userAssignedIdentities
+		typ := strings.ToLower(strings.TrimSuffix(r.action, "/read"))
+		// checking if its the federated credentials, which sit under an identity with their own type name
+		if r == readFederated {
+			typ = "/federatedidentitycredentials"
+		}
+		if strings.Contains(p, typ) {
+			return r.action
+		}
+	}
+	return ""
+}
+
 // Cluster names the AKS cluster to read
 type Cluster struct {
 	// the subscription id, the resource group and the cluster's name, together they make its resource path
@@ -435,10 +454,17 @@ func federatedCredentials(ctx context.Context, arm ARM, identityID, issuer strin
 		fail("federated credentials of "+mi.Name, err)
 		return
 	}
+	// checking if the cluster's issuer is known, if not no credential can be matched to it, so they count as not read
+	if issuer == "" {
+		fail("federated credentials of "+mi.Name, errors.New("not matched: the cluster's OIDC issuer is unknown"))
+		return
+	}
+	// the list was read and the issuer is known, so the credentials kept are all of those that trust it
+	mi.FederatedCredentialsRead = true
 	// going through the credentials, keeping those that trust this cluster's issuer
 	for _, f := range creds {
 		// checking if it names this cluster's issuer, if so its kept, the trailing slash is trimmed on both since Azure keeps it as given
-		if issuer != "" && strings.TrimSuffix(f.Properties.Issuer, "/") == strings.TrimSuffix(issuer, "/") {
+		if strings.TrimSuffix(f.Properties.Issuer, "/") == strings.TrimSuffix(issuer, "/") {
 			mi.FederatedCredentials = append(mi.FederatedCredentials, &snapshotv1alpha1.FederatedCredential{
 				Name: f.Name, Subject: f.Properties.Subject, Audiences: f.Properties.Audiences})
 		}

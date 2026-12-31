@@ -176,10 +176,15 @@ func (d *restoreData) aksIdentity(p *playbook) {
 				`  --issuer "$DST_ISSUER" %s --audiences %s`,
 				argWord(f.GetName()), flagArg("--identity-name", mi.GetName()), flagArg("--resource-group", mi.GetResourceGroup()), flagArg("--subject", f.GetSubject()), aud))
 		}
-		// checking if it had none for this issuer, if so the step says so rather than leaving a gap
-		if len(cmds) == 0 {
+		// checking if its federated credentials were read, if not which trust the source is unknown, so the step says how to see them rather than claiming none do
+		// checking then if it had none for this issuer, if so the step says so rather than leaving a gap
+		switch {
+		case !mi.GetFederatedCredentialsRead() && len(mi.GetFederatedCredentials()) == 0:
+			q.printf("Its federated credentials weren't read (the export's errors say why), so which\ntrust the source's issuer isn't known here. See them on the source:\n\n")
+			q.code("az identity federated-credential list " + flagArg("--identity-name", mi.GetName()) + " " + flagArg("--resource-group", mi.GetResourceGroup()))
+		case len(cmds) == 0:
 			q.printf("It has no federated credential for the source's issuer, so there is no credential to add.\n\n")
-		} else {
+		default:
 			q.code(cmds...)
 		}
 		// checking if it has roles, if so theyre listed, they apply wherever the identity is used

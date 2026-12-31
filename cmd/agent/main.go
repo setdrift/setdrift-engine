@@ -79,6 +79,34 @@ func main() {
 		os.Exit(syncRolesMain(os.Args[2:]))
 	}
 	var o options
+	// invoking newFlags, its defined below
+	fs, showVersion := newFlags(&o)
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return
+		}
+		os.Exit(2)
+	}
+	if *showVersion {
+		fmt.Println("setdrift-agent", version.Version)
+		return
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if soft := memlimit.Set(os.Getenv); soft > 0 {
+		log.Info("soft memory limit set from the container's", "bytes", soft)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, o, log); err != nil {
+		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write, invoking stopped, its defined below
+		stopped(log, terminationLog, err)
+		os.Exit(1)
+	}
+}
+
+// newFlags takes the options and gives back the agent's flag set filling them, and the --version flag
+// the chart's args test parses what the chart renders with this same set
+func newFlags(o *options) (*pflag.FlagSet, *bool) {
 	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
 	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir, or gate when the agent runs as a collector beside a gatekeeper; required")
@@ -112,28 +140,7 @@ func main() {
 	fs.StringVar(&o.s3.Region, "s3-region", "", "The bucket's region")
 	fs.StringVar(&o.s3.Endpoint, "s3-endpoint", "", "Endpoint of an S3-compatible store, like MinIO; empty for AWS")
 	fs.BoolVar(&o.s3.PathStyle, "s3-path-style", false, "Use path-style bucket addressing, which most S3-compatible stores need")
-	showVersion := fs.Bool("version", false, "Print the version and exit")
-	if err := fs.Parse(os.Args[1:]); err != nil {
-		if errors.Is(err, pflag.ErrHelp) {
-			return
-		}
-		os.Exit(2)
-	}
-	if *showVersion {
-		fmt.Println("setdrift-agent", version.Version)
-		return
-	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if soft := memlimit.Set(os.Getenv); soft > 0 {
-		log.Info("soft memory limit set from the container's", "bytes", soft)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, o, log); err != nil {
-		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write, invoking stopped, its defined below
-		stopped(log, terminationLog, err)
-		os.Exit(1)
-	}
+	return fs, fs.Bool("version", false, "Print the version and exit")
 }
 
 // run takes the flags and runs the agent until ctx ends
