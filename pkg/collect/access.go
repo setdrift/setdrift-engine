@@ -198,7 +198,8 @@ func (e *NamespaceError) Error() string {
 }
 
 // permissionsDocs is the docs section that compares the roles export can run with
-const permissionsDocs = "https://setdrift.io/docs/cli/permissions/kubernetes/#choosing-a-role"
+// its a path, not a URL, since errclass cuts a URL in error text to its scheme and host
+const permissionsDocs = "Choosing a role in docs/cli/permissions/kubernetes.md"
 
 // ClusterRead says how to grant get and list on every type cluster-wide, with the setdrift-export ClusterRole, and what the built-in view role leaves out
 func ClusterRead(identity string) string {

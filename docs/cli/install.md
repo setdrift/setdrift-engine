@@ -11,14 +11,14 @@ One command for each tool, for Intel/AMD and ARM:
 
 ## The install scripts
 
-The curl and PowerShell scripts download the latest release for your OS and CPU, check it against the release's `checksums.txt`, and install `setdrift`. The checksum shows the download is whole, not where it came from, since `checksums.txt` comes from the same release. From v0.7.0, the release after v0.6.1, `install.sh` also checks GitHub's attestation that SetDrift's release workflow built the archive from the release's tag, when `gh` is installed, signed in and new enough. Without that, it says why the attestation wasn't checked and installs anyway, unless you set `SETDRIFT_REQUIRE_ATTESTATION=1` (any value but empty, `0` or `false`, in any case). Until v0.7.0 is out, the script checks the checksum only, so check the attestation by hand as [Checking a release](#checking-a-release) shows. `install.ps1` checks the checksum only.
+The curl and PowerShell scripts download the latest release for your OS and CPU, check it against the release's `checksums.txt`, and install `setdrift`. The checksum shows the download is whole, not where it came from, since `checksums.txt` comes from the same release. `install.ps1` also checks GitHub's attestation that SetDrift's release workflow built the archive from the release's tag, when `gh` is installed, signed in and new enough, and `install.sh` does too from v0.7.1. When it can't check, the script says why and installs anyway, unless you set `SETDRIFT_REQUIRE_ATTESTATION=1` (any value but empty, `0` or `false`, in any case). Before v0.7.1, `install.sh` checks the checksum only, so check the attestation by hand as [Checking a release](#checking-a-release) shows.
 
 - `install.sh` installs to `/usr/local/bin` when it can write there, else `~/.local/bin`.
 - `install.ps1` installs to `%LOCALAPPDATA%\Programs\setdrift` and adds it to your user PATH.
 
-`SETDRIFT_VERSION=v0.6.1` installs a given release, and `SETDRIFT_INSTALL_DIR` sets the directory. Neither script needs administrator rights.
+`SETDRIFT_VERSION=v0.7.0` installs a given release, and `SETDRIFT_INSTALL_DIR` sets the directory. Neither script needs administrator rights.
 
-From v0.7.0, `https://setdrift.io/install.sh` and `install.ps1` redirect to the scripts attached to the latest release, not the main branch. To read a script before you run it, download it first.
+To read a script before you run it, download it first.
 
 ```sh
 curl -fsSLo install.sh https://setdrift.io/install.sh
@@ -34,13 +34,13 @@ On a machine without internet access, download the archive and `checksums.txt` e
 
 ## Checking a release
 
-GitHub attests where each archive was built. To check one by hand, with its checksum too:
+GitHub attests where each archive was built. To check an archive and its checksum by hand, run these commands.
 
 ```sh
-gh attestation verify setdrift_0.6.1_linux_amd64.tar.gz --repo setdrift/setdrift-engine \
-  --signer-workflow setdrift/setdrift-engine/.github/workflows/release.yaml --source-ref refs/tags/v0.6.1
-grep setdrift_0.6.1_linux_amd64.tar.gz checksums.txt | sha256sum -c        # Linux
-grep setdrift_0.6.1_linux_amd64.tar.gz checksums.txt | shasum -a 256 -c    # macOS
+gh attestation verify setdrift_0.7.0_linux_amd64.tar.gz --repo setdrift/setdrift-engine \
+  --signer-workflow setdrift/setdrift-engine/.github/workflows/release.yaml --source-ref refs/tags/v0.7.0
+grep setdrift_0.7.0_linux_amd64.tar.gz checksums.txt | sha256sum -c        # Linux
+grep setdrift_0.7.0_linux_amd64.tar.gz checksums.txt | shasum -a 256 -c    # macOS
 ```
 
 ## As a kubectl plugin

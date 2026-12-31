@@ -790,7 +790,7 @@ func refusals(notChecked []verify.Diff) string {
 		parts = append(parts, fmt.Sprintf("%s may be read but not patched, and verify's dry-run apply needs patch "+
 			"(dryRun=All: the cluster isn't changed). RBAC can't limit patch to dry runs, so a role that allows it lets its holder change those objects for real. "+
 			"The least access is a Role with patch on those types in their namespace, bound only for the run "+
-			"(https://setdrift.io/docs/cli/permissions/kubernetes/#for-verify)", text.Plural(patch, "resource", "resources")))
+			"(For verify in docs/cli/permissions/kubernetes.md)", text.Plural(patch, "resource", "resources")))
 	}
 	// checking if any were refused by RBAC's escalation check, if so they would change, and the fix is escalate, bind or credentials that hold what they grant
 	if escalate > 0 {

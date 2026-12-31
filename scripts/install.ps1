@@ -97,8 +97,8 @@ try {
   # checking if the archive matches its checksum, if not the install stops
   if ($got -ne $want) { Fail "checksum mismatch for ${archive}: got $got, want $want" }
 
-  # reading SETDRIFT_REQUIRE_ATTESTATION, unset, empty, 0 or false leave the check optional, any other value requires it
-  $require = -not (@('', '0', 'false', 'False', 'FALSE') -ccontains "$env:SETDRIFT_REQUIRE_ATTESTATION")
+  # reading SETDRIFT_REQUIRE_ATTESTATION, unset, empty, 0 or false in any case leave the check optional, any other value requires it
+  $require = -not (@('', '0', 'false') -contains "$env:SETDRIFT_REQUIRE_ATTESTATION")
   # the checksum shows the download is whole, the attestation shows where it came from
   # Invoke-Gh runs the gh program with the arguments and nothing on its input, and gives back its output, with $LASTEXITCODE set
   # Windows PowerShell 5.1 turns a native command's stderr into an error that Stop would throw, so errors only continue while it runs
