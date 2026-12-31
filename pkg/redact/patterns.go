@@ -1056,7 +1056,7 @@ const toolValue = `["']?([^\s;&|'"\x60]{4,})`
 // toolFlagPatterns are the tools that take a password after a short flag of their own, as each tool reads its flags
 // a short flag counts only after its tool, so -p 8080 or -a stdout elsewhere is kept, and mysql -p <word> isnt one, mysql reads a word after -p and a space as the database
 var toolFlagPatterns = []valuePattern{
-	{"a password after a MySQL client's -p", regexp.MustCompile(toolCommand + `(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
+	{"a password after a MySQL client's -p", regexp.MustCompile(toolCommand + `(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p["']?([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
 	// a registry login, docker login -u shop -p <password>, and the same in podman, nerdctl, buildah, skopeo and helm registry login
 	{"a password after a tool's flag", regexp.MustCompile(toolCommand + `(?:docker|podman|nerdctl|buildah|skopeo|helm)(?:\s+[^\s;&|]+)*?\s+login(?:\s+[^\s;&|]+)*?\s-p\s+` + toolValue), last(mysqlPassword)},
 	{"a password after a tool's flag", regexp.MustCompile(toolCommand + `(?:redis-cli|keydb-cli|valkey-cli)(?:\s+[^\s;&|]+)*?\s-a\s+` + toolValue), last(mysqlPassword)},

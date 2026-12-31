@@ -78,6 +78,8 @@ func message(msg string, depth int) string {
 	pairCol := -1
 	// going through each line
 	for _, line := range lines {
+		// invoking lineShapes to replace each credential the shared patterns find in the line whole, like docker login -p x or token x, its defined below
+		line = lineShapes(line)
 		indent := len(line) - len(strings.TrimLeft(line, " \t"))
 		// checking if a key's block is being dropped, if so a line indented under the key, a blank one, or the first line after the key, goes too
 		if dropping >= 0 {
@@ -141,6 +143,27 @@ func message(msg string, depth int) string {
 		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
+}
+
+// maxLineShapes is how many credentials lineShapes replaces in one line, past it the rest of the line goes, failing closed
+const maxLineShapes = 16
+
+// lineShapes takes a line and gives it back with each credential the redactor's patterns find in it replaced by Placeholder, the one checker every reader shares (valueSpan in patterns.go)
+// a pattern judges the whole line, so a value whose name or tool is words before it, like redis-cli -a x or IDENTIFIED BY 'x', is found as in a manifest
+func lineShapes(line string) string {
+	// going through each credential found, from the start of the line each time, a placeholder isnt one
+	for range maxLineShapes {
+		why, start, end := valueSpan(line)
+		if why == "" {
+			return line
+		}
+		line = line[:start] + Placeholder + line[end:]
+	}
+	// checking if one more is found, if so the rest of the line goes
+	if why, start, _ := valueSpan(line); why != "" {
+		return line[:start] + Placeholder
+	}
+	return line
 }
 
 // valueLine takes a line and the column of a credential-like pair's name key, and gives back the line with its value gone, ok when its the pair's value key
