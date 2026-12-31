@@ -36,6 +36,8 @@ var doorCheckList = []doorCheck{
 		"reads random input no seed fixes, so two runs read different input", "seed it with a constant, `rand.New(rand.NewPCG(1, n))`, or call `cryptotest.SetGlobalRandom(t, 1)` first"},
 	{"sleep", "a `time.Sleep`, or a wait on `time.After` or a new timer outside a select, straight in a test or subtest, outside a poll loop or work handed to a server",
 		"sleeps on the wall clock, which a busy runner stretches, so the result depends on the machine's load", "wait on a signal, a channel or a poll loop with a long deadline"},
+	{"elapsed", "a read of elapsed time, `time.Since`, `time.Until`, `cputime.Thread`, `cputime.Process` or `testguard.Spent`, outside a log or error message, in a test that sets no `testguard.Within` budget, or any `cputime.Growth` or `testing.Benchmark`",
+		"bounds its work by the time it took, which a busy runner stretches, so it fails under load and passes alone", "count the work with `testguard.Linear`, bound it with `testguard.Run`, or set the bound with `testguard.Within`"},
 	{"port", "a listen on an address, a literal or a const or variable set to one, with a port other than 0",
 		"listens on a fixed TCP port, which another test or process on the runner can hold", "listen on port 0, or use `httptest.NewServer`, and read the address back"},
 	{"internet", "a URL or host, a literal or a const or variable set to one, in an HTTP call, dial or lookup that isn't local or reserved for examples",
@@ -110,7 +112,13 @@ A test that was already on main when the door started and fails a check is liste
 
 // doorAllowed are the tests, by file:test:check, that show a check's tell but where the tell misreads them, each with why
 // it's for a heuristic that misfires, a test that really has the problem gets fixed
-var doorAllowed = map[string]string{}
+var doorAllowed = map[string]string{
+	// the redact gate's speed budgets measure speed on purpose, they skip unless scripts/redact-gate.sh sets their budget and runs them alone on one core
+	"pkg/redact/speed_test.go:TestSpeedBudget:elapsed":     "the redact gate's speed budget, it skips unless SETDRIFT_SPEED_BUDGET is set",
+	"pkg/redact/speed_test.go:TestSpeedConfigMaps:elapsed": "the redact gate's ConfigMap budget, it skips unless SETDRIFT_CONFIGMAP_BUDGET is set",
+	// a hung CLI's child must be stopped by its deadline, wall time is the behavior under test, the 30 second bound is 15 times the 2 second deadline
+	"test/e2e/groundtruth/lib_test.go:TestProbeCallsHaveADeadline:elapsed": "a deadline's own test, its bound is 15 times the deadline",
+}
 
 // writeBouncer writes bouncer.tsv from the tests as they are, run once when the Bouncer started, go test ./internal/testguard -run '^TestDoor$' -bouncer-write
 // running it again would let every test failing the door in, so it refuses once the file has rows
@@ -405,6 +413,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
+	"setdrift.io/setdrift-engine/internal/testguard"
 )
 
 var sink int
@@ -412,6 +423,52 @@ var sink int
 func spin() { sink = sink + 1 }
 
 func TestSleeps(t *testing.T) { spin(); time.Sleep(time.Millisecond); t.Fatal("x") }
+
+func TestElapsedBound(t *testing.T) {
+	took := cputime.Thread(spin)
+	if took > time.Second {
+		t.Fatal(took)
+	}
+}
+
+func TestElapsedRatio(t *testing.T) {
+	if r, _, _ := cputime.Growth(spin, spin, 3, 24); r > 24 {
+		t.Fatal(r)
+	}
+}
+
+func TestElapsedWall(t *testing.T) {
+	start := time.Now()
+	spin()
+	if time.Since(start) > time.Second {
+		t.Fatal("slow")
+	}
+}
+
+func slowCheck(t *testing.T) {
+	if d, _ := testguard.Spent(spin); d > time.Second {
+		t.Error(d)
+	}
+}
+
+func TestElapsedHelper(t *testing.T) { slowCheck(t) }
+
+func TestElapsedShown(t *testing.T) {
+	start := time.Now()
+	took, alloc := testguard.Spent(spin)
+	t.Logf("took %s of CPU, %s in all", took, time.Since(start))
+	if alloc > 1<<20 {
+		t.Fatal(alloc)
+	}
+}
+
+func TestElapsedWithin(t *testing.T) {
+	var took time.Duration
+	testguard.Run(t, 1<<20, time.Second, func() { took, _ = testguard.Spent(spin) })
+	if took > testguard.Within(time.Second) {
+		t.Fatal(took)
+	}
+}
 
 func TestSleepsInSubtest(t *testing.T) {
 	for range 2 {
@@ -639,7 +696,7 @@ func check(t *testing.T) { t.Helper() }
 			got[f.test+" "+f.check] = true
 		}
 	}
-	want := []string{"TestSleeps sleep", "TestSleepsInSubtest sleep", "TestGlobalOtherDefer global", "TestGlobalVar global", "TestRangeSleeps sleep", "TestLookup internet", "TestUnrelatedRestore global", "TestIncrements global", "TestMapEntry global", "TestAddsTo global", "TestSliceEntry global", "TestField global", "TestAfter sleep", "TestTimer sleep", "TestPortConst port", "TestWriteVar write", "TestWritesUnasked write", "TestChdirAbsoluteWrite write", "trailing-test.sh shell", "TestNoAssertSubtest noassert", "TestSkipSubtest skip", "TestHelperSleeps sleep", "commented-test.sh shell", "TestPort port", "TestInternet internet", "TestWrite write", "TestNoAssert noassert", "TestSkip skip", "TestGlobal global", "TestUnseeded unseeded", "hang-test.sh shell"}
+	want := []string{"TestSleeps sleep", "TestElapsedBound elapsed", "TestElapsedRatio elapsed", "TestElapsedWall elapsed", "TestElapsedHelper elapsed", "TestSleepsInSubtest sleep", "TestGlobalOtherDefer global", "TestGlobalVar global", "TestRangeSleeps sleep", "TestLookup internet", "TestUnrelatedRestore global", "TestIncrements global", "TestMapEntry global", "TestAddsTo global", "TestSliceEntry global", "TestField global", "TestAfter sleep", "TestTimer sleep", "TestPortConst port", "TestWriteVar write", "TestWritesUnasked write", "TestChdirAbsoluteWrite write", "trailing-test.sh shell", "TestNoAssertSubtest noassert", "TestSkipSubtest skip", "TestHelperSleeps sleep", "commented-test.sh shell", "TestPort port", "TestInternet internet", "TestWrite write", "TestNoAssert noassert", "TestSkip skip", "TestGlobal global", "TestUnseeded unseeded", "hang-test.sh shell"}
 	for _, w := range want {
 		if !got[w] {
 			t.Errorf("the door missed %s", w)
@@ -879,7 +936,7 @@ func goDoor(t *testing.T, root, dir string, paths []string) ([]doorFinding, map[
 			if h == nil {
 				continue
 			}
-			for _, check := range []string{"sleep", "port", "internet", "write"} {
+			for _, check := range []string{"sleep", "elapsed", "port", "internet", "write"} {
 				// a helper that writes, called only when the run asks for it, writes only then
 				if check == "write" && c.optIn {
 					continue
@@ -964,6 +1021,12 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 		return ok && tNames[id.Name]
 	}
 	asserts, chdir := false, false
+	// elapsed is the first read of elapsed time outside a message, within tells if the test sets a budget with testguard.Within
+	// timeVars are the variables a read is assigned to, by name, with the identifiers that set them, a variable only shown in messages bounds nothing
+	var elapsed ast.Node
+	within := false
+	timeVars := map[string]bool{}
+	setting := map[*ast.Ident]bool{}
 	type write struct {
 		n        ast.Node
 		relative bool
@@ -1039,6 +1102,22 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 			switch {
 			case pkg == "time" && name == "Sleep" && !pollOrWork(stack[:len(stack)-1]):
 				hit("sleep", n)
+			// a ratio of times or a benchmark's time is a bound on time whatever it's compared to
+			case strings.HasSuffix(pkg, "/internal/cputime") && name == "Growth", pkg == "testing" && name == "Benchmark":
+				hit("elapsed", n)
+			case pkg == "time" && (name == "Since" || name == "Until"), strings.HasSuffix(pkg, "/internal/cputime") && (name == "Thread" || name == "Process"),
+				strings.HasSuffix(pkg, "/internal/testguard") && name == "Spent":
+				if elapsed == nil && !inMessage(stack[:len(stack)-1]) {
+					// checking if its assigned to a variable, if so its uses are read below, else its used where it is, a bound
+					if id := timeAssigned(stack[:len(stack)-1], n); id != nil {
+						timeVars[id.Name] = true
+						setting[id] = true
+					} else {
+						elapsed = n
+					}
+				}
+			case strings.HasSuffix(pkg, "/internal/testguard") && name == "Within":
+				within = true
 			case pkg == "net" && (name == "Listen" || name == "ListenPacket") && len(n.Args) == 2 && fixedPort(n.Args[1], str),
 				pkg == "net/http" && (name == "ListenAndServe" || name == "ListenAndServeTLS") && len(n.Args) > 0 && fixedPort(n.Args[0], str),
 				pkg == "crypto/tls" && name == "Listen" && len(n.Args) > 1 && fixedPort(n.Args[1], str):
@@ -1103,6 +1182,11 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 			if k := productVar(n.X); k != "" {
 				change(k, n)
 			}
+		case *ast.Ident:
+			// a use of a variable holding a time read, outside a message and not where its set, is a bound on it
+			if timeVars[n.Name] && !setting[n] && elapsed == nil && !assignedTo(stack[:len(stack)-1], n) && !inMessage(stack[:len(stack)-1]) {
+				elapsed = n
+			}
 		case *ast.UnaryExpr:
 			// <-time.After(d) and <-time.NewTimer(d).C wait like a sleep, a select case beside another channel is a deadline, not a wait
 			if n.Op == token.ARROW && timerWait(n.X, names) && !inSelect(stack) && !pollOrWork(stack[:len(stack)-1]) {
@@ -1114,6 +1198,10 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 	if !asserts {
 		hit("noassert", fn)
 	}
+	// a time read outside a message is a bound on it, unless the test scales its bound by testguard.Within, a budget for the mode the tests run in
+	if elapsed != nil && !within {
+		hit("elapsed", elapsed)
+	}
 	// a relative path after t.Chdir(t.TempDir()) is in the temp folder, an absolute one or os.TempDir isnt
 	for _, w := range writes {
 		if !chdir || !w.relative {
@@ -1122,6 +1210,68 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 		}
 	}
 	return tl
+}
+
+// messageCalls are the calls that only show a value, a time read inside one is a message, never a bound
+var messageCalls = map[string]bool{"Log": true, "Logf": true, "Error": true, "Errorf": true, "Fatal": true, "Fatalf": true, "Skip": true, "Skipf": true,
+	"Sprint": true, "Sprintf": true, "Sprintln": true, "Print": true, "Printf": true, "Println": true, "Fprint": true, "Fprintf": true, "Fprintln": true}
+
+// inMessage tells if the node being read is an argument of a call that only shows a value, like t.Logf or fmt.Sprintf, or of a method that formats a time, like Round
+func inMessage(stack []ast.Node) bool {
+	for i := len(stack) - 1; i >= 0; i-- {
+		switch n := stack[i].(type) {
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && messageCalls[sel.Sel.Name] {
+				return true
+			}
+		case *ast.FuncLit, *ast.BlockStmt:
+			return false
+		}
+	}
+	return false
+}
+
+// timeAssigned gives back the variable a time read is assigned to, when the call is the right side of an assignment or a var, the first name on the left for testguard.Spent's time, nil otherwise
+func timeAssigned(stack []ast.Node, call *ast.CallExpr) *ast.Ident {
+	if len(stack) == 0 {
+		return nil
+	}
+	var lhs []ast.Expr
+	switch p := stack[len(stack)-1].(type) {
+	case *ast.AssignStmt:
+		if len(p.Rhs) != 1 || p.Rhs[0] != call {
+			return nil
+		}
+		lhs = p.Lhs
+	case *ast.ValueSpec:
+		if len(p.Values) != 1 || p.Values[0] != call {
+			return nil
+		}
+		for _, n := range p.Names {
+			lhs = append(lhs, n)
+		}
+	default:
+		return nil
+	}
+	if id, ok := lhs[0].(*ast.Ident); ok && id.Name != "_" {
+		return id
+	}
+	return nil
+}
+
+// assignedTo tells if an identifier is on the left of the assignment being read, set there rather than used
+func assignedTo(stack []ast.Node, id *ast.Ident) bool {
+	if len(stack) == 0 {
+		return false
+	}
+	if a, ok := stack[len(stack)-1].(*ast.AssignStmt); ok {
+		for _, l := range a.Lhs {
+			if l == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isTBody tells if a block is the test's own body or the body of a subtest's func literal

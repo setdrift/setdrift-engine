@@ -10,6 +10,7 @@ A test that was already on main when the door started and fails a check is liste
 |---|---|---|
 | unseeded | random input no seed fixes, math/rand's global source, a clock seed, or crypto/rand with no `cryptotest.SetGlobalRandom` | seed it with a constant, `rand.New(rand.NewPCG(1, n))`, or call `cryptotest.SetGlobalRandom(t, 1)` first |
 | sleep | a `time.Sleep`, or a wait on `time.After` or a new timer outside a select, straight in a test or subtest, outside a poll loop or work handed to a server | wait on a signal, a channel or a poll loop with a long deadline |
+| elapsed | a read of elapsed time, `time.Since`, `time.Until`, `cputime.Thread`, `cputime.Process` or `testguard.Spent`, outside a log or error message, in a test that sets no `testguard.Within` budget, or any `cputime.Growth` or `testing.Benchmark` | count the work with `testguard.Linear`, bound it with `testguard.Run`, or set the bound with `testguard.Within` |
 | port | a listen on an address, a literal or a const or variable set to one, with a port other than 0 | listen on port 0, or use `httptest.NewServer`, and read the address back |
 | internet | a URL or host, a literal or a const or variable set to one, in an HTTP call, dial or lookup that isn't local or reserved for examples | serve the answer from `httptest`, or use an `example.com` or `.invalid` name |
 | write | a write, create or mkdir on a path, a literal or a const or variable set to one, or `os.TempDir`, outside an if that asks for it, a golden `-update`, another flag or an env var | write under `t.TempDir()` |
