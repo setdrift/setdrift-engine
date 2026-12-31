@@ -133,6 +133,7 @@ spec:
     - name: splittest
       image: $img/splittest:$tag
       imagePullPolicy: Never
+      resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 100m, memory: 64Mi}}
       args: $args
       env:
         - {name: GATE_ADDRESS, value: "$gate_ip:8080"}
@@ -155,7 +156,7 @@ YAML
 
 # install runs helm upgrade --install with the values every step shares, then the ones given
 install() {
-  helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns \
+  helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns -f "$e2e_capped_values" \
     --set image.repository=$img/agent --set image.tag="$tag" --set image.pullPolicy=Never \
     --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag="$tag" --set gatekeeper.image.digest= --set gatekeeper.image.pullPolicy=Never \
     --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
@@ -184,7 +185,7 @@ docker build -q --platform "linux/$arch" -t "$img/splittest:$tag" "$work/splitte
 
 say "creating kind cluster $name without its default CNI"
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnetworking:\n  disableDefaultCNI: true\n' >"$work/kind.yaml"
-kind create cluster --name "$name" --config "$work/kind.yaml" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} >/dev/null 2>&1
+e2e_kind_create --name "$name" --config "$work/kind.yaml" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} >/dev/null 2>&1
 node=$name-control-plane
 # the node gets its pod range a moment after it registers
 node_cidr() { grep -q / <<<"$(k get node "$node" -o jsonpath='{.spec.podCIDR}')"; }
@@ -224,6 +225,7 @@ spec:
         - name: ingest
           image: $img/splittest:$tag
           imagePullPolicy: Never
+          resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: 250m, memory: 256Mi}}
           args: [ingest]
           env:
             - {name: INGEST_HOSTS, value: "ingest.$ins.svc"}
@@ -376,6 +378,9 @@ check "the collector got past its checks" until_ok 240 collector_running
 check "snapshots arrive through the gatekeeper" until_ok 180 more_snapshots "$before"
 check "still one enrollment, one key and an unbroken chain" \
   test "$(state '[.enrolls == 1, ([range(1; .snapshots|length) as $i | .snapshots[$i].sequence == $i + 1 and .snapshots[$i].previous == .snapshots[$i-1].sha256] | all), ([.snapshots[].key_id] | unique | length == 1)] | all')" = true
+
+e2e_caps_check "every pod the test runs is Guaranteed, each request equal to its limit" e2e_guaranteed "kind-$name" $ns $ins
+e2e_caps_check "every node of the cluster has a CPU and a memory cap" e2e_kind_capped "$name"
 
 say "$checks_ok passed, $checks_failed failed, $(snapshots) snapshots at ingest"
 [ "$checks_failed" = 0 ]

@@ -39,7 +39,8 @@ if [ -n "${ACCESS_KUBECONFIG:-}" ]; then
   export KUBECONFIG=$ACCESS_KUBECONFIG
 else
   export KUBECONFIG=$work/kubeconfig
-  kind create cluster --name "$name" --wait 120s
+  # takes a slot the way every test cluster does, so the slot math counts it
+  e2e_kind_create --name "$name" --wait 120s
 fi
 
 fails=0
@@ -88,14 +89,14 @@ twice() {
 
 # the released image has no role syncer, so the first part runs without it; the last part builds this checkout's image for the syncer's cases
 install() {
-  helm "$1" setdrift-agent "$chart" -n "$ns" --set destination.type=dir --set clusterName=acme --set image.tag="$tag" \
+  helm "$1" setdrift-agent "$chart" -n "$ns" -f "$e2e_capped_values" --set destination.type=dir --set clusterName=acme --set image.tag="$tag" \
     --set rbac.syncRoles=false --set rbac.renderedGroupsOnly=true "${@:2}" >/dev/null
 }
 
 kubectl create namespace "$ns" >/dev/null
-# the agent and the gatekeeper's names, with request = limit on each so the run takes a fixed share of the node
+# the agent and the gatekeeper's names, with request = limit on each from the capped values, so the run takes a fixed share of the node
 # the claim holds the agent's key, as with ingest, so the cases below can try to read it
-install install --set resources.requests.cpu=300m --set resources.requests.memory=960Mi --set buffer.persistence.enabled=true --wait --timeout 170s
+install install --set buffer.persistence.enabled=true --wait --timeout 170s
 for p in setdrift-agent-tokens setdrift-agent-exec; do
   kubectl get validatingadmissionpolicy "$p" >/dev/null && kubectl get validatingadmissionpolicybinding "$p" >/dev/null || fail "$p missing"
 done
@@ -319,7 +320,7 @@ mkdir -p "$work/ctx/linux/$arch"
 cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_NOTICES" "$work/ctx/"
 docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/agent/Dockerfile" -t "$image" "$work/ctx" >/dev/null
 kind load docker-image "$image" --name "$(kubectl config current-context | sed 's/^kind-//')" >/dev/null
-allowed "install with the role syncer, its hook Job admitted" helm install setdrift-agent "$chart" -n "$ns" --set destination.type=dir --set clusterName=acme \
+allowed "install with the role syncer, its hook Job admitted" helm install setdrift-agent "$chart" -n "$ns" -f "$e2e_capped_values" --set destination.type=dir --set clusterName=acme \
   --set image.repository=setdrift.local/agent --set image.tag=access --set image.pullPolicy=Never --set capture.settle=5s --wait --timeout 170s
 allowed "the hook Job wrote setdrift-agent-crds" kubectl get clusterrole setdrift-agent-crds
 allowed "a run made by hand from the CronJob" kubectl -n "$ns" create job --from=cronjob/setdrift-agent-roles setdrift-agent-roles-manual

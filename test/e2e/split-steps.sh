@@ -117,6 +117,7 @@ split_container() {
       image: $split_busybox
       command: ["/bin/sh", "-c", "while [ ! -f /opt/t/ready ]; do sleep 1; done; exec /opt/t/splittest \"\$@\"", "--"]
       args: $args
+      resources: {requests: {cpu: 250m, memory: 256Mi}, limits: {cpu: 250m, memory: 256Mi}}
       volumeMounts:
         - {name: t, mountPath: /opt/t}
 YAML
@@ -182,7 +183,7 @@ YAML
 
 # split_install runs helm upgrade --install from this checkout's chart with the values every step shares, then the ones given
 split_install() {
-  helm --kube-context "$context" upgrade --install $split_release "$e2e_root/charts/setdrift-agent" -n $split_ns \
+  helm --kube-context "$context" upgrade --install $split_release "$e2e_root/charts/setdrift-agent" -n $split_ns -f "$e2e_capped_values" \
     --set image.digest="${split_agent#*@}" \
     --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$split_ins.svc:8443 \
     --set-file ingest.caBundle="$split_work/ca.pem" --set capture.settle=3s --set capture.interval=20s --set health.interval=5s \

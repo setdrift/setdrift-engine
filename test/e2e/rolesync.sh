@@ -55,13 +55,13 @@ cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_NOTICES" "$work/ctx/"
 docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/agent/Dockerfile" -t "$image" "$work/ctx" >/dev/null
 
 say "creating kind cluster $name"
-kind create cluster --name "$name" --wait 120s ${ROLESYNC_NODE:+--image "$ROLESYNC_NODE"}
+e2e_kind_create --name "$name" --wait 120s ${ROLESYNC_NODE:+--image "$ROLESYNC_NODE"}
 kind load docker-image "$image" --name "$name" >/dev/null
 kubectl create namespace $ns
 
 # install runs helm upgrade --install from this checkout's chart, writing snapshots in the pod, with a short settle so the agent's finding shows soon
 install() {
-  helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns --wait --timeout 3m \
+  helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns -f "$e2e_capped_values" --wait --timeout 3m \
     --set destination.type=dir --set image.repository=setdrift.local/agent --set image.tag=rolesync --set image.pullPolicy=Never \
     --set capture.settle=5s "$@"
 }
@@ -232,7 +232,7 @@ YAML
 kubectl wait --for=condition=established crd/fluxconfigs.clusterconfig.azure.com --timeout=60s >/dev/null
 git -C "$root" archive v0.6.1 charts/setdrift-agent | tar -x -C "$work"
 old() {
-  helm upgrade $release "$work/charts/setdrift-agent" -n $ns --timeout 3m \
+  helm upgrade $release "$work/charts/setdrift-agent" -n $ns -f "$e2e_capped_values" --timeout 3m \
     --set destination.type=dir --set image.repository=setdrift.local/agent --set image.tag=rolesync --set image.pullPolicy=Never "$@"
 }
 old || fail "the downgrade to v0.6.1 was refused"

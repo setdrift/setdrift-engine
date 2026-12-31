@@ -285,6 +285,26 @@ E2E_RESTORE=1 test/e2e/kind.sh   # then restored onto a second kind cluster and 
 test/e2e/preflight.sh aks        # or gke, eks, all
 ```
 
+Every kind cluster a test makes goes through `e2e_kind_create` in
+[e2e-lib.sh](e2e-lib.sh). It caps each node container's CPU and memory and
+takes a slot first. The host has 3 slots (`E2E_KIND_SLOTS`) of 1.2 CPUs and
+4.5 GiB each, which fit the Studio's Colima bound beside its standing
+clusters. On the Studio that's 2 for v0.7.1 gate lanes and 1 for
+foundation work. A two-node cluster splits its slot into a control plane at
+0.7 CPU and 2 GiB and a worker at 0.5 CPU and 2.5 GiB. A one-node cluster
+gets the whole slot. Each node's kubelet reserves memory so its pods end
+512 MiB (`E2E_KIND_NODE_RESERVE`) under the node's cap. A restore run takes both of its slots at once
+(`E2E_KIND_RUN_SLOTS`). A run with no free slot waits up to
+`E2E_KIND_ROOM_SECONDS` (1800). A slot frees once its run has ended and its
+cluster is gone. `E2E_KIND_CP_CPUS`, `E2E_KIND_CP_MEMORY`,
+`E2E_KIND_WORKER_CPUS` and `E2E_KIND_WORKER_MEMORY` change the caps for a
+run. Each install of the agent chart adds [capped-values.yaml](capped-values.yaml),
+so every SetDrift container's request equals its limit. `caps_test.go` flags
+a `kind create cluster` outside the wrapper (behind any wrapper too), a
+`docker run` without caps in a script or a workflow, and an agent install
+without the capped values. Until v0.7.1 tags these are warnings, and
+`E2E_CAPS_STRICT=1` makes them failures, in the scripts and in `caps_test.go`.
+
 ## AKS runs
 
 These are the per-run AKS runs, `aks.sh` or `fixture.sh azure --per-run`.

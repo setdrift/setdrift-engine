@@ -1,0 +1,12 @@
+# the values every test install of charts/setdrift-agent adds, so each SetDrift container's request equals its limit (Guaranteed QoS)
+# and a test's pods hold a known amount of the host; the limits are the chart's own, caps_test.go fails when they differ
+resources:
+  requests: {cpu: 300m, memory: 960Mi}
+  limits: {cpu: 300m, memory: 960Mi}
+gatekeeper:
+  resources:
+    requests: {cpu: 150m, memory: 576Mi}
+    limits: {cpu: 150m, memory: 576Mi}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

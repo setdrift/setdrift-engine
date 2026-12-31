@@ -25,7 +25,7 @@ e2e_traps cleanup
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
 
-kind create cluster --name "$name" --wait 120s
+e2e_kind_create --name "$name" --wait 120s
 kubectl create namespace setdrift
 kubectl create namespace shop
 kubectl -n setdrift create serviceaccount setdrift-agent

@@ -16,7 +16,7 @@
 # and its cgroup's cpu.stat, with nr_throttled and throttled_usec. A sampler reads cpu.stat and the working set once a second, for the
 # percentiles of CPU and memory
 # it also runs the count command from docs/agent/install.md on the cluster and keeps its answer with each result
-# it stays inside hard ceilings: the kind node gets SIZING_NODE_MEMORY (8g), every container at most 2Gi, the run SIZING_SECONDS (7200)
+# it stays inside hard ceilings: the kind node gets SIZING_NODE_CPUS (2.4, two slots) and SIZING_NODE_MEMORY (8g), every container at most 2Gi, the run SIZING_SECONDS (7200)
 # the first OOMKill or snapshot not sent stops the run, nothing is retried with more. Needs docker, kind, kubectl, helm, jq, python3 and go;
 # it touches no cluster but the one it makes
 # shellcheck disable=SC2016 # the jq programs keep their own $ variables in single quotes
@@ -158,9 +158,9 @@ printf 'FROM gcr.io/distroless/static-debian12:nonroot\nCOPY splittest /splittes
 docker build -q --platform "linux/$arch" -t "$img/splittest:$tag" "$work/splittest" >/dev/null
 
 say "creating kind cluster $name"
-kind create cluster --name "$name" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} >/dev/null 2>&1
+# the one node holds the sizing mix, the agent and the gatekeeper, so it gets more than e2e_kind_create's default control plane
+E2E_KIND_CP_CPUS=${SIZING_NODE_CPUS:-2.4} E2E_KIND_CP_MEMORY=${SIZING_NODE_MEMORY:-8g} e2e_kind_create --name "$name" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} >/dev/null 2>&1
 node=$name-control-plane
-docker update --memory "${SIZING_NODE_MEMORY:-8g}" --memory-swap "${SIZING_NODE_MEMORY:-8g}" "$node" >/dev/null
 until_ok 180 k wait --for=condition=Ready "node/$node" --timeout=5s
 kind load docker-image --name "$name" "$img/agent:$tag" "$img/gatekeeper:$tag" "$img/splittest:$tag" >/dev/null 2>&1
 pod_cidr=$(k get node "$node" -o jsonpath='{.spec.podCIDR}')

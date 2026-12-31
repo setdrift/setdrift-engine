@@ -106,11 +106,12 @@ for image in "${kind_images[@]}"; do pull_image "$image"; done
 say "creating kind cluster $name, one control plane and one worker"
 kind_config=$work/kind.yaml
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n' >"$kind_config"
-phase create kind create cluster --name "$name" --config "$kind_config" --kubeconfig "$work/kubeconfig" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} --wait 120s
+# a restore run takes the slots of both clusters at once, so two restore runs never each hold one and wait for another
+E2E_KIND_RUN_SLOTS=${E2E_RESTORE:+2} phase create e2e_kind_create --name "$name" --config "$kind_config" --kubeconfig "$work/kubeconfig" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} --wait 120s
 # checking if the run restores, if so the target is created now in the background, while the source is populated
 if [[ -n ${E2E_RESTORE:-} ]]; then
   say "creating kind cluster $restore_name in the background, the restore target"
-  kind create cluster --name "$restore_name" --config "$kind_config" --kubeconfig "$work/kubeconfig-restore" \
+  e2e_kind_create --name "$restore_name" --config "$kind_config" --kubeconfig "$work/kubeconfig-restore" \
     ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} --wait 120s >"$e2e_keep/create-restore.log" 2>&1 &
   restore_pid=$!
 fi

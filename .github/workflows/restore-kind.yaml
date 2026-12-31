@@ -73,8 +73,17 @@ jobs:
           key: e2e-inputs-${{ hashFiles('test/e2e/inputs.sha256') }}
       - name: Restore on kind
         if: steps.diff.outputs.run == 'true'
+        # a hosted runner has 4 CPUs and 16 GiB to itself, not the Studio's shared bound, so its 2 slots, one a cluster, are sized to it;
+        # at the Studio's 1.2-CPU slots the round trip ran 19 of its 20 minutes
         env:
           KIND_NODE_IMAGE: ${{ matrix.image }}
+          E2E_KIND_SLOTS: "2"
+          E2E_KIND_SLOT_CPUS: "2"
+          E2E_KIND_SLOT_MEMORY: 6g
+          E2E_KIND_CP_CPUS: "1.25"
+          E2E_KIND_CP_MEMORY: 3g
+          E2E_KIND_WORKER_CPUS: "0.75"
+          E2E_KIND_WORKER_MEMORY: 3g
         run: E2E_RESTORE=1 test/e2e/kind.sh
       # the values come from the fixtures and populate.sh, each as written and base64 encoded, and grep prints only file names, never a value
       - name: Scan the export for Secret values

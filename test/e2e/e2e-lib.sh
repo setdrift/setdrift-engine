@@ -22,6 +22,9 @@ e2e_eso_chart_version=2.15.0
 e2e_probe_image=registry.k8s.io/e2e-test-images/busybox:1.36.1-1
 e2e_inputs=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/inputs
 e2e_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# the values every test install of charts/setdrift-agent adds, each SetDrift container's request equal to its limit
+# shellcheck disable=SC2034 # read by split.sh, split-steps.sh and agent.sh
+e2e_capped_values=$e2e_lib_dir/capped-values.yaml
 
 # the errors no retry can fix, checked before any class, so a run fails at once with the full error instead of waiting out its deadline
 e2e_fatal='QuotaExceeded|exceeds? (the )?quota|quota exceeded|RequestDisallowedByPolicy|disallowed by policy|ZONE_RESOURCE_POOL_EXHAUSTED|SkuNotAvailable|AllocationFailed|OverconstrainedAllocationRequest|AuthorizationFailed|InvalidAuthenticationToken|ExpiredToken|InvalidClientTokenId|AccessDenied|PERMISSION_DENIED|AADSTS|refresh token has expired|You must be logged in|Please run .az login|admission webhook .* denied the request'
@@ -408,6 +411,276 @@ e2e_unlock() {
     rm -rf "$e2e_lock_dir"
   fi
   e2e_lock_dir=""
+}
+
+# every test kind cluster is made by e2e_kind_create, which caps each node container's CPU and memory, so a test never races another for the host
+# the host holds E2E_KIND_SLOTS (3) slots, each E2E_KIND_SLOT_CPUS (1.2) CPUs and E2E_KIND_SLOT_MEMORY (4.5g): on the Studio, 2 for v0.7.1 gate lanes
+# and 1 for foundation work; the Colima VM's containers are bound at 5.5 CPUs and 22400Mi, its standing clusters capped at 1.8 CPUs and 7.6 GiB,
+# so three slots take 3.6 CPUs and 13.5 GiB of the 3.7 and 14.3 GiB left
+# a cluster takes the slots its caps need, most one; a slot is held while the run that took it lives, or while its cluster is still up
+# the caps per node come from kind.sh runs on the Studio (12-31, docker stats every few seconds): a worker peaked at 1.9 GiB under its cap,
+# a control plane at 1.6 GiB, both near 0.2 CPUs on average with peaks near 2; the caps are the peak x 1.25 at least, the x 1.15 more
+# the rule adds doesnt fit three slots in the bound; CPU only slows a node, so it is sized for the average with room;
+# a one-node cluster gets the whole slot, Istio's peaked at 1.1 GiB and sd-access's at 790 MiB
+# a call sets the caps for itself with the variables named
+e2e_kind_defaults() {
+  local one=${1:-}
+  e2e_kind_slot_cpus=${E2E_KIND_SLOT_CPUS:-1.2}
+  e2e_kind_slot_memory=${E2E_KIND_SLOT_MEMORY:-4.5g}
+  e2e_kind_slots=${E2E_KIND_SLOTS:-3}
+  e2e_kind_slots_dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/kind-slots
+  if [[ -n $one ]]; then
+    e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-$e2e_kind_slot_cpus}
+    e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-$e2e_kind_slot_memory}
+  else
+    e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-0.7}
+    e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-2g}
+  fi
+  e2e_kind_worker_cpus=${E2E_KIND_WORKER_CPUS:-0.5}
+  e2e_kind_worker_memory=${E2E_KIND_WORKER_MEMORY:-2.5g}
+}
+
+# e2e_bytes takes a size like 512m, 2g, 2560m, 1.5GiB or a byte count and prints it in bytes
+e2e_bytes() {
+  awk -v s="$1" 'BEGIN {
+    n = s + 0; u = tolower(s); sub(/^[0-9.]+/, "", u); sub(/i?b$/, "", u)
+    f = (u == "" ? 1 : u == "k" ? 1024 : u == "m" ? 1048576 : u == "g" ? 1073741824 : -1)
+    if (f < 0 || n <= 0) exit 1
+    printf "%.0f\n", n * f }'
+}
+
+# e2e_nanocpus takes a CPU count like 1.5 and prints it in the billionths docker counts in
+e2e_nanocpus() { awk -v c="$1" 'BEGIN { if (c + 0 <= 0) exit 1; printf "%.0f\n", c * 1e9 }'; }
+
+# e2e_kind_slots_dir is the folder of the slots, one folder each, slot-1 to slot-N, with the pid of the run that holds it and the cluster it holds
+# e2e_kind_defaults sets it, read when a cluster is made, like e2e_lock's folder
+
+# e2e_kind_slot_held takes a slot folder and succeeds when it is held: its run lives, its cluster is still up, or it was made in the last e2e_lock_grace seconds
+e2e_kind_slot_held() {
+  local pid cluster mt
+  [[ -d $1 ]] || return 1
+  pid=$(cat "$1/pid" 2>/dev/null || true)
+  cluster=$(cat "$1/cluster" 2>/dev/null || true)
+  [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null && return 0
+  [[ -n $cluster && -n $(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$cluster" 2>/dev/null) ]] && return 0
+  if [[ -z $pid ]]; then
+    mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0)
+    (($(date +%s) - mt < e2e_lock_grace)) && return 0
+  fi
+  return 1
+}
+
+# e2e_kind_mutex takes the short lock every slot change holds, and takes over one whose run has ended
+# a takeover holds .mutex.takeover, made by one e2e_mkdir_once, and reads the holder again under it, so of two takers of a stale lock
+# only one moves it away and makes the new one; a .takeover left by a taker that died is renamed away by one taker, then retried
+e2e_kind_mutex() {
+  local m=$e2e_kind_slots_dir/.mutex t holder
+  t=$m.takeover
+  mkdir -p "$e2e_kind_slots_dir"
+  if e2e_mkdir_once "$m"; then e2e_lock_pid "$m"; return 0; fi
+  holder=$(e2e_lock_holder "$m")
+  e2e_lock_alive "$holder" && return 1
+  # E2E_KIND_MUTEX_PAUSE holds the window between reading the holder dead and taking over open, for the race test
+  [[ -z ${E2E_KIND_MUTEX_PAUSE:-} ]] || sleep "$E2E_KIND_MUTEX_PAUSE"
+  if ! e2e_mkdir_once "$t"; then
+    holder=$(e2e_lock_holder "$t")
+    if ! e2e_lock_alive "$holder" && mv "$t" "$t.stale.$$" 2>/dev/null; then rm -rf "$t.stale.$$"; fi
+    return 1
+  fi
+  e2e_lock_pid "$t"
+  # another taker may have finished a takeover first
+  holder=$(e2e_lock_holder "$m")
+  if e2e_lock_alive "$holder"; then rm -rf "$t"; return 1; fi
+  if mv "$m" "$m.stale.$$" 2>/dev/null; then rm -rf "$m.stale.$$"; fi
+  if ! e2e_mkdir_once "$m"; then rm -rf "$t"; return 1; fi
+  # the pid goes in before the takeover folder goes, so no reader finds the new lock without either
+  e2e_lock_pid "$m"
+  rm -rf "$t"
+}
+e2e_kind_unmutex() { [[ $(cat "$e2e_kind_slots_dir/.mutex/pid" 2>/dev/null) == "$$" ]] && rm -rf "$e2e_kind_slots_dir/.mutex"; return 0; }
+
+# e2e_kind_take takes a cluster name, the slots it needs and the slots the run wants in all, and holds them all or none
+# slots the run already took and hasnt given a cluster count first, so a restore run takes both of its slots at its first create
+# it prints why not when it cant
+e2e_kind_take() {
+  local cl=$1 need=$2 want=$3 i d mine="" free="" n=0 take
+  for ((i = 1; i <= e2e_kind_slots; i++)); do
+    d=$e2e_kind_slots_dir/slot-$i
+    if e2e_kind_slot_held "$d"; then
+      [[ $(cat "$d/pid" 2>/dev/null) == "$$" && ! -s $d/cluster ]] && mine+=" $d"
+    else
+      free+=" $d"
+    fi
+  done
+  for d in $mine; do n=$((n + 1)); done
+  take=$((want > need ? want : need))
+  take=$((take - n))
+  ((take < 0)) && take=0
+  if (($(wc -w <<<"$free") < take)); then
+    echo "$(($(wc -w <<<"$free"))) of $e2e_kind_slots slots free, it needs $take more"
+    return 1
+  fi
+  for d in $free; do
+    ((take > 0)) || break
+    rm -rf "$d"
+    mkdir -p "$d"
+    e2e_lock_pid "$d"
+    mine+=" $d"
+    take=$((take - 1))
+  done
+  n=0
+  for d in $mine; do
+    ((n < need)) || break
+    echo "$cl" >"$d/cluster"
+    n=$((n + 1))
+  done
+}
+
+# e2e_kind_cap takes a cluster name and caps each of its node containers not capped yet, the control plane by its role label
+e2e_kind_cap() {
+  local n role c m
+  for n in $(docker ps -q --filter "label=io.x-k8s.kind.cluster=$1"); do
+    read -r c m role < <(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{index .Config.Labels "io.x-k8s.kind.role"}}' "$n")
+    ((c > 0 && m > 0)) && continue
+    if [[ $role == control-plane ]]; then
+      docker update --cpus "$e2e_kind_cp_cpus" --memory "$e2e_kind_cp_memory" --memory-swap "$e2e_kind_cp_memory" "$n" >/dev/null || return 1
+    else
+      docker update --cpus "$e2e_kind_worker_cpus" --memory "$e2e_kind_worker_memory" --memory-swap "$e2e_kind_worker_memory" "$n" >/dev/null || return 1
+    fi
+  done
+}
+
+# e2e_kind_reserve takes a cluster name and sets each node's kubelet system-reserved memory, so the pods' allocatable, and the cgroup kubelet
+# holds them in, ends E2E_KIND_NODE_RESERVE (512m) under the node's cap; kubelet reads the VM's memory as the node's, so without it the scheduler
+# packs pods past the cap and the kernel kills in the node, kubelet or etcd as likely as a pod; with it the pods run out first
+e2e_kind_reserve() {
+  local n total cap role reserve mi
+  total=$(docker info --format '{{.MemTotal}}' 2>/dev/null) || return 1
+  [[ $total =~ ^[0-9]+$ ]] || return 1
+  reserve=$(e2e_bytes "${E2E_KIND_NODE_RESERVE:-512m}") || return 1
+  for n in $(docker ps -q --filter "label=io.x-k8s.kind.cluster=$1"); do
+    read -r _ cap role < <(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{index .Config.Labels "io.x-k8s.kind.role"}}' "$n")
+    ((cap > reserve && total > cap)) || return 1
+    mi=$(((total - cap + reserve) / 1048576))
+    # kubelet restarts with it and is healthy again in a few seconds; the pods keep running through it
+    docker exec "$n" sh -c 'f=/var/lib/kubelet/config.yaml
+      grep -q "^systemReserved:" "$f" || printf "systemReserved:\n  memory: %sMi\n" "$1" >>"$f"
+      systemctl restart kubelet
+      i=0
+      until curl -sf http://127.0.0.1:10248/healthz >/dev/null; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' sh "$mi" || return 1
+  done
+}
+
+# e2e_kind_capped takes a cluster name and succeeds when it has nodes and every one has a CPU and a memory cap, with no swap past it
+e2e_kind_capped() {
+  local n c m s any=""
+  for n in $(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$1"); do
+    read -r c m s < <(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$n")
+    ((c > 0 && m > 0 && s == m)) || return 1
+    any=1
+  done
+  [[ -n $any ]]
+}
+
+# E2E_CAPS_STRICT=1 makes an uncapped node or a pod that isn't Guaranteed fail the run, and caps_test.go fail on what it finds;
+# until v0.7.1 tags they are warnings, so gate pull requests open now aren't turned red, then the default turns strict
+e2e_caps_strict=${E2E_CAPS_STRICT:-}
+[[ $e2e_caps_strict == 1 ]] || e2e_caps_strict=""
+
+# e2e_caps_check takes a description and a check, e2e_guaranteed or e2e_kind_capped, and runs it through the caller's check when strict,
+# else prints a warning when it fails
+e2e_caps_check() {
+  local what=$1 out
+  shift
+  if [[ -n $e2e_caps_strict ]]; then check "$what" "$@"; return; fi
+  out=$("$@" 2>&1) || say "WARNING, not yet a failure: $what: ${out:-it failed}"
+  return 0
+}
+
+# e2e_guaranteed takes a context and namespaces and succeeds when they have pods and every one is Guaranteed,
+# the QoS class the API server gives a pod only when each container's CPU and memory requests equal its limits; it prints the others
+e2e_guaranteed() {
+  local ctx=$1 ns out bad="" any=""
+  shift
+  for ns in "$@"; do
+    out=$(kubectl --context "$ctx" --request-timeout=60s -n "$ns" get pods -o jsonpath='{range .items[*]}{.metadata.name} {.status.qosClass}{"\n"}{end}') || return 1
+    [[ -n $out ]] && any=1
+    bad+=$(awk -v ns="$ns" '$2 != "Guaranteed" {printf "%s/%s is %s\n", ns, $1, $2}' <<<"$out")
+  done
+  [[ -n $bad ]] && printf '%s\n' "$bad"
+  [[ -n $any && -z $bad ]]
+}
+
+# e2e_kind_create takes the arguments of kind create cluster, which must name the cluster with --name, and makes it with every node capped
+# it takes the slots the caps need first, all at once, E2E_KIND_RUN_SLOTS of them when the run makes more than one cluster, like a restore run,
+# waiting up to E2E_KIND_ROOM_SECONDS (1800) for them, and fails at once when the caps need more slots than the host has
+# kind create runs in the foreground, so ctrl-c stops it, while a helper caps each node the moment its container appears
+# its messages go to stderr, which callers keep when they hide the output of kind
+e2e_kind_create() {
+  local kname="" kconfig="" a prev="" cps=0 workers=0 need_c need_m slot_c slot_m need deadline why said="" rc=0 capper
+  for a in "$@"; do
+    [[ $prev == --name ]] && kname=$a
+    [[ $prev == --config ]] && kconfig=$a
+    prev=$a
+  done
+  [[ -n $kname ]] || { say "e2e_kind_create needs --name" >&2; return 1; }
+  if [[ -n $kconfig ]]; then
+    cps=$(grep -cE '^[[:space:]]*-[[:space:]]*role:[[:space:]]*control-plane' "$kconfig" || true)
+    workers=$(grep -cE '^[[:space:]]*-[[:space:]]*role:[[:space:]]*worker' "$kconfig" || true)
+  fi
+  ((cps + workers > 0)) || cps=1
+  if ((cps + workers == 1)); then e2e_kind_defaults one; else e2e_kind_defaults; fi
+  need_c=$((cps * $(e2e_nanocpus "$e2e_kind_cp_cpus") + workers * $(e2e_nanocpus "$e2e_kind_worker_cpus")))
+  need_m=$((cps * $(e2e_bytes "$e2e_kind_cp_memory") + workers * $(e2e_bytes "$e2e_kind_worker_memory")))
+  slot_c=$(e2e_nanocpus "$e2e_kind_slot_cpus")
+  slot_m=$(e2e_bytes "$e2e_kind_slot_memory")
+  need=$(((need_c + slot_c - 1) / slot_c))
+  (((need_m + slot_m - 1) / slot_m > need)) && need=$(((need_m + slot_m - 1) / slot_m))
+  if ((need > e2e_kind_slots || ${E2E_KIND_RUN_SLOTS:-0} > e2e_kind_slots)); then
+    say "REFUSED: kind cluster $kname needs $need of the $e2e_kind_slots slots, run ${E2E_KIND_RUN_SLOTS:-$need}, more than the host has" >&2
+    return 1
+  fi
+  deadline=$(($(date +%s) + ${E2E_KIND_ROOM_SECONDS:-1800}))
+  while :; do
+    if e2e_kind_mutex; then
+      why=$(e2e_kind_take "$kname" "$need" "${E2E_KIND_RUN_SLOTS:-$need}") && { e2e_kind_unmutex; break; }
+      e2e_kind_unmutex
+    else
+      why="another run is taking slots"
+    fi
+    if (($(date +%s) >= deadline)); then
+      say "no slot for kind cluster $kname after ${E2E_KIND_ROOM_SECONDS:-1800}s: $why" >&2
+      return 1
+    fi
+    [[ -n $said ]] || say "waiting for a slot for kind cluster $kname: $why" >&2
+    said=1
+    sleep 15
+  done
+  # the helper ends when told, or when the run is gone
+  (while kill -0 $$ 2>/dev/null; do e2e_kind_cap "$kname" >/dev/null 2>&1 || true; sleep 1; done) &
+  capper=$!
+  kind create cluster "$@" || rc=$?
+  kill "$capper" 2>/dev/null
+  wait "$capper" 2>/dev/null || true
+  if ((rc == 0)); then
+    if ! { e2e_kind_cap "$kname" && e2e_kind_capped "$kname"; }; then
+      if [[ -n $e2e_caps_strict ]]; then
+        say "REFUSED: kind cluster $kname: a node couldnt be capped" >&2
+        rc=1
+      else
+        say "WARNING, not yet a failure: kind cluster $kname: a node couldnt be capped" >&2
+      fi
+    fi
+    if ((rc == 0)) && ! e2e_kind_reserve "$kname"; then
+      if [[ -n $e2e_caps_strict ]]; then
+        say "REFUSED: kind cluster $kname: a node's kubelet reserve couldnt be set" >&2
+        rc=1
+      else
+        say "WARNING, not yet a failure: kind cluster $kname: a node's kubelet reserve couldnt be set" >&2
+      fi
+    fi
+  fi
+  return "$rc"
 }
 
 # e2e_claim takes a run id, a cloud and a cluster name, and says the cluster is this run's, so the backstop doesnt alarm on it
