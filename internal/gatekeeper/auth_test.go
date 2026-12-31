@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"setdrift.io/setdrift-engine/pkg/agentconformance"
@@ -150,6 +151,8 @@ func mustJSON(v any) []byte {
 
 // check that the collector's token passes, and every other token is refused for its own reason
 func TestVerify(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	v := testVerifier(t)
 	ec := clusterKey()
 	es := map[string]any{"alg": "ES256", "kid": "cluster-1"}
@@ -199,6 +202,8 @@ func TestVerify(t *testing.T) {
 
 // check RSA and the larger curves, and that a short RSA key or a file without keys is no key set
 func TestVerifyKeyKinds(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jwks.json")
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -252,6 +257,8 @@ func TestVerifyKeyKinds(t *testing.T) {
 
 // check an EC key parses to the same key, with its coordinates padded or not, and a point off the curve, at infinity or too big for it gives no key
 func TestECKeyParse(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	// generating P-256 keys until one has an X under 32 bytes, so the JWK with its leading zero cut still parses as the padded one does
 	var key *ecdsa.PrivateKey
 	for key == nil {
@@ -290,6 +297,8 @@ func TestECKeyParse(t *testing.T) {
 
 // check that keys the chart replaces are used without a restart, and a file that cant be read keeps the last good keys
 func TestVerifyFollowsNewKeys(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	v := testVerifier(t)
 	next, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	rotated := "Bearer " + mint(t, next, map[string]any{"alg": "ES256", "kid": "cluster-2"}, claimsNow(nil))
@@ -315,6 +324,8 @@ func TestVerifyFollowsNewKeys(t *testing.T) {
 // check that a submit without the collector's token is refused before its read: no lockdown even for a body that breaks the contract, nothing at ingest,
 // and a locked-down gatekeeper tells a stranger nothing about the lockdown
 func TestForgedSubmit(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, clean := shot(t, nil)

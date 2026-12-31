@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,10 +17,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,15 +73,79 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 	skew := &atomic.Int64{}
 	g := &Gate{Now: func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, Auth: testVerifier(t), Buffer: buf, Store: &uplink.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
 		Version: "v0.1.0-test", Log: log}
-	g.Uplink = &uplink.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
+	up := &uplink.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		Version: "v0.1.0-test", Log: log, Buffered: g.Pending,
 		HasCredential: func(s string) bool { return contract.Detect(s) != "" }, Now: g.Now}
+	g.Uplink = up
+	// the uplink's TLS connections are closed in the cleanup, before the fake ingest's, so none closes itself after the test, reading crypto randomness the next test has set
+	t.Cleanup(up.CloseIdleConnections)
 	if err := g.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(g.Handler())
 	t.Cleanup(srv.Close)
 	return &rig{t: t, fake: fake, gate: g, server: srv, dir: dir, log: logs, skew: skew}
+}
+
+// seed gives back the test's own seed for cryptotest.SetGlobalRandom, from its name, so each test's keys differ from another's and are the same every run
+func seed(t *testing.T) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(t.Name()))
+	return h.Sum64()
+}
+
+// settled fails the test if a goroutine it started still runs once its cleanups are done, a server, client or connection left open
+// call it right after cryptotest.SetGlobalRandom, so it runs after the test's other cleanups and before the randomness is put back
+// a goroutine left running past the test races the next test's SetGlobalRandom, as a TLS connection closing itself does
+func settled(t *testing.T) {
+	t.Helper()
+	before := goroutines()
+	t.Cleanup(func() {
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		for {
+			var left []string
+			for id, stack := range goroutines() {
+				if _, ok := before[id]; !ok {
+					left = append(left, stack)
+				}
+			}
+			if len(left) == 0 {
+				return
+			}
+			select {
+			case <-tick.C:
+			case <-deadline.C:
+				sort.Strings(left)
+				t.Errorf("%d goroutines the test started still run after it:\n%s", len(left), strings.Join(left, "\n\n"))
+				return
+			}
+		}
+	})
+}
+
+// goroutines gives back every goroutine's stack by its id, the one calling it left out
+func goroutines() map[string]string {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	out := map[string]string{}
+	for i, g := range strings.Split(string(buf), "\n\n") {
+		if i == 0 {
+			continue
+		}
+		id, _, _ := strings.Cut(strings.TrimPrefix(g, "goroutine "), " ")
+		out[id] = g
+	}
+	return out
 }
 
 // shot gives back a collector's snapshot body with a new id, sealed with a throwaway key's chain as the collector does, after mut changed it
@@ -151,7 +218,7 @@ func (r *rig) send(body []byte, authorization string) *http.Response {
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := r.server.Client().Do(req)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -166,7 +233,7 @@ func (r *rig) ahead(d time.Duration) { r.skew.Add(int64(d)) }
 // status reads the readiness probe's endpoint
 func (r *rig) status() (int, string) {
 	r.t.Helper()
-	res, err := http.Get(r.server.URL + PathStatus)
+	res, err := r.server.Client().Get(r.server.URL + PathStatus)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -193,6 +260,8 @@ func (r *rig) received() []*snapshotv1alpha1.Snapshot {
 
 // check that a snapshot posted without a Content-Length, chunked, is read whole and forwarded, the buffer is sized from the length only when theres one
 func TestChunkedSubmit(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, body := shot(t, nil)
@@ -201,7 +270,7 @@ func TestChunkedSubmit(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+collectorToken(t))
-	res, err := http.DefaultClient.Do(req)
+	res, err := r.server.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +298,8 @@ func TestContentLengthHeldToLimit(t *testing.T) {
 
 // check that a body of one byte past the compressed limit is read to that byte and locks down as too large, not as a cut-off snapshot
 func TestBodyOnePastLimit(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	if code, _ := r.post(make([]byte, contract.MaxCompressed+1)); code != http.StatusLocked {
@@ -241,6 +312,8 @@ func TestBodyOnePastLimit(t *testing.T) {
 
 // check that clean snapshots are forwarded, signed with the gatekeeper's key and chained by the gatekeeper, not the collector
 func TestForwardsAndChains(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	id1, b1 := shot(t, nil)
@@ -280,6 +353,8 @@ func TestForwardsAndChains(t *testing.T) {
 // check the lockdown: a planted credential stops everything, the pod's status names the rule and the place and never the value,
 // ingest gets nothing but a health line with the rule code, and it holds across a restart until its acknowledged
 func TestLockdownAndAcknowledge(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -357,6 +432,8 @@ func TestLockdownAndAcknowledge(t *testing.T) {
 
 // check that an acknowledgment still works when the lockdown record went with the pod, as on an emptyDir
 func TestAcknowledgeWithoutRecord(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, bad := shot(t, planted)
@@ -372,6 +449,8 @@ func TestAcknowledgeWithoutRecord(t *testing.T) {
 
 // check each contract deviation the task names over the wire: an extra field and an oversized object
 func TestDeviationsLockDown(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	for name, mut := range map[string]func(*snapshotv1alpha1.Snapshot){
 		"extra field": func(s *snapshotv1alpha1.Snapshot) {
 			s.Resources[0].ManifestJson = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"},"smuggled":"x"}`
@@ -405,6 +484,8 @@ func TestDeviationsLockDown(t *testing.T) {
 
 // check that a snapshot whose check reads all it may is answered with try again later and never locks down, and the next snapshot that fits is forwarded
 func TestCheckReadNotLockdown(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, big := shot(t, func(s *snapshotv1alpha1.Snapshot) {
@@ -426,6 +507,8 @@ func TestCheckReadNotLockdown(t *testing.T) {
 
 // check that a check that reads all it may answers with a Retry-After and says why in the health the gatekeeper reports, so SetDrift shows why no snapshot arrives
 func TestCheckReadSaysWhy(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, big := shot(t, func(s *snapshotv1alpha1.Snapshot) {
@@ -444,6 +527,8 @@ func TestCheckReadSaysWhy(t *testing.T) {
 
 // check that a body that passed its check and is waiting for ingest is sent on the collector's next try without being checked again, and that a try after it was delivered is answered delivered and never sent twice
 func TestPassedNotCheckedAgain(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	// a first snapshot enrolls
@@ -478,6 +563,8 @@ func TestPassedNotCheckedAgain(t *testing.T) {
 
 // check that a snapshot the prescan finds too costly to check is refused for good, never locks down, says why in health without the place, and the next snapshot goes through
 func TestCostlyRefusedNotLockdown(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, costly := shot(t, func(s *snapshotv1alpha1.Snapshot) {
@@ -507,6 +594,8 @@ func TestCostlyRefusedNotLockdown(t *testing.T) {
 
 // check that a snapshot naming another cluster than the first one locks down
 func TestFingerprintPinned(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -533,6 +622,8 @@ func TestFingerprintPinned(t *testing.T) {
 
 // check that after a restart nothing is sealed or sent until ingest has answered this run, so a cluster back from zero nodes sends only once its link is proven
 func TestSealsNothingUntilIngestAnswers(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -566,6 +657,8 @@ func TestSealsNothingUntilIngestAnswers(t *testing.T) {
 
 // check that a restarted gatekeeper's first tick, which run makes once its listening, reports to ingest, so the cluster shows as back at once
 func TestReportsHealthOnStart(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -593,6 +686,8 @@ func TestReportsHealthOnStart(t *testing.T) {
 
 // check that while ingest is down the sealed snapshot waits, and that a retry, a restart and a newer snapshot all keep the chain whole
 func TestIngestDownKeepsTheChain(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -642,6 +737,8 @@ func TestIngestDownKeepsTheChain(t *testing.T) {
 // check the soak's catch-up: ingest's 429 with a Retry-After holds the gatekeeper off ingest that long, and the collector is told so
 // nothing reaches ingest or is checked while its held, nothing is dropped, and the held snapshot goes first once the wait is over
 func TestRetryAfterHoldsOffIngest(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, b1 := shot(t, nil)
@@ -687,6 +784,8 @@ func TestRetryAfterHoldsOffIngest(t *testing.T) {
 
 // check that without a Retry-After the gatekeeper backs off on its own, doubling with jitter up to its most, and that a delivery resets it
 func TestBackoffWithoutRetryAfter(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, b1 := shot(t, nil)
@@ -721,6 +820,8 @@ func TestBackoffWithoutRetryAfter(t *testing.T) {
 
 // check that sealed snapshots the single agent left in the buffer, from before the topology changed, go to ingest first and in order
 func TestSendsWhatTheSingleAgentLeft(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -754,6 +855,8 @@ func TestSendsWhatTheSingleAgentLeft(t *testing.T) {
 
 // check that a lockdown record that cant be read keeps the gatekeeper closed
 func TestUnreadableRecordStaysClosed(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "gate"), 0o700); err != nil {
@@ -834,6 +937,8 @@ func TestLoadLockAfterUpgrade(t *testing.T) {
 
 // check a lockdown record names the contract that wrote it, so a later gatekeeper can tell schema skew from its own lockdown
 func TestLockdownRecordsContract(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -852,6 +957,8 @@ func TestLockdownRecordsContract(t *testing.T) {
 
 // check a lockdown cleared at start is said once in health, then health goes back to saying nothing
 func TestClearedLockdownInHealth(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "gate"), 0o700); err != nil {
@@ -889,6 +996,8 @@ func TestClearedLockdownInHealth(t *testing.T) {
 
 // check that after a restart an identity refusal on any route is renewed at the collector's next try, with no tick
 func TestRefusedCertificateRenews(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		for _, route := range []struct{ health, snapshots bool }{{true, false}, {false, true}, {true, true}} {
 			fake := agentconformance.New(t, "acme-token", time.Hour)
@@ -928,6 +1037,8 @@ func TestRefusedCertificateRenews(t *testing.T) {
 
 // check that a renewal that fails while the certificate still works is logged and the snapshot still goes out
 func TestSendsWhileRenewalFails(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -948,6 +1059,8 @@ func TestSendsWhileRenewalFails(t *testing.T) {
 
 // check that a report ingest doesnt take before the first send holds the gatekeeper off, for as long as ingest asked and at least its own backoff
 func TestHealthRefusalHoldsOffIngest(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	for _, c := range []struct {
 		code       int
 		retryAfter string

@@ -537,6 +537,19 @@ func (in *Ingest) client(mutual bool) *http.Client {
 	return *c
 }
 
+// CloseIdleConnections closes the connections both clients keep between requests, for a caller done with ingest
+// it closes them now, in the caller, so no connection is left to close itself after the caller has moved on
+func (in *Ingest) CloseIdleConnections() {
+	in.mu.Lock()
+	plain, mutual := in.plain, in.mutual
+	in.mu.Unlock()
+	for _, c := range []*http.Client{plain, mutual} {
+		if c != nil {
+			c.CloseIdleConnections()
+		}
+	}
+}
+
 // newClient builds one of ingest's clients, it follows no redirect and has no overall timeout, each request has its context's
 func (in *Ingest) newClient(mutual bool) *http.Client {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: in.RootCAs}
