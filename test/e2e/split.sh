@@ -92,6 +92,25 @@ collector_stopped() {
     jq -e --arg m "$1" '[.items[].status.containerStatuses[]? | (.lastState.terminated.message // "") + (.state.terminated.message // "")] | any(contains($m))'
 }
 
+# bare_refused tells if the tokens policy refuses a bare pod that runs as the collector's ServiceAccount, with the chart's own image, a server dry run makes nothing
+bare_refused() {
+  local out
+  if out=$(k -n $ns run bare --image="$img/agent:$tag" --restart=Never --dry-run=server --overrides="{\"spec\":{\"serviceAccountName\":\"$release\"}}" 2>&1); then return 1; fi
+  grep -q "ValidatingAdmissionPolicy '$release-tokens'.*runs as a SetDrift ServiceAccount" <<<"$out"
+}
+# crafted_apply makes the pod in the file given, the tokens policy refuses one as the collector's ServiceAccount,
+# so its binding is lifted only until the pod is admitted and then put back, the exec policy stays on
+crafted_apply() {
+  local rc=0
+  k get validatingadmissionpolicybinding $release-tokens -o json |
+    jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields)' >"$work/binding.json"
+  k delete validatingadmissionpolicybinding $release-tokens >/dev/null
+  # the API server drops a deleted binding a moment later
+  until_ok 60 k -n $ns apply -f "$1" || rc=1
+  k create -f "$work/binding.json" >/dev/null
+  return "$rc"
+}
+
 # crafted runs splittest as a pod with the collector's labels, so the cluster's policies treat it as the collector, and prints its output
 # CRAFTED_AS says whose token for the gatekeeper it carries: collector (the default) runs as the collector's ServiceAccount, a collector gone wrong;
 # other runs as the namespace's default ServiceAccount with a token made for the gatekeeper; stranger carries no token
@@ -100,7 +119,7 @@ crafted() {
   [ "$as" = collector ] && sa=$release
   [ "$as" = stranger ] && token=false
   args=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
-  k -n $ns apply -f - >/dev/null <<YAML
+  cat >"$work/crafted.yaml" <<YAML
 apiVersion: v1
 kind: Pod
 metadata:
@@ -128,18 +147,18 @@ spec:
         sources:
 $(if $token; then echo "          - serviceAccountToken: {audience: setdrift-gatekeeper, expirationSeconds: 600, path: token}"; else echo "          - downwardAPI: {items: [{path: none, fieldRef: {fieldPath: metadata.name}}]}"; fi)
 YAML
+  if [ "$as" = collector ]; then crafted_apply "$work/crafted.yaml"; else k -n $ns apply -f "$work/crafted.yaml" >/dev/null; fi
   until_ok 120 sh -c "kubectl --request-timeout=60s -n $ns get pod $pod -o jsonpath='{.status.phase}' | grep -Eq 'Succeeded|Failed'" || true
   k -n $ns logs "$pod"
   k -n $ns delete pod "$pod" --wait=false >/dev/null
 }
 
 # install runs helm upgrade --install with the values every step shares, then the ones given
-# accessPolicies is off since the crafted pods run as the collector's ServiceAccount, which the tokens policy refuses, accesspolicies.sh tests the policies
 install() {
   helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns \
     --set image.repository=$img/agent --set image.tag="$tag" --set image.pullPolicy=Never \
     --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag="$tag" --set gatekeeper.image.digest= --set gatekeeper.image.pullPolicy=Never \
-    --set accessPolicies.enabled=false --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
+    --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
     --set-file ingest.caBundle="$work/ca.pem" --set capture.settle=3s --set capture.interval=20s --set health.interval=5s \
     --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$pod_cidr}" --set-file gatekeeper.serviceAccountKeys="$work/keys.json" "$@" >/dev/null
 }
@@ -178,7 +197,7 @@ docker exec -i "$node" sh -c 'cat > /etc/cni/net.d/10-kindnet.conflist' <<CNI
  {"type":"portmap","capabilities":{"portMappings":true}}]}
 CNI
 until_ok 120 k wait --for=condition=Ready "node/$node" --timeout=5s
-kind load docker-image --name "$name" $img/agent:$tag $img/gatekeeper:$tag $img/splittest:$tag >/dev/null 2>&1
+kind load docker-image --name "$name" "$img/agent:$tag" "$img/gatekeeper:$tag" "$img/splittest:$tag" >/dev/null 2>&1
 pod_subnet=$(k -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | awk '/podSubnet/ {print $2}')
 fingerprint=$(k get ns kube-system -o jsonpath='{.metadata.uid}')
 # the cluster's public signing keys, the gatekeeper tells the collector's token by them
@@ -258,6 +277,8 @@ check "the gatekeeper pod has no ServiceAccount token" \
 check "the collector pod mounts no enrollment token, and its state is in memory" \
   sh -c "kubectl --request-timeout=60s -n $ns get $(collector_pod) -o json | jq -e '([.spec.volumes[].secret] | all(. == null)) and (.spec.containers[0].args | index(\"--state-file=\"))'"
 
+check "the chart's default policies refuse a bare pod that runs as the collector's ServiceAccount" until_ok 60 bare_refused
+
 say "3. what the collector's NetworkPolicy lets it reach"
 probes=$(crafted probe "$gate_ip:8080" "$gate_ip:8081" "$dns_ip:53" "$ingest_pod_ip:8443" "$ingest_svc_ip:8443" "$ingest_pod_ip:8081")
 check "the gatekeeper's submit port connects" grep -q "PROBE $gate_ip:8080 connects" <<<"$probes"
@@ -323,6 +344,9 @@ lockdown oversized object-too-large
 PLANTED="AKIA""SHOPDEMO7""KEY2345"
 lockdown credential credential:aws-key
 PLANTED=""
+
+check "after the crafted pods the tokens policy refuses a bare pod again" until_ok 60 bare_refused
+check "and the install is healthy, the collector running and the gatekeeper ready" until_ok 240 sh -c "kubectl --request-timeout=60s -n $ns rollout status deploy/$release --timeout=5s && kubectl --request-timeout=60s -n $ns rollout status deploy/$gk --timeout=5s"
 
 say "6. the collector's NetworkPolicy removed"
 k -n $ns delete networkpolicy $release >/dev/null

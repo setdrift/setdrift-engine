@@ -162,7 +162,7 @@ kind create cluster --name "$name" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"
 node=$name-control-plane
 docker update --memory "${SIZING_NODE_MEMORY:-8g}" --memory-swap "${SIZING_NODE_MEMORY:-8g}" "$node" >/dev/null
 until_ok 180 k wait --for=condition=Ready "node/$node" --timeout=5s
-kind load docker-image --name "$name" $img/agent:$tag $img/gatekeeper:$tag $img/splittest:$tag >/dev/null 2>&1
+kind load docker-image --name "$name" "$img/agent:$tag" "$img/gatekeeper:$tag" "$img/splittest:$tag" >/dev/null 2>&1
 pod_cidr=$(k get node "$node" -o jsonpath='{.spec.podCIDR}')
 k get --raw /openid/v1/jwks >"$work/keys.json"
 
