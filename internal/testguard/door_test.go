@@ -12,6 +12,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/printer"
+	"go/scanner"
 	"go/token"
 	"io/fs"
 	"os"
@@ -479,7 +480,7 @@ func check(t *testing.T) { t.Helper() }
 	if err := os.WriteFile(filepath.Join(dir, "bad", "bad_test.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bad", "bad.go"), []byte("package bad\n\nvar shared = 1\n\nvar table = map[string]int{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bad", "bad.go"), []byte("package bad\n\nvar shared = 1\n\nvar table = map[string]int{}\n\nvar _ = shared\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "hang-test.sh"), []byte("#!/usr/bin/env bash\nread -r x\n"), 0o600); err != nil {
@@ -519,6 +520,35 @@ func check(t *testing.T) { t.Helper() }
 		if !found {
 			t.Errorf("door check %s has no tell proven here", check)
 		}
+	}
+}
+
+// check that a test's fingerprint holds through a comment, a comment on its own line, a blank line, a format change or a wrapped call, and moves with a change to its code
+// a fingerprint a comment moves would cost a grandfathered test its seat on an edit that changed nothing it does
+func TestDoorFingerprint(t *testing.T) {
+	sum := func(src string) string {
+		t.Helper()
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "acme_test.go", "package acme\n\n"+src, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return funcFingerprint(fset, f.Decls[0].(*ast.FuncDecl))
+	}
+	base := sum("func TestShop(t *testing.T) {\n\ta := 1\n\tif a != 1 {\n\t\tt.Fatal(a)\n\t}\n}\n")
+	for name, src := range map[string]string{
+		"comment":            "// the shop\nfunc TestShop(t *testing.T) {\n\ta := 1 // one\n\tif a != 1 {\n\t\tt.Fatal(a)\n\t}\n}\n",
+		"comment on its own": "func TestShop(t *testing.T) {\n\ta := 1\n\t// check it\n\tif a != 1 {\n\t\tt.Fatal(a)\n\t}\n}\n",
+		"blank line":         "func TestShop(t *testing.T) {\n\ta := 1\n\n\tif a != 1 {\n\t\tt.Fatal(a)\n\t}\n}\n",
+		"format":             "func TestShop(t *testing.T) { a := 1; if a != 1 { t.Fatal(a) } }\n",
+		"wrapped call":       "func TestShop(t *testing.T) {\n\ta := 1\n\tif a != 1 {\n\t\tt.Fatal(\n\t\t\ta,\n\t\t)\n\t}\n}\n",
+	} {
+		if got := sum(src); got != base {
+			t.Errorf("a %s change moved the fingerprint", name)
+		}
+	}
+	if sum("func TestShop(t *testing.T) {\n\ta := 2\n\tif a != 1 {\n\t\tt.Fatal(a)\n\t}\n}\n") == base {
+		t.Error("a code change kept the fingerprint")
 	}
 }
 
@@ -816,7 +846,8 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 	productVar = func(e ast.Expr) string {
 		switch l := e.(type) {
 		case *ast.Ident:
-			if vars[l.Name] && (l.Obj == nil || isPkgSpec(l.Obj, pkgSpecs)) {
+			// the blank name is no variable, var _ = x in the package is a compile-time check
+			if l.Name != "_" && vars[l.Name] && (l.Obj == nil || isPkgSpec(l.Obj, pkgSpecs)) {
 				return "var " + l.Name
 			}
 		case *ast.IndexExpr:
@@ -956,7 +987,8 @@ func opensToWrite(e ast.Expr) bool {
 	return found
 }
 
-// funcFingerprint gives back a fingerprint of a function as gofmt prints it, its comments left out, so a comment or format change keeps a test's seat and a change to its code doesn't
+// funcFingerprint gives back a fingerprint of a function's tokens, comments, blank lines, spacing and trailing commas left out, so a comment or format change keeps a test's seat and a change to its code doesn't
+// printing the function alone drops its comments but keeps line breaks around where one stood, so the printed text is read back as tokens
 func funcFingerprint(fset *token.FileSet, fn *ast.FuncDecl) string {
 	bare := *fn
 	bare.Doc = nil
@@ -964,14 +996,29 @@ func funcFingerprint(fset *token.FileSet, fn *ast.FuncDecl) string {
 	if err := printer.Fprint(&b, fset, &bare); err != nil {
 		return "unprintable"
 	}
-	// a comment between two lines leaves a blank line where it was, so blank lines are dropped too
-	var lines []string
-	for _, l := range strings.Split(b.String(), "\n") {
-		if strings.TrimSpace(l) != "" {
-			lines = append(lines, l)
+	var sc scanner.Scanner
+	src := b.Bytes()
+	sc.Init(token.NewFileSet().AddFile("", -1, len(src)), src, nil, 0)
+	var toks []string
+	for {
+		_, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			break
 		}
+		// the scanner adds a semicolon at each line end, which is layout, not code
+		if tok == token.SEMICOLON && lit == "\n" {
+			continue
+		}
+		// and gofmt wants a comma before a closing bracket on its own line, layout too
+		if n := len(toks); n > 0 && toks[n-1] == "," && (tok == token.RPAREN || tok == token.RBRACE || tok == token.RBRACK) {
+			toks = toks[:n-1]
+		}
+		if lit == "" {
+			lit = tok.String()
+		}
+		toks = append(toks, lit)
 	}
-	return fingerprint([]byte(strings.Join(lines, "\n")))
+	return fingerprint([]byte(strings.Join(toks, "\n")))
 }
 
 // pollOrWork tells if a sleep is a poll's pause, inside a loop that checks again, or work the test hands a server or a timer, inside a func literal that isnt a subtest
