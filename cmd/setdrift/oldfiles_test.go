@@ -667,13 +667,11 @@ func TestV061ExportFromDir(t *testing.T) {
 		if err != nil || n == 0 {
 			t.Fatalf("%s: %d files written, %v", what, n, err)
 		}
-		// invoking snapshot scan on what it wrote, the export and its snapshots, every hit must be the snapshot ID in .setdrift-export, which scan reads as a random-looking value
-		stdout, stderr, _ = runCmd(t, "snapshot", "scan", out)
+		// invoking snapshot scan on what it wrote, the export and its snapshots, it finds nothing
+		stdout, stderr, err = runCmd(t, "snapshot", "scan", out)
 		noV061Value(t, what+", scan", stdout+stderr, c.values)
-		for _, line := range strings.Split(stdout, "\n") {
-			if strings.HasPrefix(line, "  "+out) && !strings.Contains(line, ".setdrift-export  line ") {
-				t.Errorf("%s: scan of what it wrote lists %s", what, line)
-			}
+		if err != nil || !strings.Contains(stderr, "nothing found in what was read") {
+			t.Errorf("%s: scan of what it wrote: %v\n%s\n%s", what, err, stdout, stderr)
 		}
 	}
 }

@@ -656,9 +656,55 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 	if why != "" {
 		return why, nil, nil
 	}
+	// checking if its the .setdrift-export export writes, if so the fields SetDrift fills in itself are left out, invoking ownFields, its defined below
+	if filepath.Base(target) == kustomize.ExportInfoFile {
+		b = ownFields(b)
+	}
 	// invoking textLines to read its lines as text, its defined below
 	textLines(out, p, b)
 	return "", nil, nil
+}
+
+// ownField matches a top-level line of .setdrift-export, its key and its value, quoted or not
+var ownField = regexp.MustCompile(`^([A-Za-z]+): "?([^"]*)"?$`)
+
+// ownShapes are the fields of .setdrift-export SetDrift fills in itself, each with the one shape it writes, see kustomize.ExportInfo
+// a snapshot's id is random hex, so a random-looking value, and its file name ends in the id's first 4, the name's own check is in ownFields
+var ownShapes = map[string]*regexp.Regexp{
+	"snapshotId":      regexp.MustCompile(`^[0-9a-f]{32}$`),
+	"snapshot":        regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{6}Z-([A-Za-z0-9._-]+)-\d{3}-([0-9a-f]{4})\.pb(?:\.zst)?$`),
+	"kubeSystemUID":   regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
+	"exportedAt":      regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$`),
+	"setdriftVersion": regexp.MustCompile(`^(?:dev|v\d+\.\d+\.\d+(?:-rc\.\d+|-0\.\d{14}-[0-9a-f]{12})?(?:\+dirty)?)$`),
+}
+
+// ownFields takes the text of a .setdrift-export and gives it back with each line of a field SetDrift fills in itself blanked, when the value has the shape SetDrift writes
+// the snapshot's file name must also name the export's cluster and end in its id's first 4, so a value put there by hand is still read
+// every other line, and one whose value isnt the shape, is read as before, line numbers kept
+func ownFields(b []byte) []byte {
+	lines := strings.Split(string(b), "\n")
+	fields := map[string]string{}
+	for _, l := range lines {
+		if m := ownField.FindStringSubmatch(strings.TrimRight(l, "\r")); m != nil {
+			fields[m[1]] = m[2]
+		}
+	}
+	for i, l := range lines {
+		m := ownField.FindStringSubmatch(strings.TrimRight(l, "\r"))
+		if m == nil || ownShapes[m[1]] == nil {
+			continue
+		}
+		g := ownShapes[m[1]].FindStringSubmatch(m[2])
+		if g == nil {
+			continue
+		}
+		// checking if its the snapshot's file name, if so it names this export's cluster and id, as export writes it, invoking fileName, its defined in verifyreport.go
+		if m[1] == "snapshot" && (g[1] != fileName(fields["cluster"]) || !strings.HasPrefix(fields["snapshotId"], g[2]) || ownShapes["snapshotId"].FindString(fields["snapshotId"]) == "") {
+			continue
+		}
+		lines[i] = ""
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 // overText takes a file over textCap, too big to parse, and gives back the hits in its lines and why it wasnt parsed
