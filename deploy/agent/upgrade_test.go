@@ -1,4 +1,4 @@
-// tests the chart refuses a retired gatekeeper beside a newer collector, the pair helm upgrade --reuse-values leaves, since it keeps the old chart's defaults
+// tests the chart refuses a retired gatekeeper beside a newer collector, the pair helm upgrade --reuse-values leaves, since it keeps the old chart's defaults, or an agent moved by image.tag alone
 // and a gatekeeper beside a collector older than its contract needs, the pair an agent pinned by tag leaves when the chart's gatekeeper moves on
 
 package agent
@@ -16,6 +16,9 @@ import (
 
 // retiredDigest is gatekeeper-v0.1.1's, the default of chart 0.6.1, whose contract knows snapshots up to agent v0.6.1
 const retiredDigest = "sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16"
+
+// v021Digest is gatekeeper-v0.2.1's, the default of chart 0.5.0, whose contract knows snapshots up to agent v0.7.0
+const v021Digest = "sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196"
 
 // renderAt renders a copy of the chart with its appVersion set, in topology split, and gives back the error helm printed
 func renderAt(t *testing.T, appVersion string, args ...string) string {
@@ -50,9 +53,17 @@ func renderAt(t *testing.T, appVersion string, args ...string) string {
 	return ""
 }
 
-// check the chart fails on gatekeeper-v0.1.1's digest with a newer collector, and renders every other pair
+// check the chart fails on gatekeeper-v0.1.1's digest with a newer collector, on gatekeeper v0.2.1 or older beside agent v0.7.1, by digest, by tag or by the tag beside a digest it doesnt list,
+// with the chart's own agent or one you pin by image.tag, and renders every other pair
 func TestRetiredGatekeeper(t *testing.T) {
 	retired := []string{"--set", "gatekeeper.image.digest=" + retiredDigest}
+	v021 := []string{"--set", "gatekeeper.image.digest=" + v021Digest, "--set", "gatekeeper.image.tag=v0.2.1"}
+	gk := func(tag string) []string {
+		return []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=" + tag}
+	}
+	agent := func(tag string, args []string) []string {
+		return append([]string{"--set", "image.tag=" + tag}, args...)
+	}
 	for _, c := range []struct {
 		name, appVersion string
 		args             []string
@@ -66,13 +77,27 @@ func TestRetiredGatekeeper(t *testing.T) {
 		{"the retired gatekeeper by tag", "v0.7.0", []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.1.1"}, true},
 		{"a newer gatekeeper by tag", "v0.7.0", []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.2.0"}, false},
 		{"a collector you pin by digest", "v0.7.0", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, retired...), false},
+		{"reused 0.5.0 defaults beside agent v0.7.1", "v0.7.1", v021, true},
+		{"gatekeeper v0.2.1 by tag beside agent v0.7.1", "v0.7.1", gk("v0.2.1"), true},
+		{"gatekeeper v0.2.1 by tag without the v", "v0.7.1", gk("0.2.1"), true},
+		{"gatekeeper v0.2.1 by a digest the chart doesnt list", "v0.7.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=v0.2.1"}, true},
+		{"an older gatekeeper by tag beside agent v0.7.1", "v0.7.1", gk("v0.2.0"), true},
+		{"a gatekeeper prerelease of v0.2.1", "v0.7.1", gk("v0.2.1-rc.1"), true},
+		{"gatekeeper v0.2.1 beside an agent v0.7.1 you pin", "v0.7.0", agent("v0.7.1", v021), true},
+		{"gatekeeper v0.2.1 beside an agent v0.7.1 prerelease", "v0.7.1-rc.1", v021, true},
+		{"gatekeeper v0.2.1 beside its own agent", "v0.7.0", v021, false},
+		{"gatekeeper v0.2.1 beside an agent v0.7.0 you pin", "v0.7.1", agent("v0.7.0", v021), false},
+		{"gatekeeper v0.2.1 beside an agent you pin by digest", "v0.7.1", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, v021...), false},
+		{"a retired gatekeeper beside an agent tag that isnt a version", "v0.7.1", agent("latest", retired), false},
+		{"gatekeeper v0.2.2 beside agent v0.7.1", "v0.7.1", gk("v0.2.2"), false},
+		{"the chart's own gatekeeper beside agent v0.7.1", "v0.7.1", nil, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := renderAt(t, c.appVersion, c.args...)
 			if c.fails != (out != "") {
 				t.Fatalf("helm template failed %v, want %v\n%s", out != "", c.fails, out)
 			}
-			if c.fails && (!strings.Contains(out, "is retired") || !strings.Contains(out, "--reset-then-reuse-values") || !strings.Contains(out, "values file")) {
+			if c.fails && (!strings.Contains(out, "is retired") || !strings.Contains(out, "together in one helm upgrade") || !strings.Contains(out, "--reset-then-reuse-values") || !strings.Contains(out, "values file")) {
 				t.Fatalf("the failure doesn't say how to upgrade\n%s", out)
 			}
 		})
@@ -86,6 +111,8 @@ func TestGatekeeperNeedsNewerAgent(t *testing.T) {
 		return []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=" + tag}
 	}
 	needs := gk("v0.2.1")
+	// v0.2.2 needs what v0.2.1 does, and agent v0.7.1 on retires v0.2.1
+	current := gk("v0.2.2")
 	agent := func(tag string, args []string) []string {
 		return append([]string{"--set", "image.tag=" + tag}, args...)
 	}
@@ -106,8 +133,9 @@ func TestGatekeeperNeedsNewerAgent(t *testing.T) {
 		{"the agent before it", "v0.6.2", needs, tooOld},
 		{"the first agent's prerelease", "v0.7.0-rc.1", needs, ""},
 		{"the first agent without the v", "v0.7.1", agent("0.7.0", needs), ""},
-		{"a newer agent", "v0.7.1", needs, ""},
-		{"a newer prerelease", "v0.8.0-rc.1", needs, ""},
+		{"a newer gatekeeper beside an older agent", "v0.7.1", agent("v0.6.2", current), tooOld},
+		{"a newer agent", "v0.7.1", current, ""},
+		{"a newer prerelease", "v0.8.0-rc.1", current, ""},
 		{"a collector you pin by digest", "v0.6.1", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, needs...), ""},
 		{"an older gatekeeper", "v0.6.1", gk("v0.2.0"), ""},
 		{"a digest the chart doesnt list told by its tag", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=v0.2.1"}, tooOld},
@@ -116,7 +144,7 @@ func TestGatekeeperNeedsNewerAgent(t *testing.T) {
 		{"a digest the chart doesnt list with a tag that isnt a version", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=latest"}, ""},
 		{"a gatekeeper tag that isnt a version", "v0.6.1", gk("latest"), odd},
 		{"an agent tag that isnt a version", "v0.7.0", agent("latest", needs), odd},
-		{"an appVersion that isnt a version", "main", needs, odd},
+		{"an appVersion that isnt a version", "main", current, odd},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := renderAt(t, c.appVersion, c.args...)
