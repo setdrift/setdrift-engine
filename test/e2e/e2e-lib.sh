@@ -419,6 +419,7 @@ e2e_guaranteed() {
 
 # e2e_kind_create takes the arguments of kind create cluster, which must name the cluster with --name, and makes it with every node capped
 # it waits, up to E2E_KIND_ROOM_SECONDS (1800), until the nodes fit beside the capped containers already on the host, and fails at once if they never could
+# its messages go to stderr, which callers keep when they hide the output of kind
 # the check and the create hold the kind-room lock, so two runs never both see the same room; a node is capped the moment its container appears
 e2e_kind_create() {
   local kname="" kconfig="" a prev="" cps=0 workers=0 need_c need_m deadline why never said="" rc=0 pid lock
@@ -428,7 +429,7 @@ e2e_kind_create() {
     [[ $prev == --config ]] && kconfig=$a
     prev=$a
   done
-  [[ -n $kname ]] || { say "e2e_kind_create needs --name"; return 1; }
+  [[ -n $kname ]] || { say "e2e_kind_create needs --name" >&2; return 1; }
   if [[ -n $kconfig ]]; then
     cps=$(grep -cE '^[[:space:]]*-[[:space:]]*role:[[:space:]]*control-plane' "$kconfig" || true)
     workers=$(grep -cE '^[[:space:]]*-[[:space:]]*role:[[:space:]]*worker' "$kconfig" || true)
@@ -445,17 +446,17 @@ e2e_kind_create() {
       [[ $(cat "$lock/pid" 2>/dev/null) == "$$" ]] && rm -rf "$lock"
       # the nodes dont fit even an empty host, waiting cant help
       if ! never=$(e2e_kind_room "$need_c" "$need_m" empty); then
-        say "REFUSED: kind cluster $kname never fits this host: $never"
+        say "REFUSED: kind cluster $kname never fits this host: $never" >&2
         return 1
       fi
     else
       why="another run is creating a kind cluster"
     fi
     if (($(date +%s) >= deadline)); then
-      say "no room for kind cluster $kname after ${E2E_KIND_ROOM_SECONDS:-1800}s: $why"
+      say "no room for kind cluster $kname after ${E2E_KIND_ROOM_SECONDS:-1800}s: $why" >&2
       return 1
     fi
-    [[ -n $said ]] || say "waiting for room for kind cluster $kname: $why"
+    [[ -n $said ]] || say "waiting for room for kind cluster $kname: $why" >&2
     said=1
     sleep 15
   done
@@ -470,10 +471,10 @@ e2e_kind_create() {
   if ((rc == 0)); then
     if ! { e2e_kind_cap "$kname" && e2e_kind_capped "$kname"; }; then
       if [[ -n $e2e_caps_strict ]]; then
-        say "REFUSED: kind cluster $kname: a node couldnt be capped"
+        say "REFUSED: kind cluster $kname: a node couldnt be capped" >&2
         rc=1
       else
-        say "WARNING, not yet a failure: kind cluster $kname: a node couldnt be capped"
+        say "WARNING, not yet a failure: kind cluster $kname: a node couldnt be capped" >&2
       fi
     fi
   fi
