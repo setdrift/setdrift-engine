@@ -723,7 +723,7 @@ attack "a GKE cluster a run left in the e2e project" "gcp extra: setdrift-e2e-1 
   FAKE_GKE_E2E="setdrift-e2e-1\tus-central1-a\t2026-01-01T00:00:00Z\n"
 attack "the gcp fixture's name and zone in the e2e project" "gcp extra: sd-gcp-fixture-gke in us-central1-a of sd-e2e-stub isn.t the fixture" "aws fixture" \
   FAKE_GKE_E2E="sd-gcp-fixture-gke\tus-central1-a\t$(ago 1)\n"
-attack "no e2e gcp project" "gcp extra: no e2e project set" "aws fixture" TESTCLUSTERS_GCP_E2E_PROJECT= GCP_PROJECT=
+attack "no e2e gcp project" "gcp extra: no e2e project set" "aws fixture" TESTCLUSTERS_GCP_E2E_PROJECT= GCP_PROJECT=sd-e2e-stub
 attack "gke list with locations not answering" "gcp extra: some locations of sd-gcp-fixture-stub didn.t answer" "aws fixture" FAKE_GKE_PARTIAL=1
 attack "an EKS cluster in another region" "aws extra: sd-e2e-0101abcd in us-west-2 isn.t in the inventory, up" "gcp fixture" \
   FAKE_AWS_WEST="sd-e2e-0101abcd\n"
@@ -878,6 +878,49 @@ check "auto nodes that cant be listed arent gone" \
 check "a profile the aws cli cant find doesnt make a cluster missing" \
   bash -c 'source "$1"; p="/^show() {/,/^}/p"; src=$(sed -n "$p" "$0"); eval "$src"; cloud=aws
     read_state() { echo "The config profile (setdrift) could not be found" >&2; return 255; }; ! show shop >/dev/null 2>&1' "$t" "$here/e2e-lib.sh"
+
+# claims, a run's own clusters past the idle time, run a and run b are live, their claims written by e2e_claim
+claim_two() {
+  reset
+  up_two_hours
+  rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/claims"
+}
+# claimed_check takes a name, the claim file's line or nothing, and whether the backstop must alarm on setdrift-e2e-aks-1
+claimed_check() {
+  claim_two
+  check "claim, $1" bash -c 'source "$1"; f=$(e2e_claim_file azure setdrift-e2e-aks-1); mkdir -p "$(dirname "$f")"
+    [[ -z $2 ]] || echo "$2" >"$f"
+    out=$(FAKE_AZ_E2E_CLUSTERS="setdrift-e2e-aks-1\t2026-01-01T00:00:00Z\n" "$0" backstop --dry-run azure 2>&1) || true
+    if [[ $3 == alarms ]]; then grep -q "FAILED: azure extra: setdrift-e2e-aks-1 " <<<"$out"
+    else grep -q "setdrift-e2e-aks-1 in .*claimed by a run still going" <<<"$out" && ! grep -q "FAILED: azure extra" <<<"$out"; fi' \
+    "$t" "$here/e2e-lib.sh" "$2" "$3"
+}
+claimed_check "a live run's fresh claim suppresses the alert" "$$ run-a $(date +%s)" quiet
+claimed_check "a stale heartbeat alarms" "$$ run-a $(($(date +%s) - 7200))" alarms
+claimed_check "an ended run's claim alarms" "99999999 run-a $(date +%s)" alarms
+claimed_check "no claim alarms" "" alarms
+claimed_check "a claim with no heartbeat alarms" "$$ run-a" alarms
+claim_two
+check "claim, two runs never cover each other's clusters, and a given back or crashed one alarms" \
+  bash -c 'source "$1"; e2e_spare() { :; }
+    list="setdrift-e2e-aks-a\t2026-01-01T00:00:00Z\nsetdrift-e2e-aks-b\t2026-01-01T00:00:00Z\n"
+    read_backstop() { FAKE_AZ_E2E_CLUSTERS=$list "$0" backstop --dry-run azure 2>&1 || true; }
+    alarms() { grep -q "FAILED: azure extra: setdrift-e2e-aks-$1 " <<<"$out"; }
+    e2e_claim run-a azure setdrift-e2e-aks-a
+    out=$(read_backstop); ! alarms a && alarms b || exit 1
+    # run b is another process, which claims its own and dies without giving it back
+    bash -c "source \"\$0\"; e2e_spare() { :; }; e2e_claim run-b azure setdrift-e2e-aks-b; sleep 30" "$1" >/dev/null 2>&1 & b=$!
+    for _ in $(seq 100); do [[ -s $(e2e_claim_file azure setdrift-e2e-aks-b) ]] && break; sleep 0.1; done
+    out=$(read_backstop); ! alarms a && ! alarms b || exit 1
+    kill -KILL $b; wait $b 2>/dev/null
+    out=$(read_backstop); ! alarms a && alarms b || exit 1
+    e2e_unclaim
+    out=$(read_backstop); alarms a && alarms b' "$t" "$here/e2e-lib.sh"
+claim_two
+check "claim, the heartbeat is renewed while the run lives" \
+  bash -c 'source "$1"; e2e_spare() { :; }; export E2E_CLAIM_BEAT=1
+    e2e_claim run-a azure shop; f=$(e2e_claim_file azure shop); echo "$$ run-a 1" >"$f"; sleep 3
+    e2e_claimed_by_run azure shop 60; rc=$?; e2e_unclaim; ((rc == 0)) && [[ ! -e $f ]]' "$t" "$here/e2e-lib.sh"
 
 ((fails == 0)) || { echo "$fails failed"; exit 1; }
 echo "testclusters-test: ok"

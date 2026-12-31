@@ -370,7 +370,7 @@ test/e2e/testclusters.sh backstop --dry-run
   `setdrift-testclusters-rg`, `setdrift-fixtures-rg` and
   `setdrift-e2e-testing-rg`, the EKS clusters of every region, the GKE
   clusters of the fixture's project and of the e2e project
-  (`TESTCLUSTERS_GCP_E2E_PROJECT` or `GCP_PROJECT`, required) in every
+  (`TESTCLUSTERS_GCP_E2E_PROJECT`, required) in every
   location, and the node groups or pools of `std` and each fixture. It fails
   on any one not in the inventory, on a list that can't be read or that some
   locations didn't answer, and on a list that leaves out one status found. A
@@ -389,6 +389,12 @@ test/e2e/testclusters.sh backstop --dry-run
   while it downs a cluster, so a test that started since keeps its cluster.
   A lock with no pid yet counts as held for its first 60 seconds, by
   `e2e_lock` and `backstop` alike.
+- A run claims the cluster it makes (`e2e_claim`: its run id, the cluster's
+  name and a heartbeat every minute). Past the idle time, `backstop` leaves a
+  claimed cluster unreported only while the run lives and the heartbeat is
+  younger than the idle time (at most 120 minutes). A claim covers only its
+  own cluster, on the host the run is on. The backstop needs
+  `TESTCLUSTERS_GCP_E2E_PROJECT` in its `backstop.env`.
 - `down` by hand refuses while a test holds the cluster's lock.
 - Fixture runs start only from the Studio. The locks and `.up` stamps are
   files on the host a run starts from, so the Studio's backstop can't see a

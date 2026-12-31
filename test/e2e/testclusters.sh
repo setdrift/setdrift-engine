@@ -38,7 +38,10 @@
 # can't confirm one off, or read fewer than all of them, like gcp with no project set, so no cluster is ever skipped quietly
 # and fixture.sh runs it as its last step, it never downs the Azure fixture, which always runs
 #
-# the backstop also needs the e2e runs' GCP project, TESTCLUSTERS_GCP_E2E_PROJECT or GCP_PROJECT, and fails without it
+# the backstop also needs the e2e runs' GCP project, TESTCLUSTERS_GCP_E2E_PROJECT, which its job sets in backstop.env, and fails without it
+#
+# a run claims the cluster it makes with e2e_claim, and the backstop leaves a claimed one past the idle time unreported
+# while the run lives and the claim's heartbeat is younger than the idle time, at most 120 minutes
 #
 # AZURE_CONFIG_DIR defaults to ~/.azure-mfs, the login of the SetDrift subscription setdrift-mfs-sub
 # every az call names the subscription and the group, setdrift-testclusters-rg or the fixture's, and the script refuses any other group
@@ -989,9 +992,9 @@ extras() {
       gcp)
         extra_gke "$project" "$gone" "$old"
         # the e2e runs make their clusters in a project of their own, never named in the repository
-        n=${TESTCLUSTERS_GCP_E2E_PROJECT:-${GCP_PROJECT:-}}
+        n=${TESTCLUSTERS_GCP_E2E_PROJECT:-}
         if [[ ! $n =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
-          say "FAILED: gcp extra: no e2e project set (TESTCLUSTERS_GCP_E2E_PROJECT or GCP_PROJECT), so its clusters weren't listed, one may be billing"
+          say "FAILED: gcp extra: no e2e project set (TESTCLUSTERS_GCP_E2E_PROJECT, in the backstop job's backstop.env), so its clusters weren't listed, one may be billing"
           xfails=$((xfails + 1))
         elif [[ $n != "$project" ]]; then
           extra_gke "$n" "$gone" "$old"
@@ -1070,10 +1073,20 @@ extra_gke() {
 
 # extra_cluster takes a cloud, a cluster not in the inventory, when it was made and the age that fails, and says which
 # a time more than 5 minutes ahead of the clock is no age at all, so it fails
+# past the age, or of an age not known, it still passes while a run claims it with a heartbeat younger than that age, see e2e_claim
 extra_cluster() {
   local made age
-  if made=$(iso_epoch "$3") && [[ -n $made ]]; then
-    age=$(($(date +%s) - made))
+  made=$(iso_epoch "$3") || made=""
+  age=""
+  [[ -z $made ]] || age=$(($(date +%s) - made))
+  # a cluster a live run claims is that run's own however old, the name is the first word of the label
+  if [[ -z $age ]] || ((age >= $4)); then
+    if e2e_claimed_by_run "$1" "${2%% *}" "$4"; then
+      say "$1 extra: $2 isn't in the inventory, claimed by a run still going, left on"
+      return 0
+    fi
+  fi
+  if [[ -n $age ]]; then
     if ((age < -300)); then
       say "FAILED: $1 extra: $2 isn't in the inventory, made $((-age / 60)) minutes from now, a time that can't be, it may be billing"
     elif ((age < $4)); then
