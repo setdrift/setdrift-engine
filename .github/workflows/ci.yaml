@@ -86,7 +86,7 @@ jobs:
           echo "proto=$proto" | tee -a "$GITHUB_OUTPUT"
 
   # the door, a glance that fails a pull request in seconds on what anyone could see, so the jobs that take minutes never start for it
-  # it checks the code builds, is formatted and vets clean in the packages the change touched, the full lint stays in checks
+  # it runs the Bouncer when the change touches a test, then checks the code is formatted, builds and vets clean in the packages the change touched, the full lint stays in checks
   # race, heavy and release-build wait for it, the installs wait for release-build, and ci-result fails unless it passed
   door:
     runs-on: ubuntu-latest
@@ -100,6 +100,19 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      # the Bouncer first, on a pull request that changes a test, it scans the tests in under a second
+      # make door is internal/testguard's TestDoor, a checkout without the target yet skips it
+      - name: Bouncer
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          if ! git diff --no-renames --name-only HEAD^1 HEAD | grep -qE '_test\.go$|_test\.sh$|^test/.*\.sh$'; then
+            echo "no test changed"
+          elif make -n door >/dev/null 2>&1; then
+            make door
+          else
+            echo "make door isnt here yet"
+          fi
       # before the cache, it needs none
       - name: Formatted
         run: |
