@@ -68,7 +68,7 @@ func TestCleanupKeepsStatus(t *testing.T) {
 func TestTrapScriptsUseCleanupPattern(t *testing.T) {
 	trap := regexp.MustCompile(`(?m)^\s*(trap [^-].* EXIT|e2e_traps )`)
 	for _, f := range scripts(t) {
-		if f == "e2e-lib.sh" {
+		if isLib(f) {
 			continue
 		}
 		s := trapText(t, f, read(t, f))
@@ -91,7 +91,7 @@ func TestTrapScriptsIgnoreSignalsInCleanup(t *testing.T) {
 	raw := regexp.MustCompile(`(?m)^\s*trap +[^-].* EXIT\b`)
 	reset := regexp.MustCompile(`(?m)^\s*trap +- +[^\n#]*\b(INT|TERM)\b`)
 	for _, f := range scripts(t) {
-		if f == "e2e-lib.sh" || strings.HasSuffix(f, "-test.sh") || ownTraps[f] {
+		if isLib(f) || strings.HasSuffix(f, "-test.sh") || ownTraps[f] {
 			continue
 		}
 		b := trapText(t, f, read(t, f))
@@ -910,6 +910,25 @@ func read(t *testing.T, f string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// isLib takes a script and reports whether it is e2e-lib.sh or one of its parts in e2e-lib/, which define the traps the scripts set
+func isLib(f string) bool {
+	return f == "e2e-lib.sh" || strings.HasPrefix(f, "e2e-lib/")
+}
+
+// libText returns e2e-lib.sh and the text of its parts in e2e-lib/ after it
+func libText(t *testing.T) string {
+	t.Helper()
+	parts, err := filepath.Glob("e2e-lib/*.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := read(t, "e2e-lib.sh")
+	for _, p := range parts {
+		s += read(t, p)
+	}
+	return s
 }
 
 // scripts lists the shell scripts here, at any depth

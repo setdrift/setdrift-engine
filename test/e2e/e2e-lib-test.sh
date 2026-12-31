@@ -183,7 +183,7 @@ seen() { echo "$name $nodes $started"; }
 expect "phase hides none of the caller's names" test "$(phase identity seen 2>/dev/null)" = "setdrift-e2e-aks-1 2 7"
 # no local of the library takes a name the scripts use as a global
 expect "the library declares no local the scripts use as a global" \
-  not grep -nE 'local [^#]*\b(name|context|config|nodes|started|run|work|zone|project|cloud|rg|version|size|location)\b' "$here/e2e-lib.sh"
+  not grep -nE 'local [^#]*\b(name|context|config|nodes|started|run|work|zone|project|cloud|rg|version|size|location)\b' "$here/e2e-lib.sh" "$here"/e2e-lib/*.sh
 
 # the footprint measures only a session that means to install SetDrift, read from what it asked for, as cloud-run.sh and the EKS make targets ask
 inst() { local d=$1; shift; env -u E2E_STEPS -u E2E_AGENT -u E2E_FOOTPRINT "$@" bash -c 'source "$1/e2e-lib.sh"; e2e_installs_setdrift "$2"' _ "$here" "$d"; }
