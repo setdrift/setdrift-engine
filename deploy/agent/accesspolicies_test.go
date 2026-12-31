@@ -37,6 +37,14 @@ func renderAccess(t *testing.T, args ...string) (map[string]admissionregistratio
 		if err := yaml.Unmarshal(doc, &meta); err != nil {
 			t.Fatal(err)
 		}
+		// the role syncer's own policy, <release>-rbac, is rolesync_test.go's; only the tokens and exec policies are counted here
+		var named struct{ Metadata struct{ Name string } }
+		if err := yaml.Unmarshal(doc, &named); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(named.Metadata.Name, "-tokens") && !strings.HasSuffix(named.Metadata.Name, "-exec") {
+			continue
+		}
 		switch meta.Kind {
 		case "ValidatingAdmissionPolicy":
 			var p admissionregistrationv1.ValidatingAdmissionPolicy
@@ -147,14 +155,16 @@ func equalOps(a, b map[string][]string) bool {
 	return true
 }
 
-// check the version floor: from 1.30, where ValidatingAdmissionPolicy is v1, the chart makes both; on 1.29 it installs without them and NOTES.txt says so
+// check the version floor: from 1.30, where ValidatingAdmissionPolicy is v1, the chart makes both; on 1.29 the chart refuses to install, its kubeVersion needs 1.30
 func TestAccessPoliciesVersionFloor(t *testing.T) {
+	if _, _, failed := renderAccess(t, "--kube-version", "1.29.15"); !strings.Contains(failed, ">=1.30.0-0") {
+		t.Errorf("Kubernetes 1.29.15: the chart rendered, or failed for another reason: %s", failed)
+	}
 	for _, c := range []struct {
 		kube string
 		want int
 		note string
 	}{
-		{"1.29.15", 0, "older than 1.30, so the chart installed without its admission policies"},
 		{"1.30.0", 2, "The admission policies setdrift-agent-tokens and setdrift-agent-exec"},
 		{"1.30.0-eks-1234", 2, "The admission policies setdrift-agent-tokens and setdrift-agent-exec"},
 		{"1.34.1", 2, "The admission policies setdrift-agent-tokens and setdrift-agent-exec"},

@@ -403,37 +403,57 @@ The claim's StorageClass. On a cluster without a default class, name one, or the
 
 *on/off · default on*
 
-Makes the agent's ClusterRole and ClusterRoleBinding. Off when you [apply them yourself](permissions.md#apply-the-rbac-yourself) from `deploy/agent/rbac.yaml`.
+Makes the agent's ClusterRoles and bindings. Off runs no role syncer, for when you [apply them yourself](permissions.md#apply-the-rbac-yourself) from `deploy/agent/rbac.yaml`.
 
 ```sh
 --set rbac.create=false
+```
+
+### `rbac.syncRoles`
+
+*on/off · default on*
+
+Runs the role syncer and installs the admission policy that bounds it, so a new CRD is read within the hour (see [What changes the agent's RBAC](permissions.md#what-changes-the-agents-rbac)). Off looks the CRDs up at install or upgrade instead. Needs a dedicated namespace, so the chart refuses `kube-system`, `default`, `kube-public` and `kube-node-lease`.
+
+```sh
+--set rbac.syncRoles=false
+```
+
+### `rbac.syncMinute`
+
+*number, 0 to 59 · default 5 minutes before the cluster's hourly snapshot*
+
+The minute past each hour, UTC, the role syncer runs. Rendered without a cluster, as under Argo CD, the default is 55.
+
+```sh
+--set rbac.syncMinute=40
 ```
 
 ### `rbac.customResourceGroups`
 
 *on/off · default on*
 
-Reads the custom resources of every CRD in the cluster, looked up when the chart is installed or upgraded. Off reads none.
+Reads the custom resources of every CRD in the cluster. The role syncer adds a new one at its next run. With `rbac.syncRoles=false`, the CRDs are looked up when the chart is installed or upgraded. Off reads none.
 
 ```sh
 --set rbac.customResourceGroups=false
 ```
 
-### `rbac.extraApiGroups`
+### `rbac.extraApiResources`
 
-*list · default none*
+*list of `{group, resource}` · default none*
 
-More API groups to read, like an aggregated API's, or your CRDs' groups when the chart is rendered without a cluster. Never `""` or `*`, and never `aks.clusterconfig.azure.com`, `clusterconfig.azure.com` or `tap.linkerd.io`, which the chart refuses. A list set on the command line replaces the one there, so give every group.
+More resources to read, one at a time, like an aggregated API's or a CRD the role syncer won't grant on its own. The chart refuses a whole group, `*`, a subresource, `secrets`, the core group, a group the API server serves itself and a group the agent never reads. A list set on the command line replaces the one there, so give every resource. It replaces `rbac.extraApiGroups`, which the chart refuses (see [From rbac.extraApiGroups](permissions.md#from-rbacextraapigroups)).
 
 ```sh
---set-json 'rbac.extraApiGroups=["shop.acme.example.com","usage.acme.example.com"]'
+--set-json 'rbac.extraApiResources=[{"group":"usage.acme.example.com","resource":"usages"}]'
 ```
 
 ### `rbac.renderedGroups`
 
 *list · default 22 common groups*
 
-The custom resource groups read when the chart is rendered without a cluster, as under Argo CD or `helm template`, along with `rbac.extraApiGroups`. The default holds `approuting.kubernetes.azure.com`, `argoproj.io`, `cert-manager.io`, `eks.amazonaws.com`, `elbv2.k8s.aws`, `external-secrets.io`, `gateway.networking.k8s.io`, `helm.toolkit.fluxcd.io`, `image.toolkit.fluxcd.io`, `karpenter.k8s.aws`, `karpenter.sh`, `keda.sh`, `kustomize.toolkit.fluxcd.io`, `kyverno.io`, `monitoring.coreos.com`, `networking.istio.io`, `notification.toolkit.fluxcd.io`, `policy.networking.k8s.io`, `security.istio.io`, `snapshot.storage.k8s.io`, `source.toolkit.fluxcd.io` and `traefik.io`.
+Deprecated, and ignored with the role syncer. With `rbac.syncRoles=false`, these are the custom resource groups read when the chart is rendered without a cluster, as under Argo CD or `helm template`, along with `rbac.extraApiResources`. The chart names each group's resources one by one and never grants a whole group, so it takes only the groups it knows the resources of, and fails on any other. Name another group's resources in [`rbac.extraApiResources`](#rbacextraapiresources) instead (see [From an unlisted rbac.renderedGroups group](permissions.md#from-an-unlisted-rbacrenderedgroups-group)). The default holds `approuting.kubernetes.azure.com`, `argoproj.io`, `cert-manager.io`, `eks.amazonaws.com`, `elbv2.k8s.aws`, `external-secrets.io`, `gateway.networking.k8s.io`, `helm.toolkit.fluxcd.io`, `image.toolkit.fluxcd.io`, `karpenter.k8s.aws`, `karpenter.sh`, `keda.sh`, `kustomize.toolkit.fluxcd.io`, `kyverno.io`, `monitoring.coreos.com`, `networking.istio.io`, `notification.toolkit.fluxcd.io`, `policy.networking.k8s.io`, `security.istio.io`, `snapshot.storage.k8s.io`, `source.toolkit.fluxcd.io` and `traefik.io`.
 
 ```sh
 --set-json 'rbac.renderedGroups=["argoproj.io","cert-manager.io"]'
@@ -443,19 +463,17 @@ The custom resource groups read when the chart is rendered without a cluster, as
 
 *on/off · default off*
 
-Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.renderedGroups` instead of failing. For a cluster whose CRDs are all in that list.
+Deprecated, and ignored with the role syncer. With `rbac.syncRoles=false`, rendered without a cluster and with no `rbac.extraApiResources`, reads only `rbac.renderedGroups` instead of failing. For a cluster whose CRDs are all in that list.
 
 ```sh
 --set rbac.renderedGroupsOnly=true
 ```
 
-> **To revisit:** sync with #524, which adds `rbac.syncRoles` (default on) and `rbac.syncMinute`, replaces `rbac.extraApiGroups` with `rbac.extraApiResources`, and deprecates `rbac.renderedGroups` and `rbac.renderedGroupsOnly` with the role syncer. A release that still sets `rbac.extraApiGroups` fails to install, with the `extraApiResources` list to use instead. `rbac.customResourceGroups` then means the syncer adds a new CRD at its next run, and the chart looks CRDs up only with `syncRoles=false`. The chart installs its own ValidatingAdmissionPolicy that bounds the syncer, and refuses to install in `kube-system`, `default`, `kube-public` or `kube-node-lease`.
-
 ### `accessPolicies.enabled`
 
 *on/off · default on*
 
-Makes the two admission policies that let no one but the kubelet get a token for the agent's ServiceAccount, run nothing with it or with the agent's claim or Secrets but the chart's own pods, and refuse exec, attach, port-forward and debug containers in SetDrift's pods. Needs Kubernetes 1.30 or later. An older cluster installs without them. See [Tokens and exec](permissions.md#tokens-and-exec).
+Makes the two admission policies that let no one but the kubelet get a token for the agent's ServiceAccount, run nothing with it or with the agent's claim or Secrets but the chart's own pods, and refuse exec, attach, port-forward and debug containers in SetDrift's pods. The chart needs Kubernetes 1.30 or later. Turned off, each snapshot carries an `ACCESS_POLICY_MISSING` warning. See [Tokens and exec](permissions.md#tokens-and-exec).
 
 ```sh
 --set accessPolicies.enabled=false

@@ -12,7 +12,7 @@
 | Service account tokens | Removed, as the token controller writes them |
 | `last-applied-configuration` | Removed from every object |
 | A value in any other object, in a known credential format | Replaced (see the list below) |
-| A value in any other object, under a secret-like name | Replaced when the name holds a word like password, passwd, pwd, secret, token, apikey, credential, privatekey or passphrase, or a pair like api key, access key, private key or secret key |
+| A value in any other object, under a secret-like name | Replaced when the name holds a word like password, passwd, pwd, secret, token, apikey, credential, privatekey, passphrase, kubeconfig, bearer, authorization, pat, jwk or otp, seed as the last word, or a pair like api key, access key, private key or secret key |
 | A field of protected settings in any other object, like `protectedParameters` or `protectedSettings` | Every value under the field is replaced, whatever its name. The key names are kept |
 | A GKE BackendConfig's IAP client secret and Cloud CDN signing keys (`spec.iap.oauthclientCredentials.clientSecret`, `spec.cdn.signedUrlKeys[].keyValue`) | Replaced, whatever the value looks like, since the API holds them in plain text. The rest of the BackendConfig is kept |
 | `aks.clusterconfig.azure.com` and `clusterconfig.azure.com` | Not read at all. Their ExtensionConfigs and FluxConfigs hold the protected settings and Git credentials Azure sends the cluster |
