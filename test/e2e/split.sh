@@ -27,6 +27,8 @@ ins=setdrift-ingest
 release=acme
 gk=$release-gatekeeper
 img=setdrift-split-e2e
+# the chart tells which agent and gatekeeper fit by their versions, so the local images are tagged as builds of this appVersion
+tag=$(awk '$1 == "appVersion:" {print $2}' "$root/charts/setdrift-agent/Chart.yaml")-e2e
 
 say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 checks_ok=0
@@ -110,7 +112,7 @@ spec:
   automountServiceAccountToken: false
   containers:
     - name: splittest
-      image: $img/splittest:e2e
+      image: $img/splittest:$tag
       imagePullPolicy: Never
       args: $args
       env:
@@ -132,11 +134,12 @@ YAML
 }
 
 # install runs helm upgrade --install with the values every step shares, then the ones given
+# accessPolicies is off since the crafted pods run as the collector's ServiceAccount, which the tokens policy refuses, accesspolicies.sh tests the policies
 install() {
   helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns \
-    --set image.repository=$img/agent --set image.tag=e2e --set image.pullPolicy=Never \
-    --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag=e2e --set gatekeeper.image.digest= --set gatekeeper.image.pullPolicy=Never \
-    --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
+    --set image.repository=$img/agent --set image.tag="$tag" --set image.pullPolicy=Never \
+    --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag="$tag" --set gatekeeper.image.digest= --set gatekeeper.image.pullPolicy=Never \
+    --set accessPolicies.enabled=false --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
     --set-file ingest.caBundle="$work/ca.pem" --set capture.settle=3s --set capture.interval=20s --set health.interval=5s \
     --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$pod_cidr}" --set-file gatekeeper.serviceAccountKeys="$work/keys.json" "$@" >/dev/null
 }
@@ -153,12 +156,12 @@ for bin in agent gatekeeper; do
   (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X setdrift.io/setdrift-engine/internal/version.Version=v0.0.0-e2e" \
     -o "$ctx/linux/$arch/setdrift-$bin" ./cmd/$bin)
   cp "$root"/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} "$ctx/"
-  docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/$bin/Dockerfile" -t "$img/$bin:e2e" "$ctx" >/dev/null
+  docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/$bin/Dockerfile" -t "$img/$bin:$tag" "$ctx" >/dev/null
 done
 mkdir -p "$work/splittest"
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "$work/splittest/splittest" ./test/e2e/split/splittest)
 printf 'FROM gcr.io/distroless/static-debian12:nonroot\nCOPY splittest /splittest\nENTRYPOINT ["/splittest"]\n' >"$work/splittest/Dockerfile"
-docker build -q --platform "linux/$arch" -t "$img/splittest:e2e" "$work/splittest" >/dev/null
+docker build -q --platform "linux/$arch" -t "$img/splittest:$tag" "$work/splittest" >/dev/null
 
 say "creating kind cluster $name without its default CNI"
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnetworking:\n  disableDefaultCNI: true\n' >"$work/kind.yaml"
@@ -175,7 +178,7 @@ docker exec -i "$node" sh -c 'cat > /etc/cni/net.d/10-kindnet.conflist' <<CNI
  {"type":"portmap","capabilities":{"portMappings":true}}]}
 CNI
 until_ok 120 k wait --for=condition=Ready "node/$node" --timeout=5s
-kind load docker-image --name "$name" $img/agent:e2e $img/gatekeeper:e2e $img/splittest:e2e >/dev/null 2>&1
+kind load docker-image --name "$name" $img/agent:$tag $img/gatekeeper:$tag $img/splittest:$tag >/dev/null 2>&1
 pod_subnet=$(k -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | awk '/podSubnet/ {print $2}')
 fingerprint=$(k get ns kube-system -o jsonpath='{.metadata.uid}')
 # the cluster's public signing keys, the gatekeeper tells the collector's token by them
@@ -200,7 +203,7 @@ spec:
     spec:
       containers:
         - name: ingest
-          image: $img/splittest:e2e
+          image: $img/splittest:$tag
           imagePullPolicy: Never
           args: [ingest]
           env:

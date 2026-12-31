@@ -147,8 +147,9 @@ a read.
 | `FIXTURE_ORG_CLUSTER` | `azure-fixture` on Azure | The fixture's cluster name in the fixture org |
 | `SETDRIFT_TOKEN` | none | A findings API token of the fixture org, made in its Settings under API tokens, sent only in a header read from stdin |
 | `E2E_FINDINGS` | `auto` | `auto` runs the findings check when the token and cluster name are set and notes it skipped otherwise, `require` fails a run that can't check, `off` skips it |
-| `E2E_FINDINGS_SECONDS` | 1800 | How long to wait for the agent's snapshot, then for the findings to close |
-| `FIXTURE_AGENT_NAMESPACE` | `setdrift` | Where the fixture's agent runs; its log says when it sent a snapshot |
+| `E2E_FINDINGS_SECONDS` | 1800 | The findings check's one deadline, for the agent to send its snapshot of the cleaned cluster and for the findings to close. On AWS and GCP the nodes go down once the snapshot is sent |
+| `E2E_AGENT_QUIET` | 360 | Seconds after the run's objects are gone before the agent's newest snapshot counts, 5 settle times and a minute for its capture |
+| `FIXTURE_AGENT_NAMESPACE` | `setdrift` | Where the fixture's agent runs. The check pairs its snapshot and sent lines by snapshot id, and a send with a note (quarantined) or a dropped one fails it at once |
 
 ## Release checks
 

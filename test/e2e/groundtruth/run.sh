@@ -303,7 +303,7 @@ done
 # it deletes namespaces only once the run held every lock, so a run that stopped at a lock another run holds never deletes that run's namespaces
 # a cloud whose cluster's namespaces didnt all go isnt swept, their Services and claims may still own what the cloud made, as fx_cloud_sweep waits
 cleanup() {
-  local rc=$? u kc c ended unclean=" "
+  local rc=$? u kc c begun ended unclean=" "
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   gt_lanes_stop || { say "FAILED: a lane of run $gt_run wouldnt stop"; rc=1; }
@@ -315,6 +315,8 @@ cleanup() {
   # the redactor hides every file it wrote again with every value the run saw, and ends, see lib/capture.sh
   gt_cap_unserve || { say "FAILED: the redactor didnt end cleanly, see $gt_work/redactor.log"; rc=1; }
   rmdir "${gt_sock_dir:-/nonexistent}" 2>/dev/null || true
+  # the agent's snapshots from before this show the run's namespaces, so the findings check counts none of them
+  begun=$(date +%s)
   if ((locked)); then
     for u in ${used[@]+"${used[@]}"}; do
       c=${u%%|*} kc=${u#*|}
@@ -333,7 +335,7 @@ cleanup() {
     done
     ended=$(date +%s)
     for c in $clouds; do
-      gt_findings_check "$c" "$(gt_kubeconfig "$c" fixture)" "$ended" || rc=1
+      gt_findings_check "$c" "$(gt_kubeconfig "$c" fixture)" "$begun" "$ended" || rc=1
     done
   fi
   # each lock goes only while this run still holds it, as e2e_unlock does
