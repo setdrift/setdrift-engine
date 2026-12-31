@@ -103,6 +103,38 @@ diff <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.
   <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/rbac.yaml)
 ```
 
+## Tokens and exec
+
+The chart makes two ValidatingAdmissionPolicies of its own, each with a binding that denies and `failurePolicy: Fail`, so an API server that can't run them refuses the request. They're named after the release and apply only in its namespace.
+
+| Policy | Refuses |
+|---|---|
+| `setdrift-agent-tokens` | A token for the agent's ServiceAccount from anyone but the kubelet, like `kubectl create token setdrift-agent`. A legacy token Secret for it. A Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or ReplicationController that runs as it, unless it's the chart's Deployment, or a pod or ReplicaSet made from it, and every container runs the agent's image repository with the image's own command. A copy made with `kubectl debug --copy-to` too |
+| `setdrift-agent-exec` | `kubectl exec`, `attach`, `port-forward` and `debug` in the agent's pod, and the collector's and the gatekeeper's in the guarded install, from anyone outside a break-glass group. The first three arrive as `CONNECT`, a debug container as an `UPDATE` of `pods/ephemeralcontainers` |
+
+The kubelet gets each pod's token for itself, as `system:node:<node>`, so SetDrift's pods still start. A sidecar injector, like a service mesh's, can't add a container to the agent's pod, so keep it out of the release's namespace. The exec policy knows SetDrift's pods by their names, which start with the release's name, so in a namespace you share it covers any pod whose name starts the same way.
+
+### Break-glass
+
+A member of a group in [`accessPolicies.breakGlassGroups`](settings.md#accesspoliciesbreakglassgroups), `setdrift:break-glass` by default, can still exec into SetDrift's pods. Reach it through impersonation, which needs `impersonate` on your user and on the group. Where the API server's audit log is on, it records each use under your own name.
+
+```sh
+kubectl -n setdrift exec deploy/setdrift-agent --as=$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}') \
+  --as-group=setdrift:break-glass -- /usr/bin/setdrift-agent --help
+```
+
+### What they can't reach
+
+| Path | Why |
+|---|---|
+| Impersonating the agent, with `impersonate` on its ServiceAccount or on the user `system:serviceaccount:setdrift:setdrift-agent` | The API server acts as the agent before admission sees the request. Grant `impersonate` only to cluster admins |
+| `nodes/proxy`, the kubelet's API | It execs into any pod on the node without the API server. The agent's own check refuses it for the agent. Grant it to no one else who doesn't need it |
+| The cloud's access to a node, like SSH, AWS Systems Manager, `az vmss run-command` or GKE's node SSH | It runs on the node, outside Kubernetes |
+| Deleting or changing the policies | A cluster admin can. Keep `validatingadmissionpolicies` writes to cluster admins |
+| Kubernetes older than 1.30 | ValidatingAdmissionPolicy is v1 from 1.30. On an older cluster the chart installs without them and its notes say so |
+
+Turn them off with [`accessPolicies.enabled=false`](settings.md#accesspoliciesenabled).
+
 ## Admission policy
 
 The sample holds two ValidatingAdmissionPolicies, each with a binding that denies. It needs Kubernetes 1.30 or later.

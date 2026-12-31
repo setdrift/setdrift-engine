@@ -1,0 +1,176 @@
+{{- /* two admission policies keep SetDrift's credentials and pods to SetDrift, docs/agent/permissions.md explains them
+the tokens policy: no one but the kubelet gets a token for a SetDrift ServiceAccount, and nothing but the chart's own workloads, running the agent's image, runs with one
+the exec policy: no one execs into, attaches to, port-forwards to or adds a debug container to a SetDrift pod, except a member of a break-glass group
+both need ValidatingAdmissionPolicy v1, Kubernetes 1.30 or later; older clusters install without them, and NOTES.txt says so */}}
+{{- if include "setdrift-agent.accessPolicies" . }}
+{{- $name := include "setdrift-agent.name" . }}
+{{- $ap := .Values.accessPolicies | default dict }}
+{{- /* the agent's image repository, and on an upgrade the one the release runs now, so a policy applied after the Deployment still takes both */}}
+{{- $repos := list .Values.image.repository }}
+{{- $running := lookup "apps/v1" "Deployment" .Release.Namespace $name | default dict }}
+{{- range (dig "spec" "template" "spec" "containers" list $running) }}
+{{- $repos = append $repos (regexReplaceAll "(@sha256:[0-9a-f]+|:[^:/@]+)$" .image "") }}
+{{- end }}
+{{- $groups := dig "breakGlassGroups" (list "setdrift:break-glass") $ap }}
+{{- range $groups }}
+{{- if not . }}
+{{- fail "accessPolicies.breakGlassGroups can't hold an empty group name; leave the list empty for no break-glass path" }}
+{{- end }}
+{{- if hasPrefix "system:" . }}
+{{- fail (printf "accessPolicies.breakGlassGroups can't hold %q: a system: group like system:masters or system:authenticated holds identities that aren't break-glass" .) }}
+{{- end }}
+{{- end }}
+# no one but the kubelet gets a token for a SetDrift ServiceAccount: a TokenRequest, a legacy token Secret,
+# or a pod, or a workload that makes pods, that runs as one, unless it's the chart's own and runs only the agent's image
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-tokens
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [serviceaccounts/token]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [secrets, pods, replicationcontrollers]
+      - apiGroups: [apps]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, replicasets, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  variables:
+    # each SetDrift ServiceAccount, with the workloads, Kind/name, the chart runs as it; pods and ReplicaSets are named by their controllers
+    - name: accounts
+      expression: >-
+        {'{{ $name }}': ['Deployment/{{ $name }}']}
+    - name: repos
+      expression: {{ $repos | uniq | toJson | squote }}
+    - name: resource
+      expression: request.resource.resource
+    - name: spec
+      expression: >-
+        variables.resource == 'pods' ? object.spec :
+        variables.resource == 'cronjobs' ? object.spec.jobTemplate.spec.template.spec :
+        variables.resource in ['deployments', 'replicasets', 'statefulsets', 'daemonsets', 'jobs', 'replicationcontrollers'] &&
+          has(object.spec.template) && has(object.spec.template.spec) ? object.spec.template.spec : null
+    # the ServiceAccount a pod spec runs as, by either field, or default
+    - name: account
+      expression: >-
+        variables.spec == null ? '' :
+        has(variables.spec.serviceAccountName) && variables.spec.serviceAccountName != '' ? variables.spec.serviceAccountName :
+        has(variables.spec.serviceAccount) && variables.spec.serviceAccount != '' ? variables.spec.serviceAccount : 'default'
+    - name: containers
+      expression: >-
+        variables.spec == null ? [] :
+        variables.spec.containers +
+        (has(variables.spec.initContainers) ? variables.spec.initContainers : []) +
+        (has(variables.spec.ephemeralContainers) ? variables.spec.ephemeralContainers : [])
+    - name: tokenAnnotation
+      expression: >-
+        variables.resource == 'secrets' && has(object.metadata.annotations) &&
+        'kubernetes.io/service-account.name' in object.metadata.annotations ?
+        object.metadata.annotations['kubernetes.io/service-account.name'] : ''
+  validations:
+    # the kubelet asks for the token of each pod it runs, as system:node:<node>, and the node authorizer lets it ask only for its own pods
+    - expression: >-
+        !(variables.resource == 'serviceaccounts' && request.subResource == 'token' && request.name in variables.accounts) ||
+        request.userInfo.username.startsWith('system:node:')
+      reason: Forbidden
+      messageExpression: >-
+        'only the kubelet gets a token for the SetDrift ServiceAccount ' + request.name + ', and ' + request.userInfo.username + ' isn\'t a node'
+    - expression: '!(variables.tokenAnnotation in variables.accounts)'
+      reason: Forbidden
+      messageExpression: >-
+        'a token Secret for the SetDrift ServiceAccount ' + variables.tokenAnnotation + ' is refused, no one but the kubelet gets its token'
+    - expression: >-
+        !(variables.account in variables.accounts) ||
+        variables.resource in ['pods', 'replicasets'] || (object.kind + '/' + object.metadata.name) in variables.accounts[variables.account]
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' runs as the SetDrift ServiceAccount ' + variables.account +
+        ', which only ' + variables.accounts[variables.account].join(', ') + ' may'
+    - expression: >-
+        !(variables.account in variables.accounts) ||
+        variables.containers.all(c, !has(c.command) && variables.repos.exists(r, c.image.startsWith(r + ':') || c.image.startsWith(r + '@')))
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' runs as the SetDrift ServiceAccount ' + variables.account +
+        ', so each container must run the agent image (' + variables.repos.join(', ') + ') with its own command; refused: ' +
+        variables.containers.filter(c, has(c.command) || !variables.repos.exists(r, c.image.startsWith(r + ':') || c.image.startsWith(r + '@'))).map(c, c.name + ' ' + c.image).join(', ') +
+        '. A sidecar injector (a service mesh, an agent) must skip this namespace. After a helm upgrade that changed image.repository, run the same upgrade again: the policy takes the new repository a moment after the Deployment is refused'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-tokens
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}-tokens
+  validationActions: [Deny]
+---
+# no one execs into, attaches to, port-forwards to or adds a debug container to a SetDrift pod, the agent's, the collector's or the gatekeeper's,
+# except a member of a group in accessPolicies.breakGlassGroups; exec, attach and port-forward arrive as CONNECT, a debug container as UPDATE
+# a CONNECT carries the pod's name and not the pod, so the policy knows SetDrift's pods by their names, which their Deployments' names start
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}-exec
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CONNECT]
+        resources: [pods/exec, pods/attach, pods/portforward]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
+  matchConditions:
+    - name: setdrift-pod
+      expression: >-
+        request.name.startsWith('{{ $name }}-') || request.name.startsWith('{{ include "setdrift-agent.gatekeeper" . }}-')
+  variables:
+    - name: breakGlass
+      expression: {{ $groups | toJson | squote }}
+  validations:
+    - expression: >-
+        has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in variables.breakGlass)
+      reason: Forbidden
+      messageExpression: >-
+        request.userInfo.username + ' can\'t ' + (request.subResource == 'ephemeralcontainers' ? 'add a debug container to' : request.subResource + ' into') +
+        ' the SetDrift pod ' + request.name + '; only a member of ' + variables.breakGlass.join(' or ') + ' may, the break-glass path in docs/agent/permissions.md'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}-exec
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}-exec
+  validationActions: [Deny]
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

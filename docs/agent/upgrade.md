@@ -122,6 +122,8 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 
 With the guarded install from the SetDrift app, add `--set-file gatekeeper.serviceAccountKeys=service-account-keys.json` as above. [Settings](settings.md) lists every value.
 
+A change to `image.repository`, like a move to a mirror, can fail the first time with `setdrift-agent-tokens ... denied request`. Helm changes the Deployment before the [tokens policy](permissions.md#tokens-and-exec), so the policy doesn't know the new repository yet. Run the same upgrade again.
+
 ## Move between installs
 
 | From | To | How |

@@ -183,6 +183,14 @@ networkPolicy:
   # with topology split they go to the gatekeeper's policy, and the collector keeps only the API server and the gatekeeper
   extraEgress: []
 
+accessPolicies:
+  # Make two admission policies, on Kubernetes 1.30 or later: one lets no one but the kubelet get a token for SetDrift's ServiceAccounts, and runs nothing as them but the chart's own workloads with the agent's image,
+  # the other refuses exec, attach, port-forward and debug containers in SetDrift's pods; false leaves both out, and older clusters install without them, which NOTES.txt says
+  enabled: true
+  # Groups whose members may still exec, attach, port-forward and debug SetDrift's pods, the break-glass path; never a system: group
+  # use it through impersonation, which the API server's audit log records: kubectl exec --as=<you> --as-group=setdrift:break-glass ...
+  breakGlassGroups: [setdrift:break-glass]
+
 serviceAccount:
   # Annotations for the agent's ServiceAccount, like an IRSA role for the s3 destination
   annotations: {}
