@@ -13,7 +13,7 @@ import (
 
 // selector makes a module with packages a, b importing a, and c importing nothing, commits it, applies change, commits again,
 // and gives back what ci-test.sh printed for the change in pr mode, readers is the readers list
-func selector(t *testing.T, readers string, change func(dir string)) string {
+func selector(t *testing.T, readers, security string, change func(dir string)) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("needs git")
@@ -36,6 +36,7 @@ func selector(t *testing.T, readers string, change func(dir string)) string {
 		"c/c.go":      "package c\n\nfunc C() int { return 3 }\n",
 		"c/c_test.go": "package c\n\nimport \"testing\"\n\nfunc TestC(t *testing.T) {}\n",
 		readersList:   readers,
+		securityList:  security,
 	}
 	for name, body := range files {
 		write(t, filepath.Join(dir, name), body)
@@ -88,33 +89,37 @@ func write(t *testing.T, name, body string) {
 // check that each change runs the packages it can break, and every package when the selector can't tell
 func TestSelectorEscapes(t *testing.T) {
 	cases := []struct {
-		name    string
-		readers string
-		change  func(dir string)
-		want    []string
+		name     string
+		readers  string
+		security string
+		change   func(dir string)
+		want     []string
 	}{
-		{"a change to a runs a and b, which imports it", "", func(dir string) {
+		{"a change to a runs a and b, which imports it", "", "", func(dir string) {
 			write(t, filepath.Join(dir, "a", "a.go"), "package a\n\nfunc A() int { return 4 }\n")
 		}, []string{"2 of 3 packages picked", "example.com/m/a", "example.com/m/b"}},
-		{"a test file that doesnt parse runs every package", "", func(dir string) {
+		{"a test file that doesnt parse runs every package", "", "", func(dir string) {
 			write(t, filepath.Join(dir, "a", "a_test.go"), "package a\n\nfunc TestA(t *testing.T) {\n")
 		}, []string{"every package runs", "3 of 3 packages picked"}},
-		{"a test file importing a missing package runs every package", "", func(dir string) {
+		{"a test file importing a missing package runs every package", "", "", func(dir string) {
 			write(t, filepath.Join(dir, "c", "c_test.go"), "package c\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/nope\"\n)\n\nvar _ = nope.X\n\nfunc TestC(t *testing.T) {}\n")
 		}, []string{"every package runs", "3 of 3 packages picked"}},
-		{"a file renamed out of a runs a and b", "", func(dir string) {
+		{"a file renamed out of a runs a and b", "", "", func(dir string) {
 			if err := os.Rename(filepath.Join(dir, "a", "x.go"), filepath.Join(dir, "c", "x.go")); err != nil {
 				t.Fatal(err)
 			}
 			write(t, filepath.Join(dir, "c", "x.go"), "package c\n\nfunc X() int { return 2 }\n")
 		}, []string{"example.com/m/a", "example.com/m/b", "3 of 3 packages picked"}},
-		{"a change to a runs c too when the readers list names it", "c\n", func(dir string) {
+		{"a change to a runs c too when the readers list names it", "c\n", "", func(dir string) {
+			write(t, filepath.Join(dir, "a", "a.go"), "package a\n\nfunc A() int { return 4 }\n")
+		}, []string{"3 of 3 packages picked", "example.com/m/c"}},
+		{"a change to a runs c too when the security list names it", "", "c\n", func(dir string) {
 			write(t, filepath.Join(dir, "a", "a.go"), "package a\n\nfunc A() int { return 4 }\n")
 		}, []string{"3 of 3 packages picked", "example.com/m/c"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			out := selector(t, c.readers, c.change)
+			out := selector(t, c.readers, c.security, c.change)
 			for _, w := range c.want {
 				found := false
 				for _, alt := range strings.Split(w, "|") {
@@ -130,6 +135,36 @@ func TestSelectorEscapes(t *testing.T) {
 
 // readersList is where ci-test.sh and ci-readers.sh find the readers list, from the module root
 const readersList = ".github/ci/readers"
+
+// securityList is where ci-test.sh finds the security tests that run on every change
+const securityList = ".github/ci/security"
+
+// security are the secret-safety test packages a pull request never skips: redaction, the secret corpus, the leak fixtures,
+// redaction parity and the gatekeeper contract, which holds gatekeeper parity
+var security = []string{"internal/gatekeeper/contract", "internal/leakfixture", "internal/redactparity", "internal/secretbar", "pkg/redact"}
+
+// check that the security list names every security package, and that each is a package with tests
+func TestSecurityAlwaysRuns(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", securityList))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			listed[l] = true
+		}
+	}
+	for _, p := range security {
+		if !listed[p] {
+			t.Errorf("%s doesn't list %s, so a pull request could skip its tests", securityList, p)
+		}
+		tests, _ := filepath.Glob(filepath.Join("..", "..", p, "*_test.go"))
+		if len(tests) == 0 {
+			t.Errorf("%s has no tests", p)
+		}
+	}
+}
 
 // guard runs ci-readers.sh on one trace, a test of package own that opened each of opened, and gives back its output and exit error
 func guard(t *testing.T, readers, own string, opened ...string) (string, error) {

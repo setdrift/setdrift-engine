@@ -12,7 +12,8 @@
 #   full   every test runs, -shuffle=on -count=1, for main, the release tag, runs by hand and a pull request labeled ci-full, the default
 #   pr     only the packages the pull request's change can affect run, -count=1, no -shuffle
 #          a change to any file that isnt Go source in a package directory, go.mod and go.sum included, runs every package, since a test can read any file
-#          a change to Go source runs each package whose test binary builds that source, plus the packages in .github/ci/readers
+#          a change to Go source runs each package whose test binary builds that source, plus the packages in .github/ci/readers and .github/ci/security
+#          .github/ci/security is the secret-safety tests, redaction, the secret corpus and gatekeeper parity, which run on every change whatever it touched
 #
 # TEST_TRACE=on runs every test binary under strace, through scripts/ci-trace.sh, and scripts/ci-readers.sh then fails the run
 # if a test opened another package's Go source or folder and its package isnt in .github/ci/readers, its on by default in CI
@@ -39,6 +40,7 @@ fi
 
 mode=${TEST_MODE:-full}
 readers=.github/ci/readers
+security=.github/ci/security
 if [ "${CI:-}" = true ]; then trace=${TEST_TRACE:-on}; else trace=${TEST_TRACE:-off}; fi
 name=${SHARD:-${GITHUB_JOB:-local}}
 module=$(go list -m)
@@ -145,7 +147,8 @@ if [ "$everything" = true ]; then
 else
   echo "changed packages: ${changed[*]-none}"
   # the packages whose tests read Go source their test binary doesnt build, so any change can change their result, run on every change
-  listed=$(sed -n 's#^\([^#][^ ]*\).*#'"$module"'/\1#p' "$readers")
+  # and the security tests, which run on every change
+  listed=$(sed -n 's#^\([^#][^ ]*\).*#'"$module"'/\1#p' "$readers" "$security")
   for p in "${all[@]}"; do
     if grep -qxF "$p" <<<"$listed"; then run+=("$p"); fi
   done
