@@ -1,0 +1,64 @@
+# runs the test functions a pull request adds or edits twice, with -race, -count=1 and -shuffle on two different seeds, and fails if the two runs disagree
+# a test that passes only by luck of the order, the timing or what an earlier run left behind fails here, on the pull request that wrote it, instead of turning a later one red
+# scripts/twice.sh does the work and prints both seeds with the commands that replay each run, so a failure can be reproduced locally
+# a pull request that changes no test function exits in seconds, before Go is set up
+name: twice
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit to compare against, the tests changed since it run twice
+        required: true
+
+permissions:
+  contents: read
+
+# a new push to a pull request cancels the run still going for its previous push
+concurrency:
+  group: twice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  twice:
+    runs-on: ubuntu-latest
+    # each go test run has -timeout 10m, two runs and the compile fit well inside this
+    timeout-minutes: 25
+    steps:
+      # a pull request's checkout is the merge commit, its first parent is the base branch's tip, so a depth of 2 holds both sides of the diff
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+      - id: pick
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base }}
+        run: |
+          set -euo pipefail
+          picked=$(scripts/twice.sh list "$BASE" HEAD)
+          echo "$picked"
+          echo "base=$BASE" >>"$GITHUB_OUTPUT"
+          # checking if any test changed, if not the job ends here
+          if [ -n "$picked" ]; then echo "any=true" >>"$GITHUB_OUTPUT"; else echo "no test function changed"; fi
+      - if: steps.pick.outputs.any == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # ci.yaml's test cache from main, restored only, so only what changed is compiled
+      - if: steps.pick.outputs.any == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+          restore-keys: go-test-
+      - if: steps.pick.outputs.any == 'true'
+        name: Run the changed tests twice
+        env:
+          BASE: ${{ steps.pick.outputs.base }}
+        run: scripts/twice.sh run "$BASE" HEAD
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
