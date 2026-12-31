@@ -3,6 +3,8 @@
 # setdrift-agent-rbac refuses any RoleBinding or ClusterRoleBinding that names the agent's ServiceAccount, except the chart's own,
 # and any change to the agent's ClusterRole that reaches Secrets or adds a verb past get, list and watch
 # it assumes the agent runs as the release setdrift-agent in the namespace setdrift; change the names below if yours differ
+# with rbac.syncRoles, the chart's default, the chart installs its own setdrift-agent-rbac, which also bounds the role syncer, so apply only setdrift-agent-images from here;
+# setdrift-agent-rbac below is for rbac.create=false or rbac.syncRoles=false
 # it needs Kubernetes 1.30 or later; applying it looks like this
 #
 #   kubectl apply -f admission-policy.yaml

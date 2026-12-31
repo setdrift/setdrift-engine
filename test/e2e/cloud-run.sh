@@ -61,6 +61,65 @@ e2e_export() {
   e2e_sd e2e_fresh "$out" "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"} >&2
 }
 
+# e2e_hold takes the ground-truth name of the run's cluster, like AWS_AUTO_MODE, and when E2E_HOLD names a folder, holds the cluster for a ground-truth run
+# it writes <folder>/<name>.env, setting GT_KUBECONFIG_<name> and GT_NAME_<name>, and <folder>/<name>.kubeconfig, a copy of the run's,
+# then waits until <folder>/done exists or E2E_HOLD_MINUTES (240, at most 300) pass, and removes both, the cleanup removes them too
+# a script whose reaper reads a last use, like eks-auto.sh, defines e2e_hold_tick, called every 5 minutes of the hold
+# a kubeconfig holding a credential, a client key or a token, is never copied, only one whose exec plugin gets a token each time
+e2e_hold() {
+  [[ -n ${E2E_HOLD:-} ]] || return 0
+  local gt=$1 minutes=${E2E_HOLD_MINUTES:-240} end n=0
+  if [[ ! $minutes =~ ^[1-9][0-9]{0,2}$ ]] || ((minutes > 300)); then
+    say "E2E_HOLD_MINUTES is a number of minutes from 1 to 300, not $minutes, so $name isnt held"
+    return 1
+  fi
+  if grep -qE '^[[:space:]]*(client-key-data|client-key|token|password):' "$KUBECONFIG"; then
+    say "the kubeconfig of $name holds a credential, so it isnt copied and $name isnt held"
+    return 1
+  fi
+  mkdir -p "$E2E_HOLD"
+  e2e_held=$E2E_HOLD/$gt
+  (
+    umask 077
+    cp "$KUBECONFIG" "$e2e_held.kubeconfig"
+    printf 'export GT_KUBECONFIG_%s=%q\nexport GT_NAME_%s=%q\n' "$gt" "$e2e_held.kubeconfig" "$gt" "$name" >"$e2e_held.env"
+  )
+  say "holding $name for the ground-truth run, source $e2e_held.env, and touch $E2E_HOLD/done when it ends, $minutes minutes at most"
+  end=$(($(date +%s) + minutes * 60))
+  while [[ ! -e $E2E_HOLD/done ]] && (($(date +%s) < end)); do
+    if declare -F e2e_hold_tick >/dev/null && ((n % 10 == 0)); then e2e_hold_tick || say "WARNING: the hold's tick failed, the reaper may tear $name down early"; fi
+    n=$((n + 1))
+    sleep 30
+  done
+  [[ -e $E2E_HOLD/done ]] || say "the hold of $name passed $minutes minutes, so it ends now"
+  e2e_unhold
+}
+
+# e2e_hold_ready checks an E2E_HOLD before the cluster is made, so a hold that would end at once or go unseen by the backstop costs nothing
+# a done file left from an earlier hold would end this one as it starts, the run's e2e_claim keeps the backstop off the held cluster
+e2e_hold_ready() {
+  [[ -n ${E2E_HOLD:-} ]] || return 0
+  local minutes=${E2E_HOLD_MINUTES:-240}
+  if [[ ! $minutes =~ ^[1-9][0-9]{0,2}$ ]] || ((minutes > 300)); then
+    say "E2E_HOLD_MINUTES is a number of minutes from 1 to 300, not $minutes, stopping before creating anything"
+    return 1
+  fi
+  [[ ! -e $E2E_HOLD/done ]] ||
+    { say "$E2E_HOLD/done is left from an earlier hold and would end this one at once, remove it or use a new folder, stopping before creating anything"; return 1; }
+  return 0
+}
+
+# e2e_ttl_hours prints the hours a reaper waits before it deletes the run's cluster, the run's own default, or with a hold, the hold and 2 hours more
+e2e_ttl_hours() {
+  if [[ -n ${E2E_HOLD:-} ]]; then echo $(((${E2E_HOLD_MINUTES:-240} + 59) / 60 + 2)); else echo "$1"; fi
+}
+
+# e2e_unhold removes the files e2e_hold wrote, so a ground-truth run never reads a cluster that is going
+e2e_unhold() {
+  [[ -z ${e2e_held:-} ]] || rm -f "$e2e_held.env" "$e2e_held.kubeconfig"
+  e2e_held=""
+}
+
 # cloud_run takes the settings above and runs the shared phases, returning 1 when a check failed so the run fails
 # the cloud script has built setdrift before creating its cluster, gated the cluster ready and made e2e_keep, the folder of the run
 cloud_run() {

@@ -165,6 +165,27 @@ func Plan(cases []*Case, run string, caps Capabilities, release bool) ([]PlanIte
 			}
 			it.Runs = append(it.Runs, r)
 		}
+		// the Automatic runs go ahead only when the run has that cluster, a 6-way run, and a skip of one is listed with its reason, never fatal at a release
+		for _, r := range Siblings(c, run) {
+			tc, cl := TargetCloud(r.Target), TargetCluster(r.Target)
+			if _, ok := caps[tc][cl]; !ok {
+				continue
+			}
+			why := AutomaticSkip(c, r)
+			if why == "" {
+				if m := caps.missing(tc, cl, r.Needs); len(m) > 0 {
+					why = "needs " + strings.Join(m, ", ")
+				}
+			}
+			if why != "" {
+				if it.SkippedRuns == nil {
+					it.SkippedRuns = map[string]string{}
+				}
+				it.SkippedRuns[r.Key()] = "automatic, " + why
+				continue
+			}
+			it.Runs = append(it.Runs, r)
+		}
 		it.GCPExtraVCPUs, it.GCPAutopilot = gcpWork(c, it)
 		out = append(out, it)
 	}

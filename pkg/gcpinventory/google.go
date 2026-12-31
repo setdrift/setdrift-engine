@@ -15,6 +15,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	"setdrift.io/setdrift-engine/internal/retry"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
@@ -91,17 +92,20 @@ func (a *httpAPI) do(ctx context.Context, method, u string, body []byte, out any
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	tok.SetAuthHeader(req)
-	req.Header.Set("Accept", "application/json")
-	// checking if theres a body, if so its JSON
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := a.client.Do(req)
+	// sending the request, again after a 429 or 503 as long as Google's Retry-After asks, invoking retry.Do, its defined in internal/retry/retry.go
+	resp, err := retry.Do(ctx, func() (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		tok.SetAuthHeader(req)
+		req.Header.Set("Accept", "application/json")
+		// checking if theres a body, if so its JSON
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		return a.client.Do(req)
+	})
 	if err != nil {
 		return err
 	}

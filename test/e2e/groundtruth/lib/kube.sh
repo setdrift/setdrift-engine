@@ -484,8 +484,9 @@ gt_slots_try() {
   for w in "$@"; do n=$((n + 1)); : >"$gt_work/slots/$w/${key//[^a-z0-9]/-}.$n" || return 1; done
 }
 
-# the GCP trial runs at most 8 vCPUs at once
-gt_gcp_vcpu_cap=8
+# the GCP trial runs at most 8 vCPUs at once, GT_GCP_VCPU_CAP sets another cap for a project whose CPUS_ALL_REGIONS quota is higher,
+# never above it, like the GCP fixture's 12, so a 6-way run's Autopilot work fits beside the fixture's nodes
+gt_gcp_vcpu_cap=${GT_GCP_VCPU_CAP:-8}
 
 # gt_vcpu_take takes the case's key, the vCPUs it adds on GCP and the vCPUs free under the trial's cap, and waits until they fit,
 # so GCP work that would go over the cap runs one at a time, across every lane, it fails at once when the case cant fit even alone

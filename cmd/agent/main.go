@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,14 +12,18 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/pflag"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	admissionv1client "k8s.io/client-go/kubernetes/typed/admissionregistration/v1"
 	authorizationv1 "k8s.io/client-go/kubernetes/typed/authorization/v1"
+	batchv1client "k8s.io/client-go/kubernetes/typed/batch/v1"
 	"k8s.io/client-go/kubernetes/typed/core/v1"
 	rbacv1 "k8s.io/client-go/kubernetes/typed/rbac/v1"
 	"k8s.io/client-go/metadata"
@@ -28,6 +33,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/agent"
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/memlimit"
+	"setdrift.io/setdrift-engine/internal/rolesync"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -68,7 +74,39 @@ type options struct {
 }
 
 func main() {
+	// checking if the first argument is sync-roles, if so this run is the chart's role syncer, its defined in syncroles.go
+	if len(os.Args) > 1 && os.Args[1] == "sync-roles" {
+		os.Exit(syncRolesMain(os.Args[2:]))
+	}
 	var o options
+	// invoking newFlags, its defined below
+	fs, showVersion := newFlags(&o)
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return
+		}
+		os.Exit(2)
+	}
+	if *showVersion {
+		fmt.Println("setdrift-agent", version.Version)
+		return
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if soft := memlimit.Set(os.Getenv); soft > 0 {
+		log.Info("soft memory limit set from the container's", "bytes", soft)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, o, log); err != nil {
+		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write, invoking stopped, its defined below
+		stopped(log, terminationLog, err)
+		os.Exit(1)
+	}
+}
+
+// newFlags takes the options and gives back the agent's flag set filling them, and the --version flag
+// the chart's args test parses what the chart renders with this same set
+func newFlags(o *options) (*pflag.FlagSet, *bool) {
 	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
 	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir, or gate when the agent runs as a collector beside a gatekeeper; required")
@@ -102,28 +140,7 @@ func main() {
 	fs.StringVar(&o.s3.Region, "s3-region", "", "The bucket's region")
 	fs.StringVar(&o.s3.Endpoint, "s3-endpoint", "", "Endpoint of an S3-compatible store, like MinIO; empty for AWS")
 	fs.BoolVar(&o.s3.PathStyle, "s3-path-style", false, "Use path-style bucket addressing, which most S3-compatible stores need")
-	showVersion := fs.Bool("version", false, "Print the version and exit")
-	if err := fs.Parse(os.Args[1:]); err != nil {
-		if errors.Is(err, pflag.ErrHelp) {
-			return
-		}
-		os.Exit(2)
-	}
-	if *showVersion {
-		fmt.Println("setdrift-agent", version.Version)
-		return
-	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if soft := memlimit.Set(os.Getenv); soft > 0 {
-		log.Info("soft memory limit set from the container's", "bytes", soft)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, o, log); err != nil {
-		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write, invoking stopped, its defined below
-		stopped(log, terminationLog, err)
-		os.Exit(1)
-	}
+	return fs, fs.Bool("version", false, "Print the version and exit")
 }
 
 // run takes the flags and runs the agent until ctx ends
@@ -199,24 +216,79 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		w.Detector = &agent.Detector{MaxObjects: o.changeCaptureMax, Log: log}
 	}
 	_, collector := dest.(*agent.Gate)
+	check := &agent.SelfCheck{Authorization: authz, RBAC: rbac, Namespaces: coreClient.Namespaces(),
+		Namespace: o.namespace, ServiceAccount: os.Getenv("SERVICE_ACCOUNT"), Discovery: dc, Limits: lim, Dynamic: dyn}
+	// checking if the chart says whether it made the tokens and exec admission policies, if so they're checked before every snapshot
+	if v := os.Getenv("ACCESS_POLICIES"); v != "" {
+		admission, err := admissionv1client.NewForConfig(cfg)
+		if err != nil {
+			return err
+		}
+		// the chart names the agent's ServiceAccount after the release, and its policies after it
+		release := check.ServiceAccount
+		check.Access = func(ctx context.Context) error {
+			return agent.CheckAccessPolicies(ctx, admission, release, v == "true")
+		}
+	}
+	// checking if the chart runs the role syncer, if so the admission policy that bounds it is checked before every snapshot
+	var builtins *rolesync.BuiltinsCache
+	if os.Getenv("ROLE_SYNC") == "true" {
+		admission, err := admissionv1client.NewForConfig(cfg)
+		if err != nil {
+			return err
+		}
+		// the chart names the agent's ServiceAccount after the release
+		names := rolesync.Names{Release: check.ServiceAccount, Namespace: check.Namespace}
+		check.Policy = func(ctx context.Context) error { return rolesync.Check(ctx, admission, names) }
+		batch, err := batchv1client.NewForConfig(cfg)
+		if err != nil {
+			return err
+		}
+		check.Syncer = func(ctx context.Context) error { return rolesync.CheckSyncer(ctx, rbac, batch, names) }
+		// the built-in types the syncer's CRD check reads, so a CRD's opt-in finding gives the reason the syncer gives
+		disc, err := discovery.NewDiscoveryClientForConfig(cfg)
+		if err != nil {
+			return err
+		}
+		builtins = &rolesync.BuiltinsCache{Client: disc.RESTClient(), Log: log}
+	}
+	// the chart sets RBAC_EXTRA_RESOURCES to rbac.extraApiResources, so the command for a resource the agent can't read keeps them
+	var extra []agent.APIResource
+	extraKnown := false
+	if v := os.Getenv("RBAC_EXTRA_RESOURCES"); v != "" {
+		if err := json.Unmarshal([]byte(v), &extra); err != nil {
+			log.Warn("RBAC_EXTRA_RESOURCES isn't a list of {group, resource}, the fix commands leave it out", "error", redact.Scrub(err))
+			extra = nil
+		} else {
+			extraKnown = true
+		}
+	}
+	// the chart sets ROLE_SYNC_MINUTE with the role syncer, so a finding can say when its next run grants a new CRD
+	var syncMinute *int
+	if m, err := strconv.Atoi(os.Getenv("ROLE_SYNC_MINUTE")); err == nil && m >= 0 && m < 60 {
+		syncMinute = &m
+	}
 	a := &agent.Agent{
-		Collector:      collector,
-		Capturer:       capturer,
-		Store:          store,
-		Buffer:         buf,
-		Dest:           dest,
-		Changes:        w.Changes,
-		ChangeCapture:  w.Detector,
-		Settle:         o.settle,
-		Interval:       o.interval,
-		HealthInterval: o.healthInterval,
-		Version:        version.Version,
-		Log:            log,
+		ExtraResources:      extra,
+		ExtraResourcesKnown: extraKnown,
+		SyncMinute:          syncMinute,
+		Builtins:            builtinsFunc(builtins),
+		Collector:           collector,
+		Capturer:            capturer,
+		Store:               store,
+		Buffer:              buf,
+		Dest:                dest,
+		Changes:             w.Changes,
+		ChangeCapture:       w.Detector,
+		Settle:              o.settle,
+		Interval:            o.interval,
+		HealthInterval:      o.healthInterval,
+		Version:             version.Version,
+		Log:                 log,
 		// the chart sets SERVICE_ACCOUNT from the pod's spec, so the check knows which RoleBindings name the agent
 		// the chart sets RBAC_GROUPS to how its ClusterRole got its custom resource groups, so a group the agent can't read gets a command that grants it
-		RBACMode: os.Getenv("RBAC_GROUPS"),
-		SelfCheck: &agent.SelfCheck{Authorization: authz, RBAC: rbac, Namespaces: coreClient.Namespaces(),
-			Namespace: o.namespace, ServiceAccount: os.Getenv("SERVICE_ACCOUNT"), Discovery: dc, Limits: lim, Dynamic: dyn},
+		RBACMode:  os.Getenv("RBAC_GROUPS"),
+		SelfCheck: check,
 		Refresh: func(ctx context.Context) {
 			// forgetting the types read so far, so the watch and the capture both see ones added since, like a new CRD
 			dc.Invalidate()
@@ -394,6 +466,14 @@ func restConfig(kubeconfig, kubeContext string) (*rest.Config, error) {
 			&clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
 	}
 	return rest.InClusterConfig()
+}
+
+// builtinsFunc gives back the cache's Get, nil without a cache, so the agent checks CRDs strictly
+func builtinsFunc(c *rolesync.BuiltinsCache) func() *rolesync.Builtins {
+	if c == nil {
+		return nil
+	}
+	return c.Get
 }
 
 // Copyright The SetDrift Authors

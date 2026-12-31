@@ -136,6 +136,40 @@ func TestTokensLinear(t *testing.T) {
 	}
 }
 
+// check that findInner finds a long value in the middle of a long run, and that a run repeating the value's inner parts is found too, fail closed, the bytes tried staying linear in the run
+func TestInnerLinear(t *testing.T) {
+	key := []byte("acme-shop-fake-mark-key-32-bytes")
+	val := "acme-head/acme-inner-first/" + strings.Repeat("acme-mid/", 6) + "acme-inner-last/acme-tail"
+	mark, ok := MarkReported(`{"data":{"PASSWORD":"`+val+`"}}`, []string{"f:data", "f:PASSWORD"}, key)
+	if !ok || len(mark.Inner) != 2 {
+		t.Fatalf("no inner hashes for a %d-part value", strings.Count(val, "/")+1)
+	}
+	for name, c := range map[string]struct {
+		run      string
+		perByte  float64
+		wantFind bool
+	}{
+		// the value once in the middle, so one span is tried
+		"once": {longSigned(128<<10) + "/" + val + "/" + longSigned(128<<10), 1, true},
+		// the inner parts on their own every 20 parts, so more places than maxInnerPairs and the run is found whole
+		"inner parts repeated": {strings.Repeat("acme-inner-first/acme-x/acme-inner-last/acme-y/", 1<<12), 1, true},
+		// the inner parts at the run's two ends, so each span tried is the run's length, at most maxInnerPairs of them, two starts, two ends and seven trims each
+		"inner parts far apart": {strings.Repeat("acme-x/acme-inner-first/", 3) + longSigned(256<<10) + strings.Repeat("/acme-inner-last/acme-y", 3), maxInnerPairs * 2 * 2 * 7, true},
+		// the value with its tail changed, so its inner hashes match and its hash doesnt
+		"tail changed": {longSigned(256<<10) + "/" + strings.Replace(val, "acme-tail", "acme-other", 1) + "/" + longSigned(1<<10), 1, false},
+	} {
+		m := newMarker(key)
+		ss := newSums(map[string]any{"data": map[string]any{"ARGS": c.run}}, m)
+		found := len(ss.findInner(mark, m)) > 0
+		if found != c.wantFind {
+			t.Errorf("%s: found %v, want %v", name, found, c.wantFind)
+		}
+		if per := float64(m.spanBytes) / float64(len(c.run)); per > c.perByte {
+			t.Errorf("%s: %d span bytes tried for %d bytes of run, %.2f per byte, want at most %.0f", name, m.spanBytes, len(c.run), per, c.perByte)
+		}
+	}
+}
+
 // the cost of the tokens of a 1 MB value with a sign every 7 bytes
 func BenchmarkTokensLong(b *testing.B) {
 	s := "export KEY=\"" + longSigned(1<<20) + "\""

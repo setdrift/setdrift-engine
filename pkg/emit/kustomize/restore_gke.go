@@ -191,10 +191,15 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 			cmds = append(cmds, fmt.Sprintf(`gcloud iam service-accounts add-iam-policy-binding %s --role roles/iam.workloadIdentityUser \`+"\n"+
 				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, argWord(ga.GetEmail()), inQuotes(sa)))
 		}
-		// checking if no ServiceAccount of the pool may act as it, if so the step says so rather than leaving a gap
-		if len(cmds) == 0 {
+		// checking if its IAM policy was read, if not who may act as it is unknown, so the step says how to see it rather than claiming none may
+		// checking then if no ServiceAccount of the pool may act as it, if so the step says so rather than leaving a gap
+		switch {
+		case !ga.GetPolicyRead() && len(ga.GetWorkloadIdentityUsers()) == 0:
+			q.printf("Its IAM policy wasn't read (the export's errors say why), so who may act as\nit isn't known here. See it on the source:\n\n")
+			q.code("gcloud iam service-accounts get-iam-policy " + argWord(ga.GetEmail()))
+		case len(cmds) == 0:
 			q.printf("No ServiceAccount of the source's pool may act as it, so the annotation has\nno effect on the source either.\n\n")
-		} else {
+		default:
 			q.code(cmds...)
 		}
 		// checking if it has roles, if so theyre listed, they apply wherever the account is used

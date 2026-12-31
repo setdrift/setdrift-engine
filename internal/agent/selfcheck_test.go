@@ -47,6 +47,10 @@ func newFakeAuthz(grants []grant, objs ...runtime.Object) *fakeAuthz {
 	f := &fakeAuthz{Clientset: fake.NewClientset(objs...)}
 	f.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		r := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+		// a URL's review is asked and never allowed, as with a webhook authorizer
+		if r.Spec.ResourceAttributes == nil {
+			return true, r, nil
+		}
 		ra := *r.Spec.ResourceAttributes
 		f.mu.Lock()
 		f.access = append(f.access, ra)
@@ -152,8 +156,9 @@ func TestSelfCheckClusterAdmin(t *testing.T) {
 	for _, p := range excessPermissions {
 		verbs += len(p.verbs)
 	}
-	if len(excess) != verbs {
-		t.Fatalf("%d excess permissions, want %d, one per permission and verb, none again per namespace: %v", len(excess), verbs, excess)
+	// then the rules' * verbs, past the access reviews' verbs, named with the same binding, up to maxWrites
+	if len(excess) < verbs || len(excess) > maxWrites || slices.ContainsFunc(excess[verbs:], func(e ExcessPermission) bool { return e.Verb != "*" }) {
+		t.Fatalf("%d excess permissions, want %d, one per permission and verb, none again per namespace, then * verbs: %v", len(excess), verbs, excess)
 	}
 	for _, e := range excess {
 		if e.Namespace != "" || e.GrantedBy != `ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin"` {
@@ -161,7 +166,7 @@ func TestSelfCheckClusterAdmin(t *testing.T) {
 		}
 	}
 	msg := (&ExcessPermissionError{Namespace: "setdrift", ServiceAccount: "setdrift-agent", Excess: excess}).Error()
-	for _, want := range []string{"refusing to run", "ServiceAccount setdrift/setdrift-agent", "kubectl delete clusterrolebinding acme-admin", "in every namespace: get list watch secrets;", "create get pods/exec"} {
+	for _, want := range []string{"refusing to run", "ServiceAccount setdrift/setdrift-agent", "kubectl delete clusterrolebinding acme-admin", "in every namespace: get list watch * secrets;", "create get pods/exec"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("the message doesn't say %q: %s", want, msg)
 		}
@@ -430,6 +435,120 @@ func resourceMatches(rule, resource, subresource string) bool {
 		return true
 	default:
 		return subresource != "" && rule == resource+"/*"
+	}
+}
+
+// check that the agent refuses any write its rules allow, like delete held through a binding to system:authenticated, which no access review asks about
+func TestSelfCheckReadOnly(t *testing.T) {
+	f := newFakeAuthz([]grant{{group: "", resource: "configmaps", verb: "delete", rulesOnly: true}, {group: "apps", resource: "deployments", verb: "list"}})
+	excess, err := f.check().Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excess) != 1 || excess[0].Verb != "delete" || excess[0].Resource != "configmaps" {
+		t.Fatalf("excess %+v, want delete configmaps alone", excess)
+	}
+}
+
+// check that a write a RoleBinding grants shows once, named with its binding by an access review, not again by the rules that list it
+func TestSelfCheckWriteNamedByBinding(t *testing.T) {
+	reason := `RBAC: allowed by RoleBinding "selfcheck/shop" of ClusterRole "selfcheck-deployer" to ServiceAccount "setdrift-agent/setdrift"`
+	f := newFakeAuthz([]grant{{ns: "shop", group: "apps", resource: "deployments", verb: "update", reason: reason}},
+		roleBinding("shop", "selfcheck", rbacv1.Subject{Kind: "ServiceAccount", Name: "setdrift-agent", Namespace: "setdrift"}))
+	excess, err := f.check().Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ExcessPermission{Verb: "update", Group: "apps", Resource: "deployments", Namespace: "shop", GrantedBy: `RoleBinding "selfcheck/shop" of ClusterRole "selfcheck-deployer"`}
+	if len(excess) != 1 || excess[0] != want {
+		t.Fatalf("excess %+v, want %+v", excess, want)
+	}
+}
+
+// check that every write a rules review lists is named with the binding that grants it, in each namespace it's held in,
+// like delete configmaps, which no fixed access review asks about, and two writes on one resource from two bindings
+func TestSelfCheckWritesNamedByBinding(t *testing.T) {
+	agent := rbacv1.Subject{Kind: "ServiceAccount", Name: "setdrift-agent", Namespace: "setdrift"}
+	by := func(name, ns, role string) string {
+		return `RBAC: allowed by RoleBinding "` + name + "/" + ns + `" of ClusterRole "` + role + `" to ServiceAccount "setdrift-agent/setdrift"`
+	}
+	f := newFakeAuthz([]grant{
+		{ns: "shop", resource: "configmaps", verb: "delete", reason: by("cleaner", "shop", "cleaner")},
+		{ns: "shop", group: "apps", resource: "deployments", verb: "create", reason: by("deployer", "shop", "deployer")},
+		{ns: "shop", group: "apps", resource: "deployments", verb: "delete", reason: by("pruner", "shop", "pruner")},
+		{ns: "cart", resource: "configmaps", verb: "delete", reason: by("cleaner", "cart", "cleaner")},
+		{resource: "events", verb: "create", reason: `RBAC: allowed by ClusterRoleBinding "events-writer" of ClusterRole "events-writer" to ServiceAccount "setdrift-agent/setdrift"`},
+	}, roleBinding("shop", "cleaner", agent), roleBinding("shop", "deployer", agent), roleBinding("shop", "pruner", agent), roleBinding("cart", "cleaner", agent))
+	excess, err := f.check().Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range excess {
+		got = append(got, e.Verb+" "+e.Group+"/"+e.Resource+" in "+e.Namespace+" by "+e.GrantedBy)
+	}
+	slices.Sort(got)
+	want := []string{
+		`create /events in  by ClusterRoleBinding "events-writer" of ClusterRole "events-writer"`,
+		`create apps/deployments in shop by RoleBinding "deployer/shop" of ClusterRole "deployer"`,
+		`delete /configmaps in cart by RoleBinding "cleaner/cart" of ClusterRole "cleaner"`,
+		`delete /configmaps in shop by RoleBinding "cleaner/shop" of ClusterRole "cleaner"`,
+		`delete apps/deployments in shop by RoleBinding "pruner/shop" of ClusterRole "pruner"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("excess\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	msg := (&ExcessPermissionError{Namespace: "setdrift", ServiceAccount: "setdrift-agent", Excess: excess}).Error()
+	for _, s := range []string{"kubectl -n shop delete rolebinding cleaner", "kubectl -n cart delete rolebinding cleaner", "kubectl -n shop delete rolebinding pruner",
+		"kubectl -n shop delete rolebinding deployer", "kubectl delete clusterrolebinding events-writer"} {
+		if !strings.Contains(msg, s) {
+			t.Errorf("the message doesn't say %q: %s", s, msg)
+		}
+	}
+	if strings.Contains(msg, "rules review") {
+		t.Errorf("the message names a rule, not a binding: %s", msg)
+	}
+}
+
+// check what counts as past a read: any verb but get, list and watch, the self-reviews aside, any read of every group or of a group the agent never reads,
+// and any URL past discovery, or a verb on one but get
+func TestReadOnly(t *testing.T) {
+	st := authorizationv1.SubjectRulesReviewStatus{
+		ResourceRules: []authorizationv1.ResourceRule{
+			{Verbs: []string{"create"}, APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews"}},
+			{Verbs: []string{"create"}, APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"selfsubjectreviews"}},
+			{Verbs: []string{"get", "list", "watch"}, APIGroups: []string{"*"}, Resources: []string{"*"}},
+			{Verbs: []string{"create"}, APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"subjectaccessreviews"}},
+			{Verbs: []string{"*"}, APIGroups: []string{"shop.acme.example.com"}, Resources: []string{"orders"}},
+			// reads of a group the agent never reads, as a binding to system:authenticated could give, in any spelling
+			{Verbs: []string{"list"}, APIGroups: []string{"Aks.ClusterConfig.Azure.com."}, Resources: []string{"extensionconfigs"}},
+			{Verbs: []string{"get", "create"}, APIGroups: []string{"shop.acme.example.com", "tap.linkerd.io"}, Resources: []string{"taps"}},
+		},
+		NonResourceRules: []authorizationv1.NonResourceRule{
+			{Verbs: []string{"get"}, NonResourceURLs: []string{"/api", "/apis/*", "/healthz", "/version", "/openid/v1/jwks"}},
+			{Verbs: []string{"get"}, NonResourceURLs: []string{"/metrics", "/logs/*"}},
+			{Verbs: []string{"post"}, NonResourceURLs: []string{"/api"}},
+		},
+	}
+	got := readOnly(st, "setdrift")
+	var named []string
+	for _, e := range got {
+		named = append(named, e.Verb+" "+e.Group+"/"+e.Resource)
+	}
+	want := []string{"get */*", "list */*", "watch */*", "create authorization.k8s.io/subjectaccessreviews", "* shop.acme.example.com/orders",
+		"list Aks.ClusterConfig.Azure.com./extensionconfigs", "get tap.linkerd.io/taps", "create shop.acme.example.com/taps", "create tap.linkerd.io/taps",
+		"get //metrics", "get //logs/*", "post //api"}
+	if !slices.Equal(named, want) {
+		t.Errorf("past a read %v, want %v", named, want)
+	}
+}
+
+// check that a RoleBinding in the agent's namespace naming its ServiceAccount without a namespace, which takes the binding's, is found
+func TestSelfCheckNamesWithoutNamespace(t *testing.T) {
+	c := &SelfCheck{Namespace: "setdrift", ServiceAccount: "setdrift-agent"}
+	sa := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "setdrift-agent"}
+	if !c.namesHere(sa, "setdrift") || c.namesHere(sa, "shop") || c.names(sa) {
+		t.Error("a ServiceAccount without a namespace is matched by the binding's namespace only")
 	}
 }
 
