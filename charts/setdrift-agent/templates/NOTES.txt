@@ -2,10 +2,25 @@ The SetDrift agent is running in {{ .Release.Namespace }} and sends snapshots to
 
 Its log:
   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "setdrift-agent.name" . }}
+{{ if include "setdrift-agent.syncRoles" . }}
+It reads only what its two ClusterRoles name: {{ include "setdrift-agent.name" . }}, the core and built-in resources, and {{ include "setdrift-agent.name" . }}-crds, which the role syncer
+(the CronJob {{ include "setdrift-agent.runBase" . }}-roles) writes on install and upgrade, then hourly at minute {{ include "setdrift-agent.syncMinute" . }} UTC, from the cluster's CRDs, naming each CRD's resources.
+The admission policy {{ include "setdrift-agent.name" . }}-rbac allows those roles only reads of named resources, never Secrets or a subresource.
+A new CRD is readable after the syncer's next run if its schema is structural and names no field like a credential. Until then each snapshot names it
+in an UNREAD_GROUPS finding, and a CRD that doesn't pass in an UNREAD_CRD_NEEDS_OPTIN finding, with the rbac.extraApiResources line that opts it in.
+If the policy or its binding is missing or changed, the syncer writes nothing and each snapshot carries an RBAC_POLICY_MISSING finding.
+To roll back to v0.6.1 with an aggregated API group in rbac.extraApiGroups, first helm upgrade to v0.6.1 with that group taken out of rbac.extraApiGroups,
+then add it back with another helm upgrade once the policy is gone. helm rollback replays the old values, which the policy refuses.
+If that second upgrade is refused within a few seconds of the first, the policy hasn't left the API server yet. It's safe to run it again.
+{{- if dig "renderedGroupsOnly" false (.Values.rbac | default dict) }}
 
+Warning: rbac.renderedGroupsOnly and rbac.renderedGroups are deprecated and ignored with rbac.syncRoles, since the role syncer reads the cluster's CRDs. Remove them from your values.
+{{- end }}
+{{- else }}
 It reads only what its ClusterRole names: the built-in API groups and the group of every CRD in the cluster at install or upgrade.
 After you install new CRDs, run helm upgrade for this release so the agent can read them.
 Until then each snapshot names every group the agent can't read, with the command that grants them, as an UNREAD_GROUPS finding, and the agent logs it as "not read".
+{{- end }}
 
 The agent never reads Secrets and has no permission on them. It checks its own permissions on start and before every snapshot, and stops with a message naming the binding to remove if it can read Secrets or reach them another way.
 {{- if include "setdrift-agent.accessPolicies" . }}
@@ -39,10 +54,10 @@ When a snapshot breaks the contract the gatekeeper stops forwarding and its pod 
 The agent keeps its signing key on an emptyDir, so a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token.
 Leave buffer.persistence.enabled empty, or set it to true, to keep it.
 {{- end }}
-{{- if and (dig "customResourceGroups" true (.Values.rbac | default dict)) (include "setdrift-agent.rendered" .) }}
+{{- if and (dig "customResourceGroups" true (.Values.rbac | default dict)) (include "setdrift-agent.rendered" .) (not (include "setdrift-agent.syncRoles" .)) }}
 
-Rendered without a cluster to look CRDs up in, so the agent reads only the custom resource groups in rbac.renderedGroups and rbac.extraApiGroups.
-Add any other CRD's group to rbac.extraApiGroups; each snapshot names the groups it can't read as UNREAD_GROUPS.
+Rendered without a cluster to look CRDs up in, so the agent reads only the custom resource groups in rbac.renderedGroups and the resources in rbac.extraApiResources.
+Name any other CRD's resources in rbac.extraApiResources; each snapshot names the groups it can't read as UNREAD_GROUPS.
 {{- end }}
 {{- $np := .Values.networkPolicy | default dict }}
 {{- if and (dig "enabled" false $np) (ne (include "setdrift-agent.topology" .) "split") (not (dig "apiServer" "cidrs" list $np)) (not (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes")) }}

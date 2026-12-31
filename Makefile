@@ -16,7 +16,7 @@ GOVULNCHECK_VERSION   := v1.10.0
 MAX_SIZE_MIB          := 30
 
 # marks the targets as command names, not files
-.PHONY: build plugin helm-plugin test redact-gate golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down groundtruth-gate e2e-groundtruth e2e-groundtruth-catalog
+.PHONY: build plugin helm-plugin test redact-gate secret-bar golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down groundtruth-gate e2e-groundtruth e2e-groundtruth-catalog
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -34,15 +34,19 @@ test: ## Run all tests
 redact-gate: ## Run the redactor gates that need the network: popular charts, gitleaks fixtures and the 50 MB speed budget (scripts/redact-gate.sh)
 	scripts/redact-gate.sh
 
+secret-bar: ## Measure the redactor on the secret corpus in testdata/corpus/secret-bar, the release bar; after a fix, SECRETBAR_UPDATE=1 make secret-bar rewrites its baseline
+	SECRETBAR_UPDATE=$(SECRETBAR_UPDATE) go test ./cmd/setdrift -run '^TestSecretBar$$' -count=1 -v
+
 scan: ## Scan the whole history for credentials, personal information and cloud identifiers (scripts/secret-scan.sh)
 	scripts/secret-scan.sh all
 
 hooks: ## Turn on the git hooks in .githooks, the secret scan before every commit and push
 	git config core.hooksPath .githooks
 
-golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's; review the diff
+golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's, and the chart's role syncer policy after a change to internal/rolesync; review the diff
 	go test ./pkg/pipeline -run TestGolden -update
 	go test ./deploy/agent -run 'TestRBACFile|TestGatekeeperAdmissionPolicy' -update
+	go test ./internal/rolesync -run TestPolicyTemplate -update
 
 docs: ## Write what the code can into docs/cli/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->
 	go test ./cmd/setdrift -run TestCommandPagesFlags -update
@@ -100,8 +104,9 @@ e2e-up: ## Start creating the e2e cluster in the background
 	test/e2e/cluster.sh up
 
 # the footprint measures only a session that installs SetDrift, E2E_STEPS naming split-steps.sh or E2E_FOOTPRINT=1, see e2e_installs_setdrift in test/e2e/e2e-lib.sh
-e2e-ready: ## Create the e2e cluster if needed and wait until it is ready, and start measuring SetDrift's footprint on it when the session installs SetDrift
-	test/e2e/cluster.sh ensure
+e2e-ready: ## Create the e2e cluster if needed and wait until it is ready, and start measuring SetDrift's footprint on EKS when the session installs SetDrift; CLOUD=azure|gcp ups that standing fixture
+	@case '$(CLOUD)' in all|aws) test/e2e/cluster.sh ensure ;; azure|gcp) test/e2e/testclusters.sh up '$(CLOUD)' fixture ;; *) echo "CLOUD is aws, azure or gcp" >&2; exit 2 ;; esac
+	@case '$(CLOUD)' in all|aws) ;; *) exit 0 ;; esac; \
 	installs=$$(test/e2e/footprint.sh installs --cloud eks) || exit 1; \
 	case $$installs in \
 	  yes) ctx=$$(test/e2e/cluster.sh context) && test/e2e/footprint.sh begin --context "$$ctx" --cluster "$${ctx%-admin}" --namespaces setdrift,setdrift-agent --keep auto --cloud eks || \
@@ -110,7 +115,9 @@ e2e-ready: ## Create the e2e cluster if needed and wait until it is ready, and s
 	  *) echo "footprint.sh installs printed '$$installs'" >&2; exit 1 ;; \
 	esac
 
-e2e-populate: e2e-ready ## Install Argo CD, Flux, ESO and the fixtures
+e2e-populate: ## Install Argo CD, Flux, ESO and the fixtures (EKS only)
+	@case '$(CLOUD)' in all|aws) ;; *) echo "e2e-populate is EKS only" >&2; exit 2 ;; esac
+	$(MAKE) e2e-ready
 	test/e2e/populate.sh
 
 e2e-restore: ## Follow RESTORE.md into a second e2e cluster and check the result (~30 min)
@@ -119,8 +126,8 @@ e2e-restore: ## Follow RESTORE.md into a second e2e cluster and check the result
 e2e-status: ## Show the e2e cluster's state and time until teardown
 	test/e2e/cluster.sh status
 
-e2e-down: ## Check SetDrift's footprint against its budget when one was begun, then tear the e2e cluster down now
-	ctx=$$(test/e2e/cluster.sh context) && test/e2e/footprint.sh end --cluster "$${ctx%-admin}" --cloud eks; rc=$$?; test/e2e/cluster.sh down && exit $$rc
+e2e-down: ## Check SetDrift's footprint on EKS against its budget when one was begun, then tear the e2e cluster down now; CLOUD=azure|gcp downs that standing fixture
+	@case '$(CLOUD)' in all|aws) ctx=$$(test/e2e/cluster.sh context) && test/e2e/footprint.sh end --cluster "$${ctx%-admin}" --cloud eks; rc=$$?; test/e2e/cluster.sh down && exit $$rc ;; azure|gcp) test/e2e/testclusters.sh down '$(CLOUD)' fixture ;; *) echo "CLOUD is aws, azure or gcp" >&2; exit 2 ;; esac
 
 # the cloud, phase and case of a ground-truth run, like make e2e-groundtruth CLOUD=aws PHASE=1 CASE='lb/eks-*'
 # RELEASE=1 makes it release step 3a's run, strict, with the catalog checks, and failing on any skip, it needs GT_RELEASE too

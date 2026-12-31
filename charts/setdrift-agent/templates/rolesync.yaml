@@ -1,0 +1,162 @@
+{{- if include "setdrift-agent.syncRoles" . }}
+{{- $name := include "setdrift-agent.name" . }}
+{{- $run := include "setdrift-agent.runBase" . }}
+{{- $rbac := .Values.rbac | default dict }}
+{{- /* the policy refuses every binding that names system:serviceaccounts:<namespace>, so a namespace other workloads share would have theirs refused */}}
+{{- if has .Release.Namespace (list "kube-system" "default" "kube-public" "kube-node-lease") }}
+{{- fail (printf "install the agent in a dedicated namespace, like setdrift, not %s: the role syncer's admission policy refuses any binding that names every ServiceAccount in the agent's namespace, the group system:serviceaccounts:%s, so other workloads there couldn't be bound that way. Use --namespace setdrift --create-namespace" .Release.Namespace .Release.Namespace) }}
+{{- end }}
+# the role syncer's ServiceAccount, apart from the agent's, so the agent can't write its own role and the syncer can't read a custom resource
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-roles
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: role-syncer
+---
+# the role syncer reads CRD and APIService definitions, never a custom resource, gets the admission policy that bounds it by name,
+# and writes one ClusterRole, {{ $name }}-crds, by name; escalate lets it name resources it can't read itself, and the policy keeps that to reads
+# it writes with server-side apply, a request to the role's own name, so even create is limited to that name, and the policy refuses anything else it writes as well
+# it has no write on admissionregistration.k8s.io, so it can't weaken the policy
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-roles
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: role-syncer
+rules:
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list]
+  - apiGroups: [apiregistration.k8s.io]
+    resources: [apiservices]
+    verbs: [get, list]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+    resourceNames: [{{ $name }}-rbac]
+    verbs: [get]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [{{ $name }}-crds]
+    verbs: [get, create, update, patch, escalate, delete]
+  # the chart's binding to that role, which the role names as its owner, so it goes when Helm or Argo CD removes the binding
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    resourceNames: [{{ $name }}-crds]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-roles
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: role-syncer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-roles
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-roles
+    namespace: {{ .Release.Namespace }}
+---
+# writes the agent's ClusterRole for custom resources once an hour, a few minutes before the agent's hourly timer snapshot, one run at a time, from the cluster's CRDs
+# the hook Job below runs it at once on install and upgrade; a CRD made in between is named in each snapshot's findings, with the next run's time, until then
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $run }}-roles
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: role-syncer
+spec:
+  schedule: {{ printf "%s * * * *" (include "setdrift-agent.syncMinute" .) | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  # the CronJob keeps its last run that passed and its last that failed, for kubectl logs, and deletes the rest, with their pods
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    # the agent finds the syncer's runs by these, and reports the last one failing
+    metadata:
+      labels:
+        {{- include "setdrift-agent.rolesyncSelector" . | nindent 8 }}
+    spec:
+      # one retry, so a failed run is two failed tries in a row
+      backoffLimit: 1
+      activeDeadlineSeconds: 240
+      # a run made by hand from the CronJob, which its history limits may not count, goes a day after it ends too
+      ttlSecondsAfterFinished: 86400
+      template:
+        {{- include "setdrift-agent.rolesyncPod" . | trim | nindent 8 }}
+{{- if dig "enabled" false (.Values.networkPolicy | default dict) }}
+---
+# the role syncer reaches the Kubernetes API server and nothing else, not even DNS, since it finds the API server by the pod's environment
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-roles
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: role-syncer
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "setdrift-agent.rolesyncSelector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "setdrift-agent.apiServerEgress" . | nindent 4 }}
+{{- end }}
+---
+# runs the role syncer once as soon as the chart is installed, upgraded or rolled back to, so the agent reads the cluster's CRDs from its first snapshot, not from the next hourly run;
+# Argo CD runs it as a PostSync hook, after each sync
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $run }}-roles-now
+  namespace: {{ .Release.Namespace }}
+  # the CronJob's runs' labels, so the agent counts this run with theirs
+  labels:
+    {{- include "setdrift-agent.rolesyncSelector" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade,post-rollback
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  # Helm deletes it once it passes; one that failed, which Helm and Argo CD leave, goes a day later, after the agent has reported it
+  ttlSecondsAfterFinished: 86400
+  template:
+    {{- include "setdrift-agent.rolesyncPod" . | trim | nindent 4 }}
+---
+# deletes the role syncer's ClusterRole on helm uninstall at once; the garbage collector would remove it with its owner, the binding <release>-crds, anyway, which also covers Argo CD and rollback
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $run }}-roles-remove
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: role-syncer
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 120
+  # Helm deletes it once it passes; one that failed, which stops the uninstall, goes 10 minutes later
+  ttlSecondsAfterFinished: 600
+  template:
+    {{- include "setdrift-agent.rolesyncPod" (merge (dict "remove" true) .) | trim | nindent 4 }}
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

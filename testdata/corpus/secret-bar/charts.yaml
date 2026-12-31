@@ -1,0 +1,3218 @@
+# values from popular Helm charts rendered with their defaults, the 24 charts scripts/redact-gate.sh renders less loki (AGPL-3.0) and vault (MPL-2.0)
+# none is a secret, Secrets are left out, so a redaction of any is a false positive
+# the charts are Apache-2.0, the license of each chart's repository
+source: charts
+license: "Apache-2.0"
+cases:
+- id: chart-argo-cd-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argo-cd-10.21.1"
+- id: chart-argo-cd-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argocd-application-controller"
+- id: chart-argo-cd-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argo-cd"
+- id: chart-argo-cd-label-4
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "application-controller"
+- id: chart-argo-cd-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "Helm"
+- id: chart-argo-cd-label-6
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argocd"
+- id: chart-argo-cd-label-7
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "v3.6.7"
+- id: chart-argo-cd-label-8
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argocd-notifications-controller"
+- id: chart-argo-cd-configmap-9
+  where: configmap
+  name: "admin.enabled"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "true"
+- id: chart-argo-cd-configmap-10
+  where: configmap
+  name: "application.instanceLabelKey"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argocd.argoproj.io/instance"
+- id: chart-argo-cd-configmap-11
+  where: configmap
+  name: "application.sync.impersonation.enabled"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "false"
+- id: chart-argo-cd-configmap-12
+  where: configmap
+  name: "exec.enabled"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "false"
+- id: chart-argo-cd-embedded-13
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.ConfigMap"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jqPathExpressions:\n  # Ignore the cluster-autoscaler status\n  - '.metadata.annotations.\"cluster-autoscaler.kubernetes.io/last-updated\"'\n  # Ignore the annotation of the legacy Leases election\n  - '.metadata.annotations.\"control-plane.alpha.kubernetes.io/leader\"'\n"
+- id: chart-argo-cd-embedded-14
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.Endpoints"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jsonPointers:\n  - /metadata\n  - /subsets\n"
+- id: chart-argo-cd-embedded-15
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.all"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jsonPointers:\n  - /status\n"
+- id: chart-argo-cd-embedded-16
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.apps_ReplicaSet"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jqPathExpressions:\n  - '.metadata.annotations.\"deployment.kubernetes.io/desired-replicas\"'\n  - '.metadata.annotations.\"deployment.kubernetes.io/max-replicas\"'\n  - '.metadata.annotations.\"rollout.argoproj.io/desired-replicas\"'\n"
+- id: chart-argo-cd-embedded-17
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.argoproj.io_Application"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jqPathExpressions:\n  - '.metadata.annotations.\"notified.notifications.argoproj.io\"'\n  - '.metadata.annotations.\"argocd.argoproj.io/refresh\"'\n  - '.metadata.annotations.\"argocd.argoproj.io/refresh-timestamp\"'\n  - '.metadata.annotations.\"argocd.argoproj.io/hydrate\"'\n  - '.metadata.annotations.\"argocd.argoproj.io/hydrate-timestamp\"'\n  - '.operation'\n"
+- id: chart-argo-cd-embedded-18
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.argoproj.io_Rollout"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jqPathExpressions:\n  - '.metadata.annotations.\"notified.notifications.argoproj.io\"'\n"
+- id: chart-argo-cd-embedded-19
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.autoscaling_HorizontalPodAutoscaler"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jqPathExpressions:\n  - '.metadata.annotations.\"autoscaling.alpha.kubernetes.io/behavior\"'\n  - '.metadata.annotations.\"autoscaling.alpha.kubernetes.io/conditions\"'\n  - '.metadata.annotations.\"autoscaling.alpha.kubernetes.io/metrics\"'\n  - '.metadata.annotations.\"autoscaling.alpha.kubernetes.io/current-metrics\"'\n"
+- id: chart-argo-cd-embedded-20
+  where: embedded
+  name: "resource.customizations.ignoreResourceUpdates.discovery.k8s.io_EndpointSlice"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "jsonPointers:\n  - /metadata\n  - /endpoints\n  - /ports\n"
+- id: chart-argo-cd-embedded-21
+  where: embedded
+  name: "resource.exclusions"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "### Network resources created by the Kubernetes control plane and excluded to reduce the number of watched events and UI clutter\n- apiGroups:\n  - ''\n  - discovery.k8s.io\n  kinds:\n  - Endpoints\n  - EndpointSlice\n### Internal Kubernetes resources excluded reduce the number of watched events\n- apiGroups:\n  - coordination.k8s.io\n  kinds:\n  - Lease\n### Internal Kubernetes Authz/Authn resources excluded reduce the number of watched events\n- apiGroups:\n  - authentication.k8s.io\n  - authorization.k8s.io\n  kinds:\n  - SelfSubjectReview\n  - TokenReview\n  - LocalSubjectAccessReview\n  - SelfSubjectAccessReview\n  - SelfSubjectRulesReview\n  - SubjectAccessReview\n### Intermediate Certificate Request excluded reduce the number of watched events\n- apiGroups:\n  - certificates.k8s.io\n  kinds:\n  - CertificateSigningRequest\n- apiGroups:\n  - cert-manager.io\n  kinds:\n  - CertificateRequest\n### Cilium internal resources excluded reduce the number of watched events and UI Clutter\n- apiGroups:\n  - cilium.io\n  kinds:\n  - CiliumIdentity\n  - CiliumEndpoint\n  - CiliumEndpointSlice\n### Kyverno intermediate and reporting resources excluded reduce the number of watched events and improve performance\n- apiGroups:\n  - kyverno.io\n  - reports.kyverno.io\n  - wgpolicyk8s.io\n  kinds:\n  - PolicyReport\n  - ClusterPolicyReport\n  - EphemeralReport\n  - ClusterEphemeralReport\n  - AdmissionReport\n  - ClusterAdmissionReport\n  - BackgroundScanReport\n  - ClusterBackgroundScanReport\n  - UpdateRequest\n"
+- id: chart-argo-cd-configmap-22
+  where: configmap
+  name: "statusbadge.enabled"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "false"
+- id: chart-argo-cd-configmap-23
+  where: configmap
+  name: "timeout.hard.reconciliation"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "0s"
+- id: chart-argo-cd-configmap-24
+  where: configmap
+  name: "timeout.reconciliation"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "120s"
+- id: chart-argo-cd-configmap-25
+  where: configmap
+  name: "timeout.reconciliation.jitter"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "60s"
+- id: chart-argo-cd-configmap-26
+  where: configmap
+  name: "url"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "https://argocd.example.com"
+- id: chart-argo-cd-configmap-27
+  where: configmap
+  name: "applicationsetcontroller.enable.leader.election"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "false"
+- id: chart-argo-cd-configmap-28
+  where: configmap
+  name: "applicationsetcontroller.log.format"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "text"
+- id: chart-argo-cd-configmap-29
+  where: configmap
+  name: "applicationsetcontroller.log.level"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "info"
+- id: chart-argo-cd-configmap-30
+  where: configmap
+  name: "commitserver.log.format"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "text"
+- id: chart-argo-cd-configmap-31
+  where: configmap
+  name: "commitserver.log.level"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "info"
+- id: chart-argo-cd-configmap-32
+  where: configmap
+  name: "controller.log.format"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "text"
+- id: chart-argo-cd-configmap-33
+  where: configmap
+  name: "controller.log.level"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "info"
+- id: chart-argo-cd-configmap-34
+  where: configmap
+  name: "dexserver.log.format"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "text"
+- id: chart-argo-cd-configmap-35
+  where: configmap
+  name: "dexserver.log.level"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "info"
+- id: chart-argo-cd-configmap-36
+  where: configmap
+  name: "notificationscontroller.log.format"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "text"
+- id: chart-argo-cd-configmap-37
+  where: configmap
+  name: "notificationscontroller.log.level"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "info"
+- id: chart-argo-cd-configmap-38
+  where: configmap
+  name: "redis.server"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argo-cd-argocd-redis:6379"
+- id: chart-argo-cd-configmap-39
+  where: configmap
+  name: "repo.server"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argo-cd-argocd-repo-server:8081"
+- id: chart-argo-cd-configmap-40
+  where: configmap
+  name: "reposerver.log.format"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "text"
+- id: chart-argo-cd-configmap-41
+  where: configmap
+  name: "reposerver.log.level"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "info"
+- id: chart-argo-cd-configmap-42
+  where: configmap
+  name: "server.dex.server"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "https://argo-cd-argocd-dex-server:5556"
+- id: chart-argo-cd-embedded-43
+  where: embedded
+  name: "context"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argocdUrl: https://argocd.example.com\n"
+- id: chart-argo-cd-embedded-44
+  where: embedded
+  name: "scopes"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "[groups]"
+- id: chart-argo-cd-embedded-45
+  where: embedded
+  name: "redis_liveness.sh"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "response=$(\n  redis-cli \\\n    -a \"${REDIS_PASSWORD}\" --no-auth-warning \\\n    -h localhost \\\n    -p 6379 \\\n    ping\n)\nif [ \"$response\" != \"PONG\" ] && [ \"${response:0:7}\" != \"LOADING\" ] ; then\n  echo \"$response\"\n  exit 1\nfi\necho \"response=$response\"\n"
+- id: chart-argo-cd-embedded-46
+  where: embedded
+  name: "redis_readiness.sh"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "response=$(\n  redis-cli \\\n    -a \"${REDIS_PASSWORD}\" --no-auth-warning \\\n    -h localhost \\\n    -p 6379 \\\n    ping\n)\nif [ \"$response\" != \"PONG\" ] ; then\n  echo \"$response\"\n  exit 1\nfi\necho \"response=$response\"\n"
+- id: chart-argo-cd-annotation-47
+  where: annotation
+  name: "helm.sh/resource-policy"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "keep"
+- id: chart-argo-cd-annotation-48
+  where: annotation
+  name: "argocd.argoproj.io/sync-options"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "ServerSideApply=true"
+- id: chart-argo-cd-args-49
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/usr/local/bin/argocd-applicationset-controller||--metrics-addr=:8080||--probe-addr=:8081||--webhook-addr=:7000"
+- id: chart-argo-cd-annotation-50
+  where: annotation
+  name: "checksum/cmd-params"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "b17852f3ead49ee5bd5aef96a9f07bb00ff10c5edc5b952fb3ea8a8fcc86cf54"
+- id: chart-argo-cd-args-51
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/usr/local/bin/argocd-notifications||--metrics-port=9001||--namespace=default||--argocd-repo-server=argo-cd-argocd-repo-server:8081||--secret-name=argocd-notifications-secret"
+- id: chart-argo-cd-env-52
+  where: env
+  name: "ARGOCD_REPO_SERVER_NAME"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argo-cd-argocd-repo-server"
+- id: chart-argo-cd-env-53
+  where: env
+  name: "HELM_CACHE_HOME"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/helm-working-dir"
+- id: chart-argo-cd-env-54
+  where: env
+  name: "HELM_CONFIG_HOME"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/helm-working-dir"
+- id: chart-argo-cd-env-55
+  where: env
+  name: "HELM_DATA_HOME"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/helm-working-dir"
+- id: chart-argo-cd-args-56
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/usr/local/bin/argocd-repo-server||--port=8081||--metrics-port=8084"
+- id: chart-argo-cd-args-57
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/bin/cp --update=none /usr/local/bin/argocd /var/run/argocd/argocd && /bin/ln -sf /var/run/argocd/argocd /var/run/argocd/argocd-cmp-server"
+- id: chart-argo-cd-annotation-58
+  where: annotation
+  name: "checksum/cm"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "b50d0ef029bb201d92fd69625326f6b385692251d429491885d821735868e12d"
+- id: chart-argo-cd-env-59
+  where: env
+  name: "ARGOCD_SERVER_NAME"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argo-cd-argocd-server"
+- id: chart-argo-cd-args-60
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/usr/local/bin/argocd-server||--port=8080||--metrics-port=8083"
+- id: chart-argo-cd-args-61
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "rundex"
+- id: chart-argo-cd-args-62
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "--save||||--appendonly||no||--requirepass $(REDIS_PASSWORD)"
+- id: chart-argo-cd-env-63
+  where: env
+  name: "ARGOCD_CONTROLLER_REPLICAS"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "1"
+- id: chart-argo-cd-env-64
+  where: env
+  name: "ARGOCD_APPLICATION_CONTROLLER_NAME"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "argo-cd-argocd-application-controller"
+- id: chart-argo-cd-env-65
+  where: env
+  name: "KUBECACHEDIR"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/tmp/kubecache"
+- id: chart-argo-cd-args-66
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "/usr/local/bin/argocd-application-controller||--metrics-port=8082"
+- id: chart-argo-cd-annotation-67
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "pre-install,pre-upgrade"
+- id: chart-argo-cd-annotation-68
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "argo-cd chart defaults"
+  text: "before-hook-creation"
+- id: chart-argo-workflows-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "argo-workflows-2.0.23"
+- id: chart-argo-workflows-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "argo-workflows-workflow-controller"
+- id: chart-argo-workflows-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "argo-workflows"
+- id: chart-argo-workflows-label-4
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "workflow-controller"
+- id: chart-argo-workflows-label-5
+  where: label
+  name: "app"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "workflow-controller"
+- id: chart-argo-workflows-label-6
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "Helm"
+- id: chart-argo-workflows-label-7
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "argo-workflows"
+- id: chart-argo-workflows-label-8
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "argo-workflows-server"
+- id: chart-argo-workflows-embedded-9
+  where: embedded
+  name: "config"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "nodeEvents:\n  enabled: true\nworkflowEvents:\n  enabled: true\nfailedPodRestart:\n  enabled: false\n  maxRestarts: 3\n"
+- id: chart-argo-workflows-env-10
+  where: env
+  name: "LEADER_ELECTION_DISABLE"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "true"
+- id: chart-argo-workflows-args-11
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "--configmap||argo-workflows-workflow-controller-configmap||--executor-image||quay.io/argoproj/argoexec:v4.1.8||--loglevel||info||--gloglevel||0||--log-format||text"
+- id: chart-argo-workflows-env-12
+  where: env
+  name: "IN_CLUSTER"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "true"
+- id: chart-argo-workflows-env-13
+  where: env
+  name: "ARGO_BASE_HREF"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "/"
+- id: chart-argo-workflows-args-14
+  where: args
+  name: "-"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "server||--configmap=argo-workflows-workflow-controller-configmap||--secure=false||--loglevel||info||--gloglevel||0||--log-format||text"
+- id: chart-argo-workflows-annotation-15
+  where: annotation
+  name: "checksum/cm"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "8ff5cf35fc8f28e625b9fefcaa42ae060c076d35e175406fd1c963a4c9c089fa"
+- id: chart-argo-workflows-annotation-16
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "pre-install,pre-upgrade"
+- id: chart-argo-workflows-annotation-17
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "-10"
+- id: chart-argo-workflows-annotation-18
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-argo-workflows-annotation-19
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "argo-workflows chart defaults"
+  text: "-5"
+- id: chart-aws-load-balancer-controller-label-1
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "Helm"
+- id: chart-aws-load-balancer-controller-label-2
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "aws-load-balancer-controller-3.8.0"
+- id: chart-aws-load-balancer-controller-label-3
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "aws-load-balancer-controller"
+- id: chart-aws-load-balancer-controller-label-4
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "aws-load-balancer-controller"
+- id: chart-aws-load-balancer-controller-label-5
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "v3.8.0"
+- id: chart-aws-load-balancer-controller-label-6
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "webhook"
+- id: chart-aws-load-balancer-controller-label-7
+  where: label
+  name: "prometheus.io/service-monitor"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "false"
+- id: chart-aws-load-balancer-controller-args-8
+  where: args
+  name: "-"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "--cluster-name=shop||--ingress-class=alb"
+- id: chart-aws-load-balancer-controller-annotation-9
+  where: annotation
+  name: "prometheus.io/scrape"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "true"
+- id: chart-aws-load-balancer-controller-annotation-10
+  where: annotation
+  name: "prometheus.io/port"
+  secret: false
+  from: "aws-load-balancer-controller chart defaults"
+  text: "8080"
+- id: chart-cert-manager-label-1
+  where: label
+  name: "app"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "cainjector"
+- id: chart-cert-manager-label-2
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "cainjector"
+- id: chart-cert-manager-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "cert-manager"
+- id: chart-cert-manager-label-4
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "Helm"
+- id: chart-cert-manager-label-5
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "cainjector"
+- id: chart-cert-manager-label-6
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "v1.22.0"
+- id: chart-cert-manager-label-7
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "cert-manager-v1.22.0"
+- id: chart-cert-manager-label-8
+  where: label
+  name: "app"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "cert-manager"
+- id: chart-cert-manager-annotation-9
+  where: annotation
+  name: "helm.sh/resource-policy"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "keep"
+- id: chart-cert-manager-args-10
+  where: args
+  name: "-"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "--v=2||--leader-election-namespace=kube-system"
+- id: chart-cert-manager-annotation-11
+  where: annotation
+  name: "prometheus.io/path"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "/metrics"
+- id: chart-cert-manager-annotation-12
+  where: annotation
+  name: "prometheus.io/scrape"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "true"
+- id: chart-cert-manager-annotation-13
+  where: annotation
+  name: "prometheus.io/port"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "9402"
+- id: chart-cert-manager-args-14
+  where: args
+  name: "-"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "--v=2||--cluster-resource-namespace=$(POD_NAMESPACE)||--leader-election-namespace=kube-system||--acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver:v1.22.0||--max-concurrent-challenges=60"
+- id: chart-cert-manager-args-15
+  where: args
+  name: "-"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "--v=2||--secure-port=10250||--dynamic-serving-ca-secret-namespace=$(POD_NAMESPACE)||--dynamic-serving-ca-secret-name=cert-manager-webhook-ca||--dynamic-serving-dns-names=cert-manager-webhook||--dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE)||--dynamic-serving-dns-names=cert-manager-webhook.$(POD_NAMESPACE).svc"
+- id: chart-cert-manager-annotation-16
+  where: annotation
+  name: "cert-manager.io/inject-ca-from-secret"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "default/cert-manager-webhook-ca"
+- id: chart-cert-manager-annotation-17
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "post-install"
+- id: chart-cert-manager-annotation-18
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-cert-manager-annotation-19
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "-5"
+- id: chart-cert-manager-annotation-20
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "1"
+- id: chart-cert-manager-args-21
+  where: args
+  name: "-"
+  secret: false
+  from: "cert-manager chart defaults"
+  text: "check||api||--wait=1m||-v"
+- id: chart-cluster-autoscaler-label-1
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "cluster-autoscaler chart defaults"
+  text: "cluster-autoscaler"
+- id: chart-cluster-autoscaler-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "cluster-autoscaler chart defaults"
+  text: "aws-cluster-autoscaler"
+- id: chart-cluster-autoscaler-label-3
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "cluster-autoscaler chart defaults"
+  text: "Helm"
+- id: chart-cluster-autoscaler-label-4
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "cluster-autoscaler chart defaults"
+  text: "cluster-autoscaler-9.61.0"
+- id: chart-datadog-label-1
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "datadog chart defaults"
+  text: "operator"
+- id: chart-datadog-label-2
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "datadog chart defaults"
+  text: "operator-2.34.0"
+- id: chart-datadog-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "datadog chart defaults"
+  text: "datadog"
+- id: chart-datadog-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "datadog chart defaults"
+  text: "1.33.0"
+- id: chart-datadog-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "datadog chart defaults"
+  text: "Helm"
+- id: chart-datadog-label-6
+  where: label
+  name: "app"
+  secret: false
+  from: "datadog chart defaults"
+  text: "datadog"
+- id: chart-datadog-label-7
+  where: label
+  name: "chart"
+  secret: false
+  from: "datadog chart defaults"
+  text: "datadog-3.293.1"
+- id: chart-datadog-label-8
+  where: label
+  name: "heritage"
+  secret: false
+  from: "datadog chart defaults"
+  text: "Helm"
+- id: chart-datadog-annotation-9
+  where: annotation
+  name: "checksum/confd-config"
+  secret: false
+  from: "datadog chart defaults"
+  text: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+- id: chart-datadog-embedded-10
+  where: embedded
+  name: "kubernetes_state_core.yaml.default"
+  secret: false
+  from: "datadog chart defaults"
+  text: "init_config:\ninstances:\n  - collectors:\n    - secrets\n    - configmaps\n    - nodes\n    - pods\n    - services\n    - resourcequotas\n    - replicationcontrollers\n    - limitranges\n    - persistentvolumeclaims\n    - persistentvolumes\n    - namespaces\n    - endpoints\n    - endpointslices\n    - daemonsets\n    - deployments\n    - replicasets\n    - statefulsets\n    - controllerrevisions\n    - cronjobs\n    - jobs\n    - horizontalpodautoscalers\n    - poddisruptionbudgets\n    - storageclasses\n    - volumeattachments\n    - ingresses\n    labels_as_tags:\n      {}\n    annotations_as_tags:\n      {}"
+- id: chart-datadog-embedded-11
+  where: embedded
+  name: "kubernetes_apiserver.yaml"
+  secret: false
+  from: "datadog chart defaults"
+  text: "init_config:\ninstances:\n  -\n    filtering_enabled: false\n    unbundle_events: false"
+- id: chart-datadog-configmap-12
+  where: configmap
+  name: "api-key-secret-name"
+  secret: false
+  from: "datadog chart defaults"
+  text: "datadog"
+- id: chart-datadog-annotation-13
+  where: annotation
+  name: "checksum/install_info"
+  secret: false
+  from: "datadog chart defaults"
+  text: "f4d5bca90482c0dd4307ea2ceb1a69ec1269ade52f2da24fc5702bc5fa474539"
+- id: chart-datadog-embedded-14
+  where: embedded
+  name: "install_info"
+  secret: false
+  from: "datadog chart defaults"
+  text: "---\ninstall_method:\n  tool: helm\n  tool_version: Helm\n  installer_version: datadog-3.293.1\n"
+- id: chart-datadog-configmap-15
+  where: configmap
+  name: "install_type"
+  secret: false
+  from: "datadog chart defaults"
+  text: "k8s_manual"
+- id: chart-datadog-configmap-16
+  where: configmap
+  name: "install_time"
+  secret: false
+  from: "datadog chart defaults"
+  text: "1798641955"
+- id: chart-datadog-embedded-17
+  where: embedded
+  name: "system-probe.yaml"
+  secret: false
+  from: "datadog chart defaults"
+  text: "system_probe_config:\n  enabled: true\n  debug_port:  0\n  sysprobe_socket: /var/run/sysprobe/sysprobe.sock\n  enable_conntrack: true\n  enable_tcp_queue_length: false\n  enable_oom_kill: false\n  collect_dns_stats: true\n  max_tracked_connections: 131072\n  conntrack_max_state_size: 131072\n  runtime_compiler_output_dir: /var/tmp/datadog-agent/system-probe/build\n  kernel_header_download_dir: /var/tmp/datadog-agent/system-probe/kernel-headers\n  apt_config_dir: /host/etc/apt\n  yum_repos_dir: /host/etc/yum.repos.d\n  zypper_repos_dir: /host/etc/zypp/repos.d\n  btf_path: \nnetwork_config:\n  enabled: false\n  conntrack_init_timeout: 10s\n  direct_send: true\nservice_monitoring_config:\n  enabled: false\n  tls:\ndiscovery:\n  enabled: true\n  use_system_probe_lite: true\n  network_stats:\n    enabled: true\n  service_map:\n    enabled: false\ngpu_monitoring:\n  enabled: false\n  configure_cgroup_perms: false\nevent_monitoring_config:\n  socket: /var/run/sysprobe/event-monitor.sock\nruntime_security_config:\n  enabled: false\n  use_secruntime_track: true\n  direct_send_from_system_probe: false\n  socket: /var/run/sysprobe/runtime-security.sock\n  policies:\n    dir: /etc/datadog-agent/runtime-security.d\n  syscall_monitor:\n    enabled: false\n  network:\n    enabled: true\n  remote_configuration:\n    enabled: false \n  activity_dump:\n    enabled: true\n    traced_cgroups_count: 3\n    cgroup_dump_timeout: 20\n    cgroup_wait_list_size:  0\n    path_merge:\n      enabled: false\n    local_storage:\n      output_directory: /var/run/sysprobe/runtime-security/profiles\n\n  security_profile:\n    enabled: true\n    anomaly_detection:\n      enabled: true\n    auto_suppression:\n      enabled: true\n    dir: /var/run/sysprobe/runtime-security/profiles\n  enforcement:\n    enabled: false\n  compliance_module:\n    enabled: false\ndynamic_instrumentation:\n  enabled: false\ncompliance_config:\n  enabled: false\n"
+- id: chart-datadog-annotation-18
+  where: annotation
+  name: "controller-gen.kubebuilder.io/version"
+  secret: false
+  from: "datadog chart defaults"
+  text: "v0.17.3"
+- id: chart-datadog-env-19
+  where: env
+  name: "DD_TOOL_VERSION"
+  secret: false
+  from: "datadog chart defaults"
+  text: "helm"
+- id: chart-datadog-env-20
+  where: env
+  name: "DD_DEFAULT_DATA_PLANE_LINUX_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "true"
+- id: chart-datadog-env-21
+  where: env
+  name: "DD_STATE_POLLING_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "true"
+- id: chart-datadog-args-22
+  where: args
+  name: "-"
+  secret: false
+  from: "datadog chart defaults"
+  text: "-logEncoder=json||-metrics-addr=:8383||-loglevel=info||-operatorMetricsEnabled=true||-introspectionEnabled=false||-datadogAgentProfileEnabled=false||-datadogMonitorEnabled=false||-datadogAgentEnabled=true||-datadogSLOEnabled=false||-datadogDashboardEnabled=false||-datadogGenericResourceEnabled=false||-remoteConfigEnabled=false||-datadogCSIDriverEnabled=true||-untaintControllerEnabled=false"
+- id: chart-datadog-annotation-23
+  where: annotation
+  name: "ad.datadoghq.com/operator.check_names"
+  secret: false
+  from: "datadog chart defaults"
+  text: "[\"openmetrics\"]"
+- id: chart-datadog-annotation-24
+  where: annotation
+  name: "ad.datadoghq.com/operator.init_configs"
+  secret: false
+  from: "datadog chart defaults"
+  text: "[{}]"
+- id: chart-datadog-annotation-25
+  where: annotation
+  name: "ad.datadoghq.com/operator.instances"
+  secret: false
+  from: "datadog chart defaults"
+  text: "[{\n  \"prometheus_url\": \"http://%%host%%:8383/metrics\",\n  \"namespace\": \"datadog.operator\",\n  \"metrics\": [\"*\"]\n}]\n"
+- id: chart-datadog-env-26
+  where: env
+  name: "DD_HEALTH_PORT"
+  secret: false
+  from: "datadog chart defaults"
+  text: "5556"
+- id: chart-datadog-env-27
+  where: env
+  name: "KUBERNETES"
+  secret: false
+  from: "datadog chart defaults"
+  text: "yes"
+- id: chart-datadog-env-28
+  where: env
+  name: "DD_CSI_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "false"
+- id: chart-datadog-env-29
+  where: env
+  name: "DD_LANGUAGE_DETECTION_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "false"
+- id: chart-datadog-env-30
+  where: env
+  name: "DD_LANGUAGE_DETECTION_REPORTING_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "false"
+- id: chart-datadog-env-31
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "true"
+- id: chart-datadog-env-32
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_VALIDATION_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "true"
+- id: chart-datadog-env-33
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_MUTATION_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "true"
+- id: chart-datadog-env-34
+  where: env
+  name: "DD_TRACE_AGENT_HOST_SOCKET_PATH"
+  secret: false
+  from: "datadog chart defaults"
+  text: "/var/run/datadog"
+- id: chart-datadog-env-35
+  where: env
+  name: "DD_DOGSTATSD_HOST_SOCKET_PATH"
+  secret: false
+  from: "datadog chart defaults"
+  text: "/var/run/datadog"
+- id: chart-datadog-env-36
+  where: env
+  name: "DD_DOGSTATSD_SOCKET"
+  secret: false
+  from: "datadog chart defaults"
+  text: "/var/run/datadog/dsd.socket"
+- id: chart-datadog-env-37
+  where: env
+  name: "DD_APM_RECEIVER_SOCKET"
+  secret: false
+  from: "datadog chart defaults"
+  text: "/var/run/datadog/apm.socket"
+- id: chart-datadog-env-38
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_WEBHOOK_NAME"
+  secret: false
+  from: "datadog chart defaults"
+  text: "datadog-webhook"
+- id: chart-datadog-env-39
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_MUTATE_UNLABELLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "false"
+- id: chart-datadog-env-40
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_SERVICE_NAME"
+  secret: false
+  from: "datadog chart defaults"
+  text: "datadog-cluster-agent-admission-controller"
+- id: chart-datadog-env-41
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_INJECT_CONFIG_MODE"
+  secret: false
+  from: "datadog chart defaults"
+  text: "socket"
+- id: chart-datadog-env-42
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_INJECT_CONFIG_LOCAL_SERVICE_NAME"
+  secret: false
+  from: "datadog chart defaults"
+  text: "datadog"
+- id: chart-datadog-env-43
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_FAILURE_POLICY"
+  secret: false
+  from: "datadog chart defaults"
+  text: "Ignore"
+- id: chart-datadog-env-44
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_PORT"
+  secret: false
+  from: "datadog chart defaults"
+  text: "8000"
+- id: chart-datadog-env-45
+  where: env
+  name: "DD_ADMISSION_CONTROLLER_CONTAINER_REGISTRY"
+  secret: false
+  from: "datadog chart defaults"
+  text: "registry.datadoghq.com"
+- id: chart-datadog-env-46
+  where: env
+  name: "DD_REMOTE_CONFIGURATION_ENABLED"
+  secret: false
+  from: "datadog chart defaults"
+  text: "true"
+- id: chart-datadog-env-47
+  where: env
+  name: "DD_APM_INSTRUMENTATION_ON_DEMAND"
+  secret: false
+  from: "datadog chart defaults"
+  text: "true"
+- id: chart-datadog-args-48
+  where: args
+  name: "-"
+  secret: false
+  from: "datadog chart defaults"
+  text: "/etc/datadog-agent||/opt"
+- id: chart-datadog-annotation-49
+  where: annotation
+  name: "checksum/clusteragent_token"
+  secret: false
+  from: "datadog chart defaults"
+  text: "f91575940366d40fc5be5256a9a52de0782afcd71291f93a0d6846d14a41de0b"
+- id: chart-datadog-annotation-50
+  where: annotation
+  name: "checksum/clusteragent-configmap"
+  secret: false
+  from: "datadog chart defaults"
+  text: "bce1de7bf0ee3264d652a7462f7ecf8b0f62303c8108b010257d866439e636a1"
+- id: chart-datadog-annotation-51
+  where: annotation
+  name: "checksum/api_key"
+  secret: false
+  from: "datadog chart defaults"
+  text: "291a45f522564b37cf89e9fcf61a2b9002ace54e89d30dcb93124d271b60f26b"
+- id: chart-datadog-annotation-52
+  where: annotation
+  name: "checksum/application_key"
+  secret: false
+  from: "datadog chart defaults"
+  text: "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+- id: chart-envoy-gateway-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "gateway-helm-1.10.1"
+- id: chart-envoy-gateway-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "gateway-helm"
+- id: chart-envoy-gateway-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "envoy-gateway"
+- id: chart-envoy-gateway-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "v1.10.1"
+- id: chart-envoy-gateway-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "Helm"
+- id: chart-envoy-gateway-embedded-6
+  where: embedded
+  name: "envoy-gateway.yaml"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\nextensionApis: {}\ngateway:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\nlogging:\n  level:\n    default: info\nprovider:\n  kubernetes:\n    rateLimitDeployment:\n      container:\n        image: docker.io/envoyproxy/ratelimit:a7a61514\n      patch:\n        type: StrategicMerge\n        value:\n          spec:\n            template:\n              spec:\n                containers:\n                - imagePullPolicy: IfNotPresent\n                  name: envoy-ratelimit\n    shutdownManager:\n      image: docker.io/envoyproxy/gateway:v1.10.1\n  type: Kubernetes\n"
+- id: chart-envoy-gateway-label-7
+  where: label
+  name: "control-plane"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "envoy-gateway"
+- id: chart-envoy-gateway-env-8
+  where: env
+  name: "ENVOY_GATEWAY_FULLNAME"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "envoy-gateway-gateway-helm"
+- id: chart-envoy-gateway-env-9
+  where: env
+  name: "KUBERNETES_CLUSTER_DOMAIN"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "cluster.local"
+- id: chart-envoy-gateway-args-10
+  where: args
+  name: "-"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "server||--config-path=/config/envoy-gateway.yaml"
+- id: chart-envoy-gateway-annotation-11
+  where: annotation
+  name: "prometheus.io/port"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "19001"
+- id: chart-envoy-gateway-annotation-12
+  where: annotation
+  name: "prometheus.io/scrape"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "true"
+- id: chart-envoy-gateway-annotation-13
+  where: annotation
+  name: "gateway.networking.k8s.io/bundle-version"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "v1.6.1"
+- id: chart-envoy-gateway-annotation-14
+  where: annotation
+  name: "gateway.networking.k8s.io/channel"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "standard"
+- id: chart-envoy-gateway-annotation-15
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "pre-install, pre-upgrade"
+- id: chart-envoy-gateway-annotation-16
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "-1"
+- id: chart-envoy-gateway-label-17
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "envoy-gateway chart defaults"
+  text: "topology-injector"
+- id: chart-external-dns-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "external-dns chart defaults"
+  text: "external-dns-1.24.0"
+- id: chart-external-dns-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "external-dns chart defaults"
+  text: "external-dns"
+- id: chart-external-dns-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "external-dns chart defaults"
+  text: "external-dns"
+- id: chart-external-dns-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "external-dns chart defaults"
+  text: "0.24.0"
+- id: chart-external-dns-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "external-dns chart defaults"
+  text: "Helm"
+- id: chart-external-dns-args-6
+  where: args
+  name: "-"
+  secret: false
+  from: "external-dns chart defaults"
+  text: "--log-level=info||--log-format=text||--interval=1m||--source=service||--source=ingress||--policy=upsert-only||--registry=txt||--provider=aws"
+- id: chart-external-secrets-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "external-secrets-3.0.0"
+- id: chart-external-secrets-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "external-secrets-cert-controller"
+- id: chart-external-secrets-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "external-secrets"
+- id: chart-external-secrets-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "v3.0.0"
+- id: chart-external-secrets-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "Helm"
+- id: chart-external-secrets-label-6
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "external-secrets"
+- id: chart-external-secrets-label-7
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "external-secrets-webhook"
+- id: chart-external-secrets-label-8
+  where: label
+  name: "external-secrets.io/component"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "controller"
+- id: chart-external-secrets-annotation-9
+  where: annotation
+  name: "controller-gen.kubebuilder.io/version"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "v0.23.0"
+- id: chart-external-secrets-args-10
+  where: args
+  name: "-"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "certcontroller||--crd-requeue-interval=5m||--service-name=external-secrets-webhook||--service-namespace=default||--secret-name=external-secrets-webhook||--secret-namespace=default||--metrics-addr=:8080||--healthz-addr=:8081||--loglevel=info||--zap-time-encoding=epoch||--enable-partial-cache=true"
+- id: chart-external-secrets-args-11
+  where: args
+  name: "-"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "--concurrent=1||--metrics-addr=:8080||--loglevel=info||--zap-time-encoding=epoch"
+- id: chart-external-secrets-args-12
+  where: args
+  name: "-"
+  secret: false
+  from: "external-secrets chart defaults"
+  text: "webhook||--port=10250||--dns-name=external-secrets-webhook.default.svc||--cert-dir=/tmp/certs||--check-interval=5m||--metrics-addr=:8080||--healthz-addr=:8081||--loglevel=info||--zap-time-encoding=epoch"
+- id: chart-fluent-bit-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "fluent-bit-0.59.1"
+- id: chart-fluent-bit-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "fluent-bit"
+- id: chart-fluent-bit-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "fluent-bit"
+- id: chart-fluent-bit-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "5.2.2"
+- id: chart-fluent-bit-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "Helm"
+- id: chart-fluent-bit-embedded-6
+  where: embedded
+  name: "custom_parsers.conf"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "[PARSER]\n    Name docker_no_time\n    Format json\n    Time_Keep Off\n    Time_Key time\n    Time_Format %Y-%m-%dT%H:%M:%S.%L\n"
+- id: chart-fluent-bit-args-7
+  where: args
+  name: "-"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "--workdir=/fluent-bit/etc||--config=/fluent-bit/etc/conf/fluent-bit.conf"
+- id: chart-fluent-bit-annotation-8
+  where: annotation
+  name: "checksum/config"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "75129fe952b872ac390f3d540ab094aefdc3b8afb6ca3846cfdbbf32ea3b3275"
+- id: chart-fluent-bit-annotation-9
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "test"
+- id: chart-fluent-bit-annotation-10
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "fluent-bit chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-grafana-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "grafana chart defaults"
+  text: "grafana-10.5.15"
+- id: chart-grafana-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "grafana chart defaults"
+  text: "grafana"
+- id: chart-grafana-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "grafana chart defaults"
+  text: "grafana"
+- id: chart-grafana-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "grafana chart defaults"
+  text: "12.3.1"
+- id: chart-grafana-embedded-5
+  where: embedded
+  name: "grafana.ini"
+  secret: false
+  from: "grafana chart defaults"
+  text: "[analytics]\ncheck_for_updates = true\n[log]\nmode = console\n[paths]\ndata = /var/lib/grafana/\nlogs = /var/log/grafana\nplugins = /var/lib/grafana/plugins\nprovisioning = /etc/grafana/provisioning\n[server]\ndomain = ''\n[unified_storage]\nindex_path = /var/lib/grafana-search/bleve\n"
+- id: chart-grafana-env-6
+  where: env
+  name: "GF_PATHS_DATA"
+  secret: false
+  from: "grafana chart defaults"
+  text: "/var/lib/grafana/"
+- id: chart-grafana-env-7
+  where: env
+  name: "GF_PATHS_LOGS"
+  secret: false
+  from: "grafana chart defaults"
+  text: "/var/log/grafana"
+- id: chart-grafana-env-8
+  where: env
+  name: "GF_PATHS_PLUGINS"
+  secret: false
+  from: "grafana chart defaults"
+  text: "/var/lib/grafana/plugins"
+- id: chart-grafana-env-9
+  where: env
+  name: "GF_PATHS_PROVISIONING"
+  secret: false
+  from: "grafana chart defaults"
+  text: "/etc/grafana/provisioning"
+- id: chart-grafana-env-10
+  where: env
+  name: "GF_UNIFIED_STORAGE_INDEX_PATH"
+  secret: false
+  from: "grafana chart defaults"
+  text: "/var/lib/grafana-search/bleve"
+- id: chart-grafana-annotation-11
+  where: annotation
+  name: "checksum/config"
+  secret: false
+  from: "grafana chart defaults"
+  text: "5bceeca3808849664f09f642547ce17fdf495522238ef9ce952b20cfa36b7de5"
+- id: chart-grafana-annotation-12
+  where: annotation
+  name: "checksum/sc-dashboard-provider-config"
+  secret: false
+  from: "grafana chart defaults"
+  text: "e70bf6a851099d385178a76de9757bb0bef8299da6d8443602590e44f05fdf24"
+- id: chart-grafana-annotation-13
+  where: annotation
+  name: "checksum/secret"
+  secret: false
+  from: "grafana chart defaults"
+  text: "8675da94a0493ecb81e9cd6f7dd30ee06cfb40a1950e04c361f6e7a9bdbd89b9"
+- id: chart-grafana-annotation-14
+  where: annotation
+  name: "kubectl.kubernetes.io/default-container"
+  secret: false
+  from: "grafana chart defaults"
+  text: "grafana"
+- id: chart-grafana-annotation-15
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "grafana chart defaults"
+  text: "test"
+- id: chart-grafana-annotation-16
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "grafana chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-grafana-embedded-17
+  where: embedded
+  name: "run.sh"
+  secret: false
+  from: "grafana chart defaults"
+  text: "@test \"Test Health\" {\n  url=\"http://grafana/api/health\"\n\n  code=$(wget --server-response --spider --timeout 90 --tries 10 ${url} 2>&1 | awk '/^  HTTP/{print $2}')\n  [ \"$code\" == \"200\" ]\n}"
+- id: chart-ingress-nginx-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "ingress-nginx-4.15.1"
+- id: chart-ingress-nginx-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "ingress-nginx"
+- id: chart-ingress-nginx-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "ingress-nginx"
+- id: chart-ingress-nginx-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "1.15.1"
+- id: chart-ingress-nginx-label-5
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "ingress-nginx"
+- id: chart-ingress-nginx-label-6
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "Helm"
+- id: chart-ingress-nginx-label-7
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "controller"
+- id: chart-ingress-nginx-env-8
+  where: env
+  name: "LD_PRELOAD"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "/usr/local/lib/libmimalloc.so"
+- id: chart-ingress-nginx-args-9
+  where: args
+  name: "-"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "/nginx-ingress-controller||--publish-service=$(POD_NAMESPACE)/ingress-nginx-controller||--election-id=ingress-nginx-leader||--controller-class=k8s.io/ingress-nginx||--ingress-class=nginx||--configmap=$(POD_NAMESPACE)/ingress-nginx-controller||--validating-webhook=:8443||--validating-webhook-certificate=/usr/local/certificates/cert||--validating-webhook-key=/usr/local/certificates/key"
+- id: chart-ingress-nginx-label-10
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "admission-webhook"
+- id: chart-ingress-nginx-annotation-11
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "pre-install,pre-upgrade,post-install,post-upgrade"
+- id: chart-ingress-nginx-annotation-12
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-ingress-nginx-annotation-13
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "pre-install,pre-upgrade"
+- id: chart-ingress-nginx-args-14
+  where: args
+  name: "-"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "create||--host=ingress-nginx-controller-admission,ingress-nginx-controller-admission.$(POD_NAMESPACE).svc||--namespace=$(POD_NAMESPACE)||--secret-name=ingress-nginx-admission"
+- id: chart-ingress-nginx-annotation-15
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "post-install,post-upgrade"
+- id: chart-ingress-nginx-args-16
+  where: args
+  name: "-"
+  secret: false
+  from: "ingress-nginx chart defaults"
+  text: "patch||--webhook-name=ingress-nginx-admission||--namespace=$(POD_NAMESPACE)||--patch-mutating=false||--secret-name=ingress-nginx-admission||--patch-failure-policy=Fail"
+- id: chart-keda-label-1
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "keda chart defaults"
+  text: "keda-operator"
+- id: chart-keda-label-2
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "keda chart defaults"
+  text: "keda-2.21.2"
+- id: chart-keda-label-3
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "keda chart defaults"
+  text: "operator"
+- id: chart-keda-label-4
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "keda chart defaults"
+  text: "Helm"
+- id: chart-keda-label-5
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "keda chart defaults"
+  text: "keda-operator"
+- id: chart-keda-label-6
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "keda chart defaults"
+  text: "2.21.2"
+- id: chart-keda-label-7
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "keda chart defaults"
+  text: "keda"
+- id: chart-keda-label-8
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "keda chart defaults"
+  text: "keda-metrics-server"
+- id: chart-keda-annotation-9
+  where: annotation
+  name: "controller-gen.kubebuilder.io/version"
+  secret: false
+  from: "keda chart defaults"
+  text: "v0.21.0"
+- id: chart-keda-env-10
+  where: env
+  name: "KEDA_SERVICE_ACCOUNT_TOKEN_AUDIENCES"
+  secret: false
+  from: "keda chart defaults"
+  text: "[{\"audience\":\"vault\"}]"
+- id: chart-keda-env-11
+  where: env
+  name: "OPERATOR_NAME"
+  secret: false
+  from: "keda chart defaults"
+  text: "keda-operator"
+- id: chart-keda-env-12
+  where: env
+  name: "KEDA_HTTP_DEFAULT_TIMEOUT"
+  secret: false
+  from: "keda chart defaults"
+  text: "3000"
+- id: chart-keda-env-13
+  where: env
+  name: "KEDA_KUBERNETES_API_TIMEOUT"
+  secret: false
+  from: "keda chart defaults"
+  text: "5s"
+- id: chart-keda-env-14
+  where: env
+  name: "KEDA_HTTP_MIN_TLS_VERSION"
+  secret: false
+  from: "keda chart defaults"
+  text: "TLS12"
+- id: chart-keda-env-15
+  where: env
+  name: "KEDA_SERVICE_MIN_TLS_VERSION"
+  secret: false
+  from: "keda chart defaults"
+  text: "TLS13"
+- id: chart-keda-args-16
+  where: args
+  name: "-"
+  secret: false
+  from: "keda chart defaults"
+  text: "--leader-elect||--disable-compression=true||--zap-log-level=info||--zap-encoder=console||--zap-time-encoding=rfc3339||--enable-webhook-patching=true||--cert-dir=/certs||--enable-cert-rotation=true||--cert-secret-name=kedaorg-certs||--operator-service-name=keda-operator||--metrics-service-bind-address=:9666||--metrics-server-service-name=keda-operator-metrics-apiserver||--webhooks-service-name=keda-admission-webhooks||--k8s-cluster-name=kubernetes-default||--k8s-cluster-domain=cluster.local||--enable-prometheus-metrics=false||--http-max-idle-conns=0||--http-max-idle-conns-per-host=1000||--http-idle-conn-timeout=90s||--service-account-token-mode=enforce-audience||--vault-kubernetes-auth-token-file=/var/run/secrets/keda-vault/token"
+- id: chart-keda-args-17
+  where: args
+  name: "-"
+  secret: false
+  from: "keda chart defaults"
+  text: "--port=8080||--secure-port=6443||--logtostderr=true||--stderrthreshold=ERROR||--disable-compression=true||--metrics-service-address=keda-operator.default.svc.cluster.local:9666||--client-ca-file=/certs/ca.crt||--tls-cert-file=/certs/tls.crt||--tls-private-key-file=/certs/tls.key||--cert-dir=/certs||--v=0||--zap-log-level=info||--zap-encoder=console||--zap-time-encoding=rfc3339"
+- id: chart-keda-args-18
+  where: args
+  name: "-"
+  secret: false
+  from: "keda chart defaults"
+  text: "--zap-log-level=info||--zap-encoder=console||--zap-time-encoding=rfc3339||--cert-dir=/certs||--health-probe-bind-address=:8081||--metrics-bind-address=:8080"
+- id: chart-kube-prometheus-stack-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "grafana-15.7.1"
+- id: chart-kube-prometheus-stack-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "grafana"
+- id: chart-kube-prometheus-stack-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "kube-prometheus-stack"
+- id: chart-kube-prometheus-stack-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "13.4.1"
+- id: chart-kube-prometheus-stack-label-5
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "kube-state-metrics-9.2.0"
+- id: chart-kube-prometheus-stack-label-6
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "Helm"
+- id: chart-kube-prometheus-stack-label-7
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "metrics"
+- id: chart-kube-prometheus-stack-label-8
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "kube-state-metrics"
+- id: chart-kube-prometheus-stack-embedded-9
+  where: embedded
+  name: "provider.yaml"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "apiVersion: 1\nproviders:\n  - name: 'sidecarProvider'\n    orgId: 1\n    folder: ''\n    folderUid: ''\n    type: file\n    disableDeletion: false\n    allowUiUpdates: false\n    updateIntervalSeconds: 30\n    options:\n      foldersFromFilesStructure: false\n      path: /tmp/dashboards"
+- id: chart-kube-prometheus-stack-embedded-10
+  where: embedded
+  name: "grafana.ini"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "[analytics]\ncheck_for_updates = true\n[log]\nmode = console\n[paths]\ndata = /var/lib/grafana/\nlogs = /var/log/grafana\nplugins = /var/lib/grafana/plugins\nprovisioning = /etc/grafana/provisioning\n[plugins]\npreinstall_auto_update = false\n[server]\ndomain = ''\n[unified_storage]\nindex_path = /var/lib/grafana-search/bleve\n"
+- id: chart-kube-prometheus-stack-embedded-11
+  where: embedded
+  name: "datasource.yaml"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "apiVersion: 1\ndatasources:\n- name: \"Prometheus\"\n  type: prometheus\n  uid: prometheus\n  url: http://kube-prometheus-stack-prometheus.default:9090/\n  access: proxy\n  isDefault: true\n  jsonData:\n    httpMethod: POST\n    timeInterval: 30s\n- name: \"Alertmanager\"\n  type: alertmanager\n  uid: alertmanager\n  url: http://kube-prometheus-stack-alertmanager.default:9093/\n  access: proxy\n  jsonData:\n    handleGrafanaManagedAlerts: false\n    implementation: prometheus"
+- id: chart-kube-prometheus-stack-args-12
+  where: args
+  name: "-"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "--path.procfs=/host/proc||--path.sysfs=/host/sys||--path.rootfs=/host/root||--path.udev.data=/host/root/run/udev/data||--web.listen-address=[$(HOST_IP)]:9100||--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run/containerd/.+|var/lib/docker/.+|var/lib/kubelet/.+)($|/)||--collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs|erofs)$"
+- id: chart-kube-prometheus-stack-annotation-13
+  where: annotation
+  name: "cluster-autoscaler.kubernetes.io/safe-to-evict"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "true"
+- id: chart-kube-prometheus-stack-env-14
+  where: env
+  name: "METHOD"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "WATCH"
+- id: chart-kube-prometheus-stack-env-15
+  where: env
+  name: "LABEL"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "grafana_dashboard"
+- id: chart-kube-prometheus-stack-env-16
+  where: env
+  name: "LABEL_VALUE"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "1"
+- id: chart-kube-prometheus-stack-env-17
+  where: env
+  name: "FOLDER"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/tmp/dashboards"
+- id: chart-kube-prometheus-stack-env-18
+  where: env
+  name: "RESOURCE"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "both"
+- id: chart-kube-prometheus-stack-env-19
+  where: env
+  name: "NAMESPACE"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "ALL"
+- id: chart-kube-prometheus-stack-env-20
+  where: env
+  name: "SCRIPT"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/opt/sidecar-reload/sidecar-reload.py"
+- id: chart-kube-prometheus-stack-env-21
+  where: env
+  name: "RELOAD_URL"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "http://localhost:3000/api/admin/provisioning/dashboards/reload"
+- id: chart-kube-prometheus-stack-env-22
+  where: env
+  name: "RELOAD_METHOD"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "POST"
+- id: chart-kube-prometheus-stack-env-23
+  where: env
+  name: "LABEL"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "grafana_datasource"
+- id: chart-kube-prometheus-stack-env-24
+  where: env
+  name: "FOLDER"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/etc/grafana/provisioning/datasources"
+- id: chart-kube-prometheus-stack-env-25
+  where: env
+  name: "RELOAD_URL"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "http://localhost:3000/api/admin/provisioning/datasources/reload"
+- id: chart-kube-prometheus-stack-env-26
+  where: env
+  name: "GF_PATHS_DATA"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/var/lib/grafana/"
+- id: chart-kube-prometheus-stack-env-27
+  where: env
+  name: "GF_PATHS_LOGS"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/var/log/grafana"
+- id: chart-kube-prometheus-stack-env-28
+  where: env
+  name: "GF_PATHS_PLUGINS"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/var/lib/grafana/plugins"
+- id: chart-kube-prometheus-stack-env-29
+  where: env
+  name: "GF_PATHS_PROVISIONING"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/etc/grafana/provisioning"
+- id: chart-kube-prometheus-stack-env-30
+  where: env
+  name: "GF_UNIFIED_STORAGE_INDEX_PATH"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "/var/lib/grafana-search/bleve"
+- id: chart-kube-prometheus-stack-annotation-31
+  where: annotation
+  name: "checksum/config"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "457c16ae5fdf9a6ab84c8aeadd5b7e2ca3e10c8b2f0e8c50a2cb40fe8ac9adf3"
+- id: chart-kube-prometheus-stack-annotation-32
+  where: annotation
+  name: "checksum/sc-dashboard-provider-config"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "e70bf6a851099d385178a76de9757bb0bef8299da6d8443602590e44f05fdf24"
+- id: chart-kube-prometheus-stack-annotation-33
+  where: annotation
+  name: "checksum/sidecar-reload"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "dd16d64b2c3bb7ab82a8539aaf5ccb4a89bfc9349d5fe18ba5ef0cc86c837c50"
+- id: chart-kube-prometheus-stack-annotation-34
+  where: annotation
+  name: "checksum/secret"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "b3551a07dadd7d1040a40e9526006ecd06e6ea6a66859a2124d9c651c1969b0d"
+- id: chart-kube-prometheus-stack-annotation-35
+  where: annotation
+  name: "kubectl.kubernetes.io/default-container"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "grafana"
+- id: chart-kube-prometheus-stack-args-36
+  where: args
+  name: "-"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "--port=8080||--resources=certificatesigningrequests,configmaps,cronjobs,daemonsets,deployments,endpointslices,horizontalpodautoscalers,ingresses,jobs,leases,limitranges,mutatingwebhookconfigurations,namespaces,networkpolicies,nodes,persistentvolumeclaims,persistentvolumes,poddisruptionbudgets,pods,replicasets,replicationcontrollers,resourcequotas,secrets,services,statefulsets,storageclasses,validatingwebhookconfigurations,volumeattachments"
+- id: chart-kube-prometheus-stack-env-37
+  where: env
+  name: "GOGC"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "30"
+- id: chart-kube-prometheus-stack-crd-38
+  where: crd
+  name: "spec.image"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "quay.io/prometheus/alertmanager:v0.35.1-distroless"
+- id: chart-kube-prometheus-stack-crd-39
+  where: crd
+  name: "spec.imagePullPolicy"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "IfNotPresent"
+- id: chart-kube-prometheus-stack-crd-40
+  where: crd
+  name: "spec.version"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "v0.35.1-distroless"
+- id: chart-kube-prometheus-stack-crd-41
+  where: crd
+  name: "spec.serviceAccountName"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "kube-prometheus-stack-alertmanager"
+- id: chart-kube-prometheus-stack-crd-42
+  where: crd
+  name: "spec.externalUrl"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "http://kube-prometheus-stack-alertmanager.default:9093"
+- id: chart-kube-prometheus-stack-crd-43
+  where: crd
+  name: "spec.logFormat"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "logfmt"
+- id: chart-kube-prometheus-stack-crd-44
+  where: crd
+  name: "spec.logLevel"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "info"
+- id: chart-kube-prometheus-stack-crd-45
+  where: crd
+  name: "spec.retention"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "120h"
+- id: chart-kube-prometheus-stack-crd-46
+  where: crd
+  name: "spec.routePrefix"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "/"
+- id: chart-kube-prometheus-stack-crd-47
+  where: crd
+  name: "spec.securityContext.seccompProfile.type"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "RuntimeDefault"
+- id: chart-kube-prometheus-stack-crd-48
+  where: crd
+  name: "spec.portName"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Alertmanager"
+  text: "http-web"
+- id: chart-kube-prometheus-stack-crd-49
+  where: crd
+  name: "spec.image"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "quay.io/prometheus/prometheus:v3.17.0-distroless"
+- id: chart-kube-prometheus-stack-crd-50
+  where: crd
+  name: "spec.version"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "v3.17.0-distroless"
+- id: chart-kube-prometheus-stack-crd-51
+  where: crd
+  name: "spec.externalUrl"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "http://kube-prometheus-stack-prometheus.default:9090"
+- id: chart-kube-prometheus-stack-crd-52
+  where: crd
+  name: "spec.retention"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "10d"
+- id: chart-kube-prometheus-stack-crd-53
+  where: crd
+  name: "spec.tsdb.outOfOrderTimeWindow"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "0s"
+- id: chart-kube-prometheus-stack-crd-54
+  where: crd
+  name: "spec.serviceAccountName"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "kube-prometheus-stack-prometheus"
+- id: chart-kube-prometheus-stack-crd-55
+  where: crd
+  name: "spec.serviceMonitorSelector.matchLabels.release"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "kube-prometheus-stack"
+- id: chart-kube-prometheus-stack-crd-56
+  where: crd
+  name: "spec.podMonitorSelector.matchLabels.release"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "kube-prometheus-stack"
+- id: chart-kube-prometheus-stack-crd-57
+  where: crd
+  name: "spec.probeSelector.matchLabels.release"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "kube-prometheus-stack"
+- id: chart-kube-prometheus-stack-crd-58
+  where: crd
+  name: "spec.ruleSelector.matchLabels.release"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "kube-prometheus-stack"
+- id: chart-kube-prometheus-stack-crd-59
+  where: crd
+  name: "spec.scrapeConfigSelector.matchLabels.release"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 Prometheus"
+  text: "kube-prometheus-stack"
+- id: chart-kube-prometheus-stack-crd-60
+  where: crd
+  name: "spec.jobLabel"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 ServiceMonitor"
+  text: "kube-prometheus-stack"
+- id: chart-kube-prometheus-stack-crd-61
+  where: crd
+  name: "spec.jobLabel"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 ServiceMonitor"
+  text: "app.kubernetes.io/name"
+- id: chart-kube-prometheus-stack-crd-62
+  where: crd
+  name: "spec.jobLabel"
+  kind: Widget
+  secret: false
+  from: "kube-prometheus-stack chart defaults, monitoring.coreos.com/v1 ServiceMonitor"
+  text: "jobLabel"
+- id: chart-kube-prometheus-stack-annotation-63
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "test"
+- id: chart-kube-prometheus-stack-annotation-64
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-kube-prometheus-stack-annotation-65
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "pre-install,pre-upgrade,post-install,post-upgrade"
+- id: chart-kube-prometheus-stack-embedded-66
+  where: embedded
+  name: "run.sh"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "@test \"Test Health\" {\n  url=\"http://kube-prometheus-stack-grafana/api/health\"\n\n  code=$(wget --server-response --spider --timeout 90 --tries 10 ${url} 2>&1 | awk '/^  HTTP/{print $2}')\n  [ \"$code\" == \"200\" ]\n}"
+- id: chart-kube-prometheus-stack-annotation-67
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "pre-install,pre-upgrade"
+- id: chart-kube-prometheus-stack-args-68
+  where: args
+  name: "-"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "create||--host=kube-prometheus-stack-operator,kube-prometheus-stack-operator.default.svc||--namespace=default||--secret-name=kube-prometheus-stack-admission||--secret-type=kubernetes.io/tls"
+- id: chart-kube-prometheus-stack-annotation-69
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "post-install,post-upgrade"
+- id: chart-kube-prometheus-stack-args-70
+  where: args
+  name: "-"
+  secret: false
+  from: "kube-prometheus-stack chart defaults"
+  text: "patch||--webhook-name=kube-prometheus-stack-admission||--namespace=default||--secret-name=kube-prometheus-stack-admission||--patch-failure-policy="
+- id: chart-kyverno-label-1
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "admission-controller"
+- id: chart-kyverno-label-2
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno"
+- id: chart-kyverno-label-3
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "Helm"
+- id: chart-kyverno-label-4
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-admission-controller"
+- id: chart-kyverno-label-5
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno"
+- id: chart-kyverno-label-6
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "3.10.0"
+- id: chart-kyverno-label-7
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-3.10.0"
+- id: chart-kyverno-label-8
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "background-controller"
+- id: chart-kyverno-annotation-9
+  where: annotation
+  name: "helm.sh/resource-policy"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "keep"
+- id: chart-kyverno-configmap-10
+  where: configmap
+  name: "enableDefaultRegistryMutation"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "true"
+- id: chart-kyverno-configmap-11
+  where: configmap
+  name: "defaultRegistry"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "docker.io"
+- id: chart-kyverno-configmap-12
+  where: configmap
+  name: "generateSuccessEvents"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "false"
+- id: chart-kyverno-configmap-13
+  where: configmap
+  name: "excludeGroups"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "system:nodes"
+- id: chart-kyverno-configmap-14
+  where: configmap
+  name: "updateRequestThreshold"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "1000"
+- id: chart-kyverno-configmap-15
+  where: configmap
+  name: "enableUpdateRequestCleanup"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "false"
+- id: chart-kyverno-embedded-16
+  where: embedded
+  name: "webhooks"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "{\"namespaceSelector\":{\"matchExpressions\":[{\"key\":\"kubernetes.io/metadata.name\",\"operator\":\"NotIn\",\"values\":[\"kube-system\"]},{\"key\":\"kubernetes.io/metadata.name\",\"operator\":\"NotIn\",\"values\":[\"default\"]}],\"matchLabels\":null}}"
+- id: chart-kyverno-embedded-17
+  where: embedded
+  name: "webhookAnnotations"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "{\"admissions.enforcer/disabled\":\"true\"}"
+- id: chart-kyverno-embedded-18
+  where: embedded
+  name: "namespaces"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "{\"exclude\":[],\"include\":[]}"
+- id: chart-kyverno-embedded-19
+  where: embedded
+  name: "metricsExposure"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "{\"kyverno_admission_requests_total\":{\"disabledLabelDimensions\":[\"resource_namespace\"]},\"kyverno_admission_review_duration_seconds\":{\"disabledLabelDimensions\":[\"resource_namespace\"]},\"kyverno_generating_policy_execution_duration_seconds\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"resource_request_operation\"]},\"kyverno_generating_policy_results_total\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"policy_namespace\"]},\"kyverno_image_validating_policy_execution_duration_seconds\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"resource_request_operation\"]},\"kyverno_image_validating_policy_results_total\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"policy_namespace\"]},\"kyverno_mutating_policy_execution_duration_seconds\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"resource_request_operation\"]},\"kyverno_mutating_policy_results_total\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"policy_namespace\"]},\"kyverno_validating_policy_execution_duration_seconds\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"resource_request_operation\"]},\"kyverno_validating_policy_results_total\":{\"disabledLabelDimensions\":[\"resource_namespace\",\"policy_namespace\"]}}"
+- id: chart-kyverno-configmap-20
+  where: configmap
+  name: "bucketBoundaries"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 20, 25, 30"
+- id: chart-kyverno-annotation-21
+  where: annotation
+  name: "controller-gen.kubebuilder.io/version"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "v0.20.0"
+- id: chart-kyverno-env-22
+  where: env
+  name: "INIT_CONFIG"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno"
+- id: chart-kyverno-env-23
+  where: env
+  name: "METRICS_CONFIG"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-metrics"
+- id: chart-kyverno-env-24
+  where: env
+  name: "KYVERNO_SERVICEACCOUNT_NAME"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-admission-controller"
+- id: chart-kyverno-env-25
+  where: env
+  name: "KYVERNO_ROLE_NAME"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno:admission-controller"
+- id: chart-kyverno-env-26
+  where: env
+  name: "KYVERNO_SVC"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-svc"
+- id: chart-kyverno-env-27
+  where: env
+  name: "TUF_ROOT"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "/.sigstore"
+- id: chart-kyverno-env-28
+  where: env
+  name: "KYVERNO_DEPLOYMENT"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-admission-controller"
+- id: chart-kyverno-args-29
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "--caSecretName=kyverno-svc.default.svc.kyverno-tls-ca||--tlsSecretName=kyverno-svc.default.svc.kyverno-tls-pair||--tlsKeyAlgorithm=RSA||--backgroundServiceAccountName=system:serviceaccount:default:kyverno-background-controller||--reportsServiceAccountName=system:serviceaccount:default:kyverno-reports-controller||--servicePort=443||--webhookServerPort=9443||--resyncPeriod=15m||--crdWatcher=false||--disableMetrics=false||--otelConfig=prometheus||--metricsPort=8000||--admissionReports=true||--maxAdmissionReports=1000||--autoUpdateWebhooks=true||--excludeBootstrapResources=false||--enableConfigMapCaching=true||--controllerRuntimeMetricsAddress=:8080||--enableDeferredLoading=true||--dumpPayload=false||--forceFailurePolicyIgnore=false||--generateValidatingAdmissionPolicy=true||--generateMutatingAdmissionPolicy=false||--dumpPatches=false||--maxAPICallResponseLength=2000000||--apiCallTimeout=30s||--maxGlobalContextEntries=0||--loggingFormat=text||--v=2||--omitEvents=PolicyApplied,PolicySkipped||--enablePolicyException=false||--protectManagedResources=false||--protectGenerationLabels=true||--allowInsecureRegistry=false||--registryCredentialHelpers=default,google,amazon,azure,github||--enableReporting=validate,mutate,mutateExisting,imageVerify,generate"
+- id: chart-kyverno-args-30
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "--loggingFormat=text||--v=2||--openreportsEnabled=false"
+- id: chart-kyverno-env-31
+  where: env
+  name: "KYVERNO_SERVICEACCOUNT_NAME"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-background-controller"
+- id: chart-kyverno-env-32
+  where: env
+  name: "KYVERNO_DEPLOYMENT"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-background-controller"
+- id: chart-kyverno-args-33
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "--disableMetrics=false||--otelConfig=prometheus||--metricsPort=8000||--resyncPeriod=15m||--crdWatcher=false||--enableConfigMapCaching=true||--controllerRuntimeMetricsAddress=:8080||--enableDeferredLoading=true||--maxAPICallResponseLength=2000000||--apiCallTimeout=30s||--maxGlobalContextEntries=0||--loggingFormat=text||--v=2||--omitEvents=PolicyApplied,PolicySkipped||--enablePolicyException=false||--enableReporting=validate,mutate,mutateExisting,imageVerify,generate"
+- id: chart-kyverno-env-34
+  where: env
+  name: "KYVERNO_DEPLOYMENT"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-cleanup-controller"
+- id: chart-kyverno-env-35
+  where: env
+  name: "KYVERNO_SERVICEACCOUNT_NAME"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-cleanup-controller"
+- id: chart-kyverno-env-36
+  where: env
+  name: "KYVERNO_ROLE_NAME"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno:cleanup-controller"
+- id: chart-kyverno-env-37
+  where: env
+  name: "KYVERNO_SVC"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-cleanup-controller"
+- id: chart-kyverno-args-38
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "--caSecretName=kyverno-cleanup-controller.default.svc.kyverno-tls-ca||--tlsSecretName=kyverno-cleanup-controller.default.svc.kyverno-tls-pair||--tlsKeyAlgorithm=RSA||--servicePort=443||--resyncPeriod=15m||--cleanupServerPort=9443||--disableMetrics=false||--otelConfig=prometheus||--metricsPort=8000||--enableDeferredLoading=true||--dumpPayload=false||--maxAPICallResponseLength=2000000||--apiCallTimeout=30s||--maxGlobalContextEntries=0||--loggingFormat=text||--v=2||--protectManagedResources=false||--ttlReconciliationInterval=1m"
+- id: chart-kyverno-env-39
+  where: env
+  name: "KYVERNO_SERVICEACCOUNT_NAME"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-reports-controller"
+- id: chart-kyverno-env-40
+  where: env
+  name: "KYVERNO_DEPLOYMENT"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "kyverno-reports-controller"
+- id: chart-kyverno-args-41
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "--disableMetrics=false||--openreportsEnabled=false||--otelConfig=prometheus||--metricsPort=8000||--resyncPeriod=15m||--admissionReports=true||--aggregateReports=true||--policyReports=true||--validatingAdmissionPolicyReports=true||--mutatingAdmissionPolicyReports=false||--backgroundScan=true||--backgroundScanWorkers=2||--backgroundScanInterval=1h||--skipResourceFilters=true||--enableConfigMapCaching=true||--enableDeferredLoading=true||--maxAPICallResponseLength=2000000||--apiCallTimeout=30s||--maxGlobalContextEntries=0||--loggingFormat=text||--v=2||--omitEvents=PolicyApplied,PolicySkipped||--enablePolicyException=false||--allowInsecureRegistry=false||--registryCredentialHelpers=default,google,amazon,azure,github||--enableReporting=validate,mutate,mutateExisting,imageVerify,generate"
+- id: chart-kyverno-annotation-42
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "post-upgrade"
+- id: chart-kyverno-annotation-43
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-kyverno-annotation-44
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "100"
+- id: chart-kyverno-annotation-45
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "pre-install,pre-upgrade"
+- id: chart-kyverno-annotation-46
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "before-hook-creation,hook-succeeded,hook-failed"
+- id: chart-kyverno-annotation-47
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "test"
+- id: chart-kyverno-annotation-48
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "200"
+- id: chart-kyverno-args-49
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "migrate||--resource||globalcontextentries.kyverno.io||--resource||updaterequests.kyverno.io||--resource||deletingpolicies.policies.kyverno.io||--resource||generatingpolicies.policies.kyverno.io||--resource||imagevalidatingpolicies.policies.kyverno.io||--resource||mutatingpolicies.policies.kyverno.io||--resource||namespaceddeletingpolicies.policies.kyverno.io||--resource||namespacedgeneratingpolicies.policies.kyverno.io||--resource||namespacedimagevalidatingpolicies.policies.kyverno.io||--resource||namespacedmutatingpolicies.policies.kyverno.io||--resource||namespacedvalidatingpolicies.policies.kyverno.io||--resource||policyexceptions.policies.kyverno.io||--resource||validatingpolicies.policies.kyverno.io"
+- id: chart-kyverno-annotation-50
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "pre-delete"
+- id: chart-kyverno-args-51
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "delete-webhooks"
+- id: chart-kyverno-annotation-52
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "90"
+- id: chart-kyverno-args-53
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "scale-deploy||--namespace=default||--label=app.kubernetes.io/part-of=kyverno"
+- id: chart-kyverno-args-54
+  where: args
+  name: "-"
+  secret: false
+  from: "kyverno chart defaults"
+  text: "check-legacy-policies"
+- id: chart-metrics-server-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "metrics-server-3.14.0"
+- id: chart-metrics-server-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "metrics-server"
+- id: chart-metrics-server-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "metrics-server"
+- id: chart-metrics-server-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "0.9.0"
+- id: chart-metrics-server-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "Helm"
+- id: chart-metrics-server-label-6
+  where: label
+  name: "rbac.authorization.k8s.io/aggregate-to-admin"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "true"
+- id: chart-metrics-server-label-7
+  where: label
+  name: "rbac.authorization.k8s.io/aggregate-to-edit"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "true"
+- id: chart-metrics-server-label-8
+  where: label
+  name: "rbac.authorization.k8s.io/aggregate-to-view"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "true"
+- id: chart-metrics-server-args-9
+  where: args
+  name: "-"
+  secret: false
+  from: "metrics-server chart defaults"
+  text: "--secure-port=10250||--cert-dir=/tmp||--kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname||--kubelet-use-node-status-port||--metric-resolution=15s"
+- id: chart-opentelemetry-collector-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "opentelemetry-collector-0.185.0"
+- id: chart-opentelemetry-collector-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "opentelemetry-collector"
+- id: chart-opentelemetry-collector-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "opentelemetry-collector"
+- id: chart-opentelemetry-collector-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "0.167.0"
+- id: chart-opentelemetry-collector-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "Helm"
+- id: chart-opentelemetry-collector-label-6
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "opentelemetry-collector"
+- id: chart-opentelemetry-collector-label-7
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "standalone-collector"
+- id: chart-opentelemetry-collector-embedded-8
+  where: embedded
+  name: "relay"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "exporters:\n  debug: {}\nextensions:\n  health_check:\n    endpoint: ${env:MY_POD_IP}:13133\nprocessors:\n  batch: {}\n  memory_limiter:\n    check_interval: 5s\n    limit_percentage: 80\n    spike_limit_percentage: 25\nreceivers:\n  jaeger:\n    protocols:\n      grpc:\n        endpoint: ${env:MY_POD_IP}:14250\n      thrift_compact:\n        endpoint: ${env:MY_POD_IP}:6831\n      thrift_http:\n        endpoint: ${env:MY_POD_IP}:14268\n  otlp:\n    protocols:\n      grpc:\n        endpoint: ${env:MY_POD_IP}:4317\n      http:\n        endpoint: ${env:MY_POD_IP}:4318\n  prometheus:\n    config:\n      scrape_configs:\n      - job_name: opentelemetry-collector\n        scrape_interval: 10s\n        static_configs:\n        - targets:\n          - ${env:MY_POD_IP}:8888\n  zipkin:\n    endpoint: ${env:MY_POD_IP}:9411\nservice:\n  extensions:\n  - health_check\n  pipelines:\n    logs:\n      exporters:\n      - debug\n      processors:\n      - memory_limiter\n      - batch\n      receivers:\n      - otlp\n    metrics:\n      exporters:\n      - debug\n      processors:\n      - memory_limiter\n      - batch\n      receivers:\n      - otlp\n      - prometheus\n    traces:\n      exporters:\n      - debug\n      processors:\n      - memory_limiter\n      - batch\n      receivers:\n      - otlp\n      - jaeger\n      - zipkin\n  telemetry:\n    metrics:\n      readers:\n      - pull:\n          exporter:\n            prometheus:\n              host: ${env:MY_POD_IP}\n              port: 8888\n    resource:\n      attributes:\n      - name: host.name\n        value: ${env:OTEL_K8S_NODE_NAME}\n      - name: k8s.namespace.name\n        value: ${env:OTEL_K8S_NAMESPACE}\n      - name: k8s.node.ip\n        value: ${env:OTEL_K8S_NODE_IP}\n      - name: k8s.node.name\n        value: ${env:OTEL_K8S_NODE_NAME}\n      - name: k8s.pod.ip\n        value: ${env:OTEL_K8S_POD_IP}\n      - name: k8s.pod.name\n        value: ${env:OTEL_K8S_POD_NAME}\n"
+- id: chart-opentelemetry-collector-label-9
+  where: label
+  name: "component"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "standalone-collector"
+- id: chart-opentelemetry-collector-args-10
+  where: args
+  name: "-"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "--config=/conf/relay.yaml"
+- id: chart-opentelemetry-collector-annotation-11
+  where: annotation
+  name: "checksum/config"
+  secret: false
+  from: "opentelemetry-collector chart defaults"
+  text: "3e721260d8c135929baaa865510590c305eca6550e5cd545b463a6e7a209f5b4"
+- id: chart-postgresql-label-1
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "postgresql"
+- id: chart-postgresql-label-2
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "Helm"
+- id: chart-postgresql-label-3
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "postgresql"
+- id: chart-postgresql-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "18.7.0"
+- id: chart-postgresql-label-5
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "postgresql-18.12.34"
+- id: chart-postgresql-label-6
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "primary"
+- id: chart-postgresql-env-7
+  where: env
+  name: "BITNAMI_DEBUG"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "false"
+- id: chart-postgresql-env-8
+  where: env
+  name: "POSTGRESQL_PORT_NUMBER"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "5432"
+- id: chart-postgresql-env-9
+  where: env
+  name: "POSTGRESQL_VOLUME_DIR"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "/bitnami/postgresql"
+- id: chart-postgresql-env-10
+  where: env
+  name: "OPENSSL_FIPS"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "yes"
+- id: chart-postgresql-env-11
+  where: env
+  name: "OPENSSL_FIPS_PROVIDER_PATH"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "/etc/ssl/provider_fips.cnf"
+- id: chart-postgresql-env-12
+  where: env
+  name: "PGDATA"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "/bitnami/postgresql/data"
+- id: chart-postgresql-env-13
+  where: env
+  name: "POSTGRES_PASSWORD_FILE"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "/opt/bitnami/postgresql/secrets/postgres-password"
+- id: chart-postgresql-env-14
+  where: env
+  name: "POSTGRESQL_ENABLE_LDAP"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "no"
+- id: chart-postgresql-env-15
+  where: env
+  name: "POSTGRESQL_ENABLE_TLS"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "no"
+- id: chart-postgresql-env-16
+  where: env
+  name: "POSTGRESQL_LOG_HOSTNAME"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "false"
+- id: chart-postgresql-env-17
+  where: env
+  name: "POSTGRESQL_LOG_CONNECTIONS"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "false"
+- id: chart-postgresql-env-18
+  where: env
+  name: "POSTGRESQL_LOG_DISCONNECTIONS"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "false"
+- id: chart-postgresql-env-19
+  where: env
+  name: "POSTGRESQL_PGAUDIT_LOG_CATALOG"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "off"
+- id: chart-postgresql-env-20
+  where: env
+  name: "POSTGRESQL_CLIENT_MIN_MESSAGES"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "error"
+- id: chart-postgresql-env-21
+  where: env
+  name: "POSTGRESQL_SHARED_PRELOAD_LIBRARIES"
+  secret: false
+  from: "postgresql chart defaults"
+  text: "pgaudit"
+- id: chart-prometheus-label-1
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "alertmanager-2.6.1"
+- id: chart-prometheus-label-2
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "alertmanager"
+- id: chart-prometheus-label-3
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "prometheus"
+- id: chart-prometheus-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "v0.35.1"
+- id: chart-prometheus-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "Helm"
+- id: chart-prometheus-label-6
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "kube-state-metrics-9.2.0"
+- id: chart-prometheus-label-7
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "metrics"
+- id: chart-prometheus-label-8
+  where: label
+  name: "app.kubernetes.io/part-of"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "kube-state-metrics"
+- id: chart-prometheus-embedded-9
+  where: embedded
+  name: "alertmanager.yml"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "global: {}\nreceivers:\n- name: default-receiver\nroute:\n  group_interval: 5m\n  group_wait: 10s\n  receiver: default-receiver\n  repeat_interval: 3h\ntemplates:\n- /etc/alertmanager/*.tmpl\n"
+- id: chart-prometheus-configmap-10
+  where: configmap
+  name: "allow-snippet-annotations"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "false"
+- id: chart-prometheus-embedded-11
+  where: embedded
+  name: "alerting_rules.yml"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "{}\n"
+- id: chart-prometheus-embedded-12
+  where: embedded
+  name: "alerts"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "{}\n"
+- id: chart-prometheus-embedded-13
+  where: embedded
+  name: "recording_rules.yml"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "{}\n"
+- id: chart-prometheus-embedded-14
+  where: embedded
+  name: "rules"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "{}\n"
+- id: chart-prometheus-annotation-15
+  where: annotation
+  name: "prometheus.io/scrape"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "true"
+- id: chart-prometheus-annotation-16
+  where: annotation
+  name: "prometheus.io/probe"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "pushgateway"
+- id: chart-prometheus-args-17
+  where: args
+  name: "-"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "--path.procfs=/host/proc||--path.sysfs=/host/sys||--path.rootfs=/host/root||--path.udev.data=/host/root/run/udev/data||--web.listen-address=[$(HOST_IP)]:9100||--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run/containerd/.+|var/lib/docker/.+|var/lib/kubelet/.+)($|/)||--collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs|erofs)$"
+- id: chart-prometheus-annotation-18
+  where: annotation
+  name: "cluster-autoscaler.kubernetes.io/safe-to-evict"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "true"
+- id: chart-prometheus-args-19
+  where: args
+  name: "-"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "--port=8080||--resources=certificatesigningrequests,configmaps,cronjobs,daemonsets,deployments,endpointslices,horizontalpodautoscalers,ingresses,jobs,leases,limitranges,mutatingwebhookconfigurations,namespaces,networkpolicies,nodes,persistentvolumeclaims,persistentvolumes,poddisruptionbudgets,pods,replicasets,replicationcontrollers,resourcequotas,secrets,services,statefulsets,storageclasses,validatingwebhookconfigurations,volumeattachments"
+- id: chart-prometheus-args-20
+  where: args
+  name: "-"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "--storage.tsdb.retention.time=15d||--config.file=/etc/config/prometheus.yml||--storage.tsdb.path=/data||--web.console.libraries=/etc/prometheus/console_libraries||--web.console.templates=/etc/prometheus/consoles||--web.enable-lifecycle"
+- id: chart-prometheus-annotation-21
+  where: annotation
+  name: "kubectl.kubernetes.io/default-container"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "prometheus-server"
+- id: chart-prometheus-args-22
+  where: args
+  name: "-"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "--storage.path=/alertmanager||--config.file=/etc/alertmanager/alertmanager.yml"
+- id: chart-prometheus-annotation-23
+  where: annotation
+  name: "kubectl.kubernetes.io/default-container"
+  secret: false
+  from: "prometheus chart defaults"
+  text: "alertmanager"
+- id: chart-redis-label-1
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "redis chart defaults"
+  text: "redis"
+- id: chart-redis-label-2
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "redis chart defaults"
+  text: "Helm"
+- id: chart-redis-label-3
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "redis chart defaults"
+  text: "redis"
+- id: chart-redis-label-4
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "redis chart defaults"
+  text: "8.10.5"
+- id: chart-redis-label-5
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "redis chart defaults"
+  text: "redis-28.3.20"
+- id: chart-redis-label-6
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "redis chart defaults"
+  text: "master"
+- id: chart-redis-label-7
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "redis chart defaults"
+  text: "replica"
+- id: chart-redis-embedded-8
+  where: embedded
+  name: "redis.conf"
+  secret: false
+  from: "redis chart defaults"
+  text: "# User-supplied common configuration:\n# Enable ReJSON y Redisearch\nloadmodule /opt/bitnami/redis/lib/redis/modules/redisearch.so\nloadmodule /opt/bitnami/redis/lib/redis/modules/rejson.so\n# Enable AOF https://redis.io/topics/persistence#append-only-file\nappendonly yes\n# Disable RDB persistence, AOF persistence already enabled.\nsave \"\"\n# End of common configuration"
+- id: chart-redis-embedded-9
+  where: embedded
+  name: "master.conf"
+  secret: false
+  from: "redis chart defaults"
+  text: "dir /data\n# User-supplied master configuration:\nrename-command FLUSHDB \"\"\nrename-command FLUSHALL \"\"\n# End of master configuration"
+- id: chart-redis-embedded-10
+  where: embedded
+  name: "replica.conf"
+  secret: false
+  from: "redis chart defaults"
+  text: "dir /data\n# User-supplied replica configuration:\nrename-command FLUSHDB \"\"\nrename-command FLUSHALL \"\"\n# End of replica configuration"
+- id: chart-redis-embedded-11
+  where: embedded
+  name: "ping_readiness_local.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "#!/bin/bash\n\ntimeout=$1\nrun_redis_command() {\n    local args=(\"-p\" \"$REDIS_PORT\")\n    timeout -s 15 $timeout redis-cli \"${args[@]}\" \"$@\"\n}\n\n[[ -f $REDIS_PASSWORD_FILE ]] && export REDIS_PASSWORD=\"$(< \"${REDIS_PASSWORD_FILE}\")\"\n[[ -n \"$REDIS_PASSWORD\" ]] && export REDISCLI_AUTH=\"$REDIS_PASSWORD\"\nresponse=$(run_redis_command ping)\nif [ \"$?\" -eq \"124\" ]; then\n  echo \"Timed out\"\n  exit 1\nfi\nif [ \"$response\" != \"PONG\" ]; then\n  echo \"$response\"\n  exit 1\nfi"
+- id: chart-redis-embedded-12
+  where: embedded
+  name: "ping_liveness_local.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "#!/bin/bash\n\n[[ -f $REDIS_PASSWORD_FILE ]] && export REDIS_PASSWORD=\"$(< \"${REDIS_PASSWORD_FILE}\")\"\n[[ -n \"$REDIS_PASSWORD\" ]] && export REDISCLI_AUTH=\"$REDIS_PASSWORD\"\nresponse=$(\n  timeout -s 15 $1 \\\n  redis-cli \\\n    -h localhost \\\n    -p $REDIS_PORT \\\n    ping\n)\nif [ \"$?\" -eq \"124\" ]; then\n  echo \"Timed out\"\n  exit 1\nfi\nresponseFirstWord=$(echo $response | head -n1 | awk '{print $1;}')\nif [ \"$response\" != \"PONG\" ] && [ \"$responseFirstWord\" != \"LOADING\" ] && [ \"$responseFirstWord\" != \"MASTERDOWN\" ]; then\n  echo \"$response\"\n  exit 1\nfi"
+- id: chart-redis-embedded-13
+  where: embedded
+  name: "ping_readiness_master.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "#!/bin/bash\n\n[[ -f $REDIS_MASTER_PASSWORD_FILE ]] && export REDIS_MASTER_PASSWORD=\"$(< \"${REDIS_MASTER_PASSWORD_FILE}\")\"\n[[ -n \"$REDIS_MASTER_PASSWORD\" ]] && export REDISCLI_AUTH=\"$REDIS_MASTER_PASSWORD\"\nresponse=$(\n  timeout -s 15 $1 \\\n  redis-cli \\\n    -h $REDIS_MASTER_HOST \\\n    -p $REDIS_MASTER_PORT_NUMBER \\\n    ping\n)\nif [ \"$?\" -eq \"124\" ]; then\n  echo \"Timed out\"\n  exit 1\nfi\nif [ \"$response\" != \"PONG\" ]; then\n  echo \"$response\"\n  exit 1\nfi"
+- id: chart-redis-embedded-14
+  where: embedded
+  name: "ping_liveness_master.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "#!/bin/bash\n\n[[ -f $REDIS_MASTER_PASSWORD_FILE ]] && export REDIS_MASTER_PASSWORD=\"$(< \"${REDIS_MASTER_PASSWORD_FILE}\")\"\n[[ -n \"$REDIS_MASTER_PASSWORD\" ]] && export REDISCLI_AUTH=\"$REDIS_MASTER_PASSWORD\"\nresponse=$(\n  timeout -s 15 $1 \\\n  redis-cli \\\n    -h $REDIS_MASTER_HOST \\\n    -p $REDIS_MASTER_PORT_NUMBER \\\n    ping\n)\nif [ \"$?\" -eq \"124\" ]; then\n  echo \"Timed out\"\n  exit 1\nfi\nresponseFirstWord=$(echo $response | head -n1 | awk '{print $1;}')\nif [ \"$response\" != \"PONG\" ] && [ \"$responseFirstWord\" != \"LOADING\" ]; then\n  echo \"$response\"\n  exit 1\nfi"
+- id: chart-redis-embedded-15
+  where: embedded
+  name: "ping_readiness_local_and_master.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "script_dir=\"$(dirname \"$0\")\"\nexit_status=0\n\"$script_dir/ping_readiness_local.sh\" $1 || exit_status=$?\n\"$script_dir/ping_readiness_master.sh\" $1 || exit_status=$?\nexit $exit_status"
+- id: chart-redis-embedded-16
+  where: embedded
+  name: "ping_liveness_local_and_master.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "script_dir=\"$(dirname \"$0\")\"\nexit_status=0\n\"$script_dir/ping_liveness_local.sh\" $1 || exit_status=$?\n\"$script_dir/ping_liveness_master.sh\" $1 || exit_status=$?\nexit $exit_status"
+- id: chart-redis-embedded-17
+  where: embedded
+  name: "start-master.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "#!/bin/bash\n\n[[ -f $REDIS_PASSWORD_FILE ]] && export REDIS_PASSWORD=\"$(< \"${REDIS_PASSWORD_FILE}\")\"\nif [[ -f /opt/bitnami/redis/mounted-etc/master.conf ]];then\n    cp /opt/bitnami/redis/mounted-etc/master.conf /opt/bitnami/redis/etc/master.conf\nfi\nif [[ -f /opt/bitnami/redis/mounted-etc/redis.conf ]];then\n    cp /opt/bitnami/redis/mounted-etc/redis.conf /opt/bitnami/redis/etc/redis.conf\nfi\nif [[ -f /opt/bitnami/redis/mounted-etc/users.acl ]];then\n    cp /opt/bitnami/redis/mounted-etc/users.acl /opt/bitnami/redis/etc/users.acl\nfi\nARGS=(\"--port\" \"${REDIS_PORT}\")\nARGS+=(\"--requirepass\" \"${REDIS_PASSWORD}\")\nARGS+=(\"--masterauth\" \"${REDIS_PASSWORD}\")\nARGS+=(\"--include\" \"/opt/bitnami/redis/etc/redis.conf\")\nARGS+=(\"--include\" \"/opt/bitnami/redis/etc/master.conf\")\nexec redis-server \"${ARGS[@]}\"\n"
+- id: chart-redis-embedded-18
+  where: embedded
+  name: "start-replica.sh"
+  secret: false
+  from: "redis chart defaults"
+  text: "#!/bin/bash\n\nget_port() {\n    hostname=\"$1\"\n    type=\"$2\"\n\n    port_var=$(echo \"${hostname^^}_SERVICE_PORT_$type\" | sed \"s/-/_/g\")\n    port=${!port_var}\n\n    if [ -z \"$port\" ]; then\n        case $type in\n            \"SENTINEL\")\n                echo 26379\n                ;;\n            \"REDIS\")\n                echo 6379\n                ;;\n        esac\n    else\n        echo $port\n    fi\n}\n\nget_full_hostname() {\n    hostname=\"$1\"\n    full_hostname=\"${hostname}.${HEADLESS_SERVICE}\"\n    echo \"${full_hostname}\"\n}\n\nREDISPORT=$(get_port \"$HOSTNAME\" \"REDIS\")\nHEADLESS_SERVICE=\"redis-headless.default.svc.cluster.local\"\n\n[[ -f $REDIS_PASSWORD_FILE ]] && export REDIS_PASSWORD=\"$(< \"${REDIS_PASSWORD_FILE}\")\"\n[[ -f $REDIS_MASTER_PASSWORD_FILE ]] && export REDIS_MASTER_PASSWORD=\"$(< \"${REDIS_MASTER_PASSWORD_FILE}\")\"\nif [[ -f /opt/bitnami/redis/mounted-etc/replica.conf ]];then\n    cp /opt/bitnami/redis/mounted-etc/replica.conf /opt/bitnami/redis/etc/replica.conf\nfi\nif [[ -f /opt/bitnami/redis/mounted-etc/redis.conf ]];then\n    cp /opt/bitnami/redis/mounted-etc/redis.conf /opt/bitnami/redis/etc/redis.conf\nfi\nif [[ -f /opt/bitnami/redis/mounted-etc/users.acl ]];then\n    cp /opt/bitnami/redis/mounted-etc/users.acl /opt/bitnami/redis/etc/users.acl\nfi\n\necho \"\" >> /opt/bitnami/redis/etc/replica.conf\necho \"replica-announce-port $REDISPORT\" >> /opt/bitnami/redis/etc/replica.conf\necho \"replica-announce-ip $(get_full_hostname \"$HOSTNAME\")\" >> /opt/bitnami/redis/etc/replica.conf\nARGS=(\"--port\" \"${REDIS_PORT}\")\nARGS+=(\"--replicaof\" \"${REDIS_MASTER_HOST}\" \"${REDIS_MASTER_PORT_NUMBER}\")\nARGS+=(\"--requirepass\" \"${REDIS_PASSWORD}\")\nARGS+=(\"--masterauth\" \"${REDIS_MASTER_PASSWORD}\")\nARGS+=(\"--include\" \"/opt/bitnami/redis/etc/redis.conf\")\nARGS+=(\"--include\" \"/opt/bitnami/redis/etc/replica.conf\")\nexec redis-server \"${ARGS[@]}\"\n"
+- id: chart-redis-env-19
+  where: env
+  name: "BITNAMI_DEBUG"
+  secret: false
+  from: "redis chart defaults"
+  text: "false"
+- id: chart-redis-env-20
+  where: env
+  name: "REDIS_REPLICATION_MODE"
+  secret: false
+  from: "redis chart defaults"
+  text: "master"
+- id: chart-redis-env-21
+  where: env
+  name: "ALLOW_EMPTY_PASSWORD"
+  secret: false
+  from: "redis chart defaults"
+  text: "no"
+- id: chart-redis-env-22
+  where: env
+  name: "OPENSSL_FIPS"
+  secret: false
+  from: "redis chart defaults"
+  text: "yes"
+- id: chart-redis-env-23
+  where: env
+  name: "REDIS_PASSWORD_FILE"
+  secret: false
+  from: "redis chart defaults"
+  text: "/opt/bitnami/redis/secrets/redis-password"
+- id: chart-redis-env-24
+  where: env
+  name: "REDIS_TLS_ENABLED"
+  secret: false
+  from: "redis chart defaults"
+  text: "no"
+- id: chart-redis-env-25
+  where: env
+  name: "REDIS_PORT"
+  secret: false
+  from: "redis chart defaults"
+  text: "6379"
+- id: chart-redis-args-26
+  where: args
+  name: "-"
+  secret: false
+  from: "redis chart defaults"
+  text: "-ec||/opt/bitnami/scripts/start-scripts/start-master.sh"
+- id: chart-redis-annotation-27
+  where: annotation
+  name: "checksum/configmap"
+  secret: false
+  from: "redis chart defaults"
+  text: "62ff2843192643ad74a96fbad607a0b92db3dc81d3a369deaa3fb9aebbd24ddc"
+- id: chart-redis-annotation-28
+  where: annotation
+  name: "checksum/health"
+  secret: false
+  from: "redis chart defaults"
+  text: "a2fc61ae99390643dac0673ed97203805136d4460b2319e7beff10546c1e1140"
+- id: chart-redis-annotation-29
+  where: annotation
+  name: "checksum/scripts"
+  secret: false
+  from: "redis chart defaults"
+  text: "2402f1a299715d378c24e380602cbccb9b58b12e8d914394b3ba78ade9f4f16f"
+- id: chart-redis-env-30
+  where: env
+  name: "REDIS_REPLICATION_MODE"
+  secret: false
+  from: "redis chart defaults"
+  text: "replica"
+- id: chart-redis-env-31
+  where: env
+  name: "REDIS_MASTER_HOST"
+  secret: false
+  from: "redis chart defaults"
+  text: "redis-master-0.redis-headless.default.svc.cluster.local"
+- id: chart-redis-env-32
+  where: env
+  name: "REDIS_MASTER_PORT_NUMBER"
+  secret: false
+  from: "redis chart defaults"
+  text: "6379"
+- id: chart-redis-env-33
+  where: env
+  name: "REDIS_MASTER_PASSWORD_FILE"
+  secret: false
+  from: "redis chart defaults"
+  text: "/opt/bitnami/redis/secrets/redis-password"
+- id: chart-redis-args-34
+  where: args
+  name: "-"
+  secret: false
+  from: "redis chart defaults"
+  text: "-ec||/opt/bitnami/scripts/start-scripts/start-replica.sh"
+- id: chart-traefik-label-1
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "traefik chart defaults"
+  text: "traefik"
+- id: chart-traefik-label-2
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "traefik chart defaults"
+  text: "traefik-default"
+- id: chart-traefik-label-3
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "traefik chart defaults"
+  text: "v3.8.3"
+- id: chart-traefik-label-4
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "traefik chart defaults"
+  text: "traefik-43.4.0"
+- id: chart-traefik-label-5
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "traefik chart defaults"
+  text: "Helm"
+- id: chart-traefik-env-6
+  where: env
+  name: "USER"
+  secret: false
+  from: "traefik chart defaults"
+  text: "traefik"
+- id: chart-traefik-args-7
+  where: args
+  name: "-"
+  secret: false
+  from: "traefik chart defaults"
+  text: "--entryPoints.metrics.address=:9100/tcp||--entryPoints.traefik.address=:8080/tcp||--entryPoints.web.address=:8000/tcp||--entryPoints.websecure.address=:8443/tcp||--api.dashboard=true||--ping=true||--metrics.prometheus=true||--metrics.prometheus.entrypoint=metrics||--providers.kubernetescrd||--providers.kubernetescrd.allowEmptyServices=true||--providers.kubernetesingress||--providers.kubernetesingress.allowEmptyServices=true||--providers.kubernetesingress.ingressendpoint.publishedservice=default/traefik||--entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=5s||--entryPoints.websecure.http.tls=true||--entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=5s||--log.level=INFO"
+- id: chart-traefik-annotation-8
+  where: annotation
+  name: "prometheus.io/path"
+  secret: false
+  from: "traefik chart defaults"
+  text: "/metrics"
+- id: chart-traefik-annotation-9
+  where: annotation
+  name: "prometheus.io/port"
+  secret: false
+  from: "traefik chart defaults"
+  text: "9100"
+- id: chart-traefik-annotation-10
+  where: annotation
+  name: "prometheus.io/scrape"
+  secret: false
+  from: "traefik chart defaults"
+  text: "true"
+- id: chart-traefik-annotation-11
+  where: annotation
+  name: "ingressclass.kubernetes.io/is-default-class"
+  secret: false
+  from: "traefik chart defaults"
+  text: "true"
+- id: chart-velero-label-1
+  where: label
+  name: "app.kubernetes.io/name"
+  secret: false
+  from: "velero chart defaults"
+  text: "velero"
+- id: chart-velero-label-2
+  where: label
+  name: "app.kubernetes.io/instance"
+  secret: false
+  from: "velero chart defaults"
+  text: "velero"
+- id: chart-velero-label-3
+  where: label
+  name: "app.kubernetes.io/managed-by"
+  secret: false
+  from: "velero chart defaults"
+  text: "Helm"
+- id: chart-velero-label-4
+  where: label
+  name: "helm.sh/chart"
+  secret: false
+  from: "velero chart defaults"
+  text: "velero-12.2.6"
+- id: chart-velero-embedded-5
+  where: embedded
+  name: "global"
+  secret: false
+  from: "velero chart defaults"
+  text: "{\n  \"keepLatestMaintenanceJobs\": 3\n}\n"
+- id: chart-velero-label-6
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "velero chart defaults"
+  text: "server"
+- id: chart-velero-label-7
+  where: label
+  name: "app.kubernetes.io/version"
+  secret: false
+  from: "velero chart defaults"
+  text: "1.18.2"
+- id: chart-velero-label-8
+  where: label
+  name: "component"
+  secret: false
+  from: "velero chart defaults"
+  text: "velero"
+- id: chart-velero-env-9
+  where: env
+  name: "VELERO_SCRATCH_DIR"
+  secret: false
+  from: "velero chart defaults"
+  text: "/scratch"
+- id: chart-velero-env-10
+  where: env
+  name: "LD_LIBRARY_PATH"
+  secret: false
+  from: "velero chart defaults"
+  text: "/plugins"
+- id: chart-velero-env-11
+  where: env
+  name: "AWS_SHARED_CREDENTIALS_FILE"
+  secret: false
+  from: "velero chart defaults"
+  text: "/credentials/cloud"
+- id: chart-velero-env-12
+  where: env
+  name: "GOOGLE_APPLICATION_CREDENTIALS"
+  secret: false
+  from: "velero chart defaults"
+  text: "/credentials/cloud"
+- id: chart-velero-env-13
+  where: env
+  name: "AZURE_CREDENTIALS_FILE"
+  secret: false
+  from: "velero chart defaults"
+  text: "/credentials/cloud"
+- id: chart-velero-env-14
+  where: env
+  name: "ALIBABA_CLOUD_CREDENTIALS_FILE"
+  secret: false
+  from: "velero chart defaults"
+  text: "/credentials/cloud"
+- id: chart-velero-args-15
+  where: args
+  name: "-"
+  secret: false
+  from: "velero chart defaults"
+  text: "server||--uploader-type=kopia||--repo-maintenance-job-configmap=velero-repo-maintenance"
+- id: chart-velero-annotation-16
+  where: annotation
+  name: "prometheus.io/path"
+  secret: false
+  from: "velero chart defaults"
+  text: "/metrics"
+- id: chart-velero-annotation-17
+  where: annotation
+  name: "prometheus.io/port"
+  secret: false
+  from: "velero chart defaults"
+  text: "8085"
+- id: chart-velero-annotation-18
+  where: annotation
+  name: "prometheus.io/scrape"
+  secret: false
+  from: "velero chart defaults"
+  text: "true"
+- id: chart-velero-annotation-19
+  where: annotation
+  name: "checksum/secret"
+  secret: false
+  from: "velero chart defaults"
+  text: "b9754ca4d83dab2f2e3ce5d2f763c69ed92c2298dc2737084680716557250af3"
+- id: chart-velero-crd-20
+  where: crd
+  name: "spec.accessMode"
+  kind: Widget
+  secret: false
+  from: "velero chart defaults, velero.io/v1 BackupStorageLocation"
+  text: "ReadWrite"
+- id: chart-velero-annotation-21
+  where: annotation
+  name: "helm.sh/hook"
+  secret: false
+  from: "velero chart defaults"
+  text: "pre-install,pre-upgrade,pre-rollback"
+- id: chart-velero-annotation-22
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "velero chart defaults"
+  text: "-4"
+- id: chart-velero-annotation-23
+  where: annotation
+  name: "helm.sh/hook-delete-policy"
+  secret: false
+  from: "velero chart defaults"
+  text: "before-hook-creation,hook-succeeded"
+- id: chart-velero-label-24
+  where: label
+  name: "app.kubernetes.io/component"
+  secret: false
+  from: "velero chart defaults"
+  text: "upgrade-crds"
+- id: chart-velero-annotation-25
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "velero chart defaults"
+  text: "-5"
+- id: chart-velero-annotation-26
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "velero chart defaults"
+  text: "-3"
+- id: chart-velero-annotation-27
+  where: annotation
+  name: "helm.sh/hook-weight"
+  secret: false
+  from: "velero chart defaults"
+  text: "5"
+- id: chart-velero-args-28
+  where: args
+  name: "-"
+  secret: false
+  from: "velero chart defaults"
+  text: "install||--crds-only||--apply"

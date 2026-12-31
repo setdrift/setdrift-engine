@@ -198,7 +198,8 @@ func assumeAll(cs []*compare.Case) compare.Capabilities {
 	}
 	for _, c := range cs {
 		add(c.Source.Cloud, c.Source.Cluster, c.Source.Needs)
-		for _, r := range compare.Expand(c, "dryrun") {
+		// the Automatic runs too, so a dry run shows what a 6-way run does
+		for _, r := range compare.ExpandAll(c, "dryrun") {
 			add(compare.TargetCloud(r.Target), compare.TargetCluster(r.Target), r.Needs)
 		}
 	}
@@ -283,7 +284,7 @@ func judge(args []string, stdout io.Writer) error {
 			return err
 		}
 		var r *compare.Run
-		for _, x := range compare.Expand(c, *runID) {
+		for _, x := range compare.ExpandAll(c, *runID) {
 			if x.Key() == *key {
 				r = &x
 			}

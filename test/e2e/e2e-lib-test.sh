@@ -976,6 +976,9 @@ take gke.sh cluster_ops
 # read by the functions taken above
 # shellcheck disable=SC2034
 account=shop rg=shop-rg name=shop-404 project=shop zone=us-central1-a
+# gke.sh names the cluster's location with where and loc, a zone on Standard and a region on Autopilot
+# shellcheck disable=SC2034
+where=$zone loc=(--zone "$zone")
 az() { echo "$ERR" >&2; return 1; }
 gcloud() { echo "$ERR" >&2; return 1; }
 export E2E_CLI_DEADLINE=1

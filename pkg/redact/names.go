@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,7 +28,7 @@ var (
 		"credential": true, "credentials": true, "privatekey": true, "passphrase": true, "salt": true,
 	}
 	lastSegments = map[string]bool{
-		"pass": true, "auth": true, "basicauth": true, "dsn": true, "sas": true, "cookie": true,
+		"pass": true, "pw": true, "auth": true, "basicauth": true, "dsn": true, "sas": true, "cookie": true,
 	}
 	secretSuffixes = []string{
 		"password", "passwd", "passphrase", "secret", "token", "apikey", "credential", "credentials",
@@ -63,8 +64,13 @@ var (
 // one segment after the secret word that means the value is about a secret, like file or ref, rules the name out
 // id is the exception right after secret, a Vault AppRole secret ID like VAULT_SECRET_ID is a credential
 func secretName(name string) bool {
-	// invoking segments to split the name into lower-case words, its defined below
-	segs := segments(name)
+	// invoking segments to split the name into lower-case words, its defined below, and credentialSegments to judge them
+	return credentialSegments(segments(name))
+}
+
+// credentialSegments tells if a name's lower-case words say its value is a secret, as secretName does for the name
+// CredentialName judges a CRD field's words by it too, so redaction and the role syncer read one list
+func credentialSegments(segs []string) bool {
 	// dropping trailing numbers, so DB_PASS_2 ends in pass like DB_PASS
 	for len(segs) > 0 && isDigits(segs[len(segs)-1]) {
 		segs = segs[:len(segs)-1]
@@ -103,6 +109,10 @@ func secretWord(segs []string, i int) bool {
 	last := i == len(segs)-1
 	// checking the word on its own, as a secret word, a last word in last place, or a secret ID run together
 	if secretSegments[s] || (last && lastSegments[s]) || s == "secretid" {
+		return true
+	}
+	// checking if its password written as two words, like adminPassWord
+	if s == "word" && i > 0 && segs[i-1] == "pass" {
 		return true
 	}
 	// checking if its key or ends in key after a qualifier, like signing key or storagekey
@@ -164,6 +174,20 @@ func segments(name string) []string {
 // each part between dashes is shorter than minLongSegment, a long random run with a dash in it isnt taken for a name
 var objectName = regexp.MustCompile(`^[a-z0-9]{1,15}(?:-[a-z0-9]{1,15})+$`)
 
+// webhookAddress tells if a name says its value is a webhook URL and the URL ends in a token, on any host outside the cluster
+func webhookAddress(name, value string) bool {
+	segs := segments(name)
+	if len(segs) < 2 || segs[len(segs)-1] != "url" || segs[len(segs)-2] != "webhook" {
+		return false
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" || inCluster(u.Host) {
+		return false
+	}
+	last := u.Path[strings.LastIndexByte(u.Path, '/')+1:]
+	return len(last) >= 8 && strings.ContainsAny(last, "0123456789") && mixedCase(last)
+}
+
 // secretObjectName takes a name thats secret-like and the value under it, and tells if the value names a Secret rather than holding one
 // a name ending in secret with a value shaped like an object name, --key-secret=setdrift-agent-key, is a reference, a password or token under such a name isnt
 func secretObjectName(name, value string) bool {
@@ -175,7 +199,7 @@ func secretObjectName(name, value string) bool {
 // invoking fillIn, constantStandIn and namedPlace to rule out a stand-in, one that repeats the name and a place the name says it holds, theyre defined below
 // invoking sipHashKey for a SipHash key, a name secretName doesnt take for secret-like, its defined below
 func namedSecret(name, value string) bool {
-	if sipHashKey(name, value) {
+	if sipHashKey(name, value) || webhookAddress(name, value) {
 		return true
 	}
 	return secretName(name) && plausibleValue(value) && !secretObjectName(name, value) && !fillIn(name, value) && !constantStandIn(name, value) && !namedPlace(name, value)

@@ -1,0 +1,246 @@
+source: Cloud credential formats the v0.7.1 bar names, each in an env, a ConfigMap and error text
+license: Apache-2.0
+cases:
+- id: cloud-azure-sas-env
+  where: env
+  name: "AZURE_BLOB_URL"
+  secret: true
+  from: v0.7.1 bar, azure-sas
+  text: "https://acmeshop.blob.core.windows.net/orders?sv=2024-11-04&se=2027-01-01&sr=c&sp=rl&sig=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA%3D"
+  values:
+  - "{A43}"
+- id: cloud-azure-sas-configmap
+  where: configmap
+  name: "blob-url"
+  secret: true
+  from: v0.7.1 bar, azure-sas
+  text: "https://acmeshop.blob.core.windows.net/orders?sv=2024-11-04&se=2027-01-01&sr=c&sp=rl&sig=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA%3D"
+  values:
+  - "{A43}"
+- id: cloud-azure-sas-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, azure-sas
+  text: "failed to fetch https://acmeshop.blob.core.windows.net/orders?sv=2024-11-04&se=2027-01-01&sr=c&sp=rl&sig=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA%3D: 403 Forbidden"
+  values:
+  - "{A43}"
+- id: cloud-servicebus-env
+  where: env
+  name: "SERVICEBUS_CONNECTION_STRING"
+  secret: true
+  from: v0.7.1 bar, servicebus
+  text: "Endpoint=sb://acme-shop.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA="
+  values:
+  - "{A43}"
+- id: cloud-servicebus-configmap
+  where: configmap
+  name: "connection-string"
+  secret: true
+  from: v0.7.1 bar, servicebus
+  text: "Endpoint=sb://acme-shop.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA="
+  values:
+  - "{A43}"
+- id: cloud-servicebus-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, servicebus
+  text: "cannot connect with Endpoint=sb://acme-shop.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA=: unauthorized"
+  values:
+  - "{A43}"
+- id: cloud-aws-asia-env
+  where: env
+  name: "AWS_ACCESS_KEY_ID"
+  secret: true
+  from: v0.7.1 bar, aws-asia
+  text: "PLANTEDAPLANTEDAPLAN"
+  values:
+  - "ASIA{U16}"
+- id: cloud-aws-asia-configmap
+  where: configmap
+  name: "aws-access-key-id"
+  secret: true
+  from: v0.7.1 bar, aws-asia
+  text: "PLANTEDAPLANTEDAPLAN"
+  values:
+  - "ASIA{U16}"
+- id: cloud-aws-asia-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, aws-asia
+  text: "The security token included in the request is invalid for access key PLANTEDAPLANTEDAPLAN"
+  values:
+  - "ASIA{U16}"
+- id: cloud-aws-session-env
+  where: env
+  name: "AWS_SESSION_TOKEN"
+  secret: true
+  from: v0.7.1 bar, aws-session
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values:
+  - "IQoJb3JpZ2luX2Vj{B300}"
+- id: cloud-aws-session-configmap
+  where: configmap
+  name: "aws-session-token"
+  secret: true
+  from: v0.7.1 bar, aws-session
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN"
+  values:
+  - "IQoJb3JpZ2luX2Vj{B300}"
+- id: cloud-aws-session-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, aws-session
+  text: "ExpiredToken: the session token PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN has expired"
+  values:
+  - "IQoJb3JpZ2luX2Vj{B300}"
+- id: cloud-gcp-ya29-env
+  where: env
+  name: "GOOGLE_OAUTH_ACCESS_TOKEN"
+  secret: true
+  from: v0.7.1 bar, gcp-ya29
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values:
+  - "ya29.{W120}"
+- id: cloud-gcp-ya29-configmap
+  where: configmap
+  name: "access-token"
+  secret: true
+  from: v0.7.1 bar, gcp-ya29
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values:
+  - "ya29.{W120}"
+- id: cloud-gcp-ya29-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, gcp-ya29
+  text: "request had invalid authentication credentials: Bearer PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANT"
+  values:
+  - "ya29.{W120}"
+- id: cloud-gcp-refresh-env
+  where: env
+  name: "GOOGLE_REFRESH_TOKEN"
+  secret: true
+  from: v0.7.1 bar, gcp-refresh
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values:
+  - "1//0{W99}"
+- id: cloud-gcp-refresh-configmap
+  where: configmap
+  name: "refresh-token"
+  secret: true
+  from: v0.7.1 bar, gcp-refresh
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED"
+  values:
+  - "1//0{W99}"
+- id: cloud-gcp-refresh-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, gcp-refresh
+  text: "invalid_grant: refresh token PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTED has been revoked"
+  values:
+  - "1//0{W99}"
+- id: cloud-gocspx-env
+  where: env
+  name: "GOOGLE_CLIENT_SECRET"
+  secret: true
+  from: v0.7.1 bar, gocspx
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values:
+  - "GOCSPX-{W28}"
+- id: cloud-gocspx-configmap
+  where: configmap
+  name: "client-secret"
+  secret: true
+  from: v0.7.1 bar, gocspx
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA"
+  values:
+  - "GOCSPX-{W28}"
+- id: cloud-gocspx-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, gocspx
+  text: "invalid_client: the client secret PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLA is wrong"
+  values:
+  - "GOCSPX-{W28}"
+- id: cloud-dockerconfig-env
+  where: env
+  name: "DOCKER_AUTH_CONFIG"
+  secret: true
+  from: v0.7.1 bar, dockerconfig
+  text: "{\"auths\":{\"ghcr.io\":{\"auth\":\"«b64:acme:PLANTEDAPLANTEDAPLANTEDAPLANTEDA»\"}}}"
+  values:
+  - "{A32}"
+- id: cloud-dockerconfig-configmap
+  where: configmap
+  name: "config.json"
+  secret: true
+  from: v0.7.1 bar, dockerconfig
+  text: "{\"auths\":{\"ghcr.io\":{\"auth\":\"«b64:acme:PLANTEDAPLANTEDAPLANTEDAPLANTEDA»\"}}}"
+  values:
+  - "{A32}"
+- id: cloud-dockerconfig-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, dockerconfig
+  text: "failed to pull image with auth config {\"auths\":{\"ghcr.io\":{\"auth\":\"«b64:acme:PLANTEDAPLANTEDAPLANTEDAPLANTEDA»\"}}}"
+  values:
+  - "{A32}"
+- id: cloud-eks-token-env
+  where: env
+  name: "KUBE_TOKEN"
+  secret: true
+  from: v0.7.1 bar, eks-token
+  text: "k8s-aws-v1.PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values:
+  - "aHR0cHM6Ly9zdHMu{W200}"
+- id: cloud-eks-token-configmap
+  where: configmap
+  name: "token"
+  secret: true
+  from: v0.7.1 bar, eks-token
+  text: "k8s-aws-v1.PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values:
+  - "aHR0cHM6Ly9zdHMu{W200}"
+- id: cloud-eks-token-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, eks-token
+  text: "Unauthorized: bearer token k8s-aws-v1.PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA was rejected"
+  values:
+  - "aHR0cHM6Ly9zdHMu{W200}"
+- id: cloud-aws-presigned-env
+  where: env
+  name: "PRESIGNED_URL"
+  secret: true
+  from: v0.7.1 bar, aws-presigned
+  text: "https://sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15&X-Amz-Expires=60&X-Amz-Security-Token=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA&X-Amz-Signature=PLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDB"
+  values:
+  - "IQoJb3JpZ2luX2Vj{A200}"
+  - "{H64}"
+- id: cloud-aws-presigned-configmap
+  where: configmap
+  name: "presigned-url"
+  secret: true
+  from: v0.7.1 bar, aws-presigned
+  text: "https://sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15&X-Amz-Expires=60&X-Amz-Security-Token=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA&X-Amz-Signature=PLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDB"
+  values:
+  - "IQoJb3JpZ2luX2Vj{A200}"
+  - "{H64}"
+- id: cloud-aws-presigned-errtext
+  where: errtext
+  name: "-"
+  secret: true
+  from: v0.7.1 bar, aws-presigned
+  text: "Get https://sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15&X-Amz-Expires=60&X-Amz-Security-Token=PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA&X-Amz-Signature=PLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDBPLANTEDB: context deadline exceeded"
+  values:
+  - "IQoJb3JpZ2luX2Vj{A200}"
+  - "{H64}"

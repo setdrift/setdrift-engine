@@ -35,6 +35,7 @@ Each storage fact says what it rests on in its `proof` field, which `results.tsv
 | Command | What it does | Cost |
 |---|---|---|
 | `make groundtruth-gate` | The unit tests, the completeness gate and a dry-run plan with its estimate, in a folder it removes after (`GT_WORK` keeps one) | None, no cloud calls |
+| `test/e2e/groundtruth/fake.sh` | The whole run on three kind clusters, one per cloud, with `fake/cloud.py` standing in for `az`, `aws`, `gcloud`, `dig` and `curl`, then checks the capture | None, no cloud calls |
 | `make e2e-groundtruth-catalog` | Instance types, permission actions and CLI flags against the clouds' catalogs | None, read-only, needs `GT_OWNER_OK=1` |
 | `make e2e-groundtruth CLOUD=aws PHASE=1` | The cases on the standing fixtures | Bills, needs `GT_OWNER_OK=1` |
 
@@ -54,11 +55,30 @@ The suite runs on the standing fixtures and never creates, scales, stops or dele
 | Azure | `setdrift-fixture` in `setdrift-fixtures-rg` | `FIXTURE_AZURE_SUBSCRIPTION` |
 | GCP | `sd-gcp-fixture-gke` in us-central1-a | `FIXTURE_GCP_PROJECT`, required |
 
-A per-run cluster, like EKS Auto Mode or GKE Autopilot, is made and deleted by the caller. `GT_KUBECONFIG_AWS_AUTO_MODE` and `GT_NAME_AWS_AUTO_MODE` name it, and without them its cases are skipped. Its name must start `sd-gt-<run>-`, since the sweep picks everything with that cluster's tag, and a run refuses any other name. The `aks-automatic` and `aks-standard` clusters are refused, in a case and in `GT_KUBECONFIG_AZURE_*` or `GT_NAME_AZURE_*`, until a sweep exists for them.
+A per-run cluster, like EKS Auto Mode, GKE Autopilot or AKS Automatic, is made and deleted by the caller. `GT_KUBECONFIG_<CLOUD>_<CLUSTER>` and `GT_NAME_<CLOUD>_<CLUSTER>` name it, like `GT_KUBECONFIG_AWS_AUTO_MODE`, and without them its cases are skipped. Its name must be a per-run one. On AWS that's `sd-gt-<run>-` or `setdrift-e2e-auto-<run>` from `eks-auto.sh`, since the sweep picks everything with that cluster's tag. On GCP it's `sd-gt-<run>-` or `sd-gcp-auto-<run>-gke` from `gke.sh`, in the GCP fixture's project. On Azure it's `sd-azure-auto-<run>-aks` from `aks.sh`, whose node resource group AKS deletes with the cluster, so that deletion is its sweep. A run refuses any other name. The `aks-standard` cluster is refused until a sweep exists for it.
+
+The 6-way release run holds the three Automatic clusters with `E2E_HOLD`, see `e2e_hold` in `cloud-run.sh`, and sources the env files it writes. With an Automatic cluster up, each case's run on a fixture target is run again on its cloud's Automatic cluster (`Siblings` in `compare/expand.go`), with the case's own meaning. One the Automatic cluster can't host is skipped with the reason (`AutomaticSkip`), listed in the plan and `results.tsv`, and never fails a release. One that runs and fails counts like any other run.
 
 A real run starts only on the Studio, since the locks the backstop reads are files on the host a run starts from. `E2E_NOT_STUDIO=1` starts one elsewhere, with a warning. A dry run starts anywhere.
 
 Every CLI runs without prompts, and each lane's stdin is `/dev/null`, so a question fails at once instead of hanging the lane.
+
+Run `fake.sh` before every real run. It runs every step for real against kind, so a harness bug shows up for free. Its facts are shapes for the harness to read, never evidence. A case judged on it proves the harness ran, not that a rule holds. `run.sh` refuses `GT_FAKE=1` unless each cloud CLI on `PATH` is the fake and each kubeconfig points at a cluster on this host.
+
+## Capture
+
+Nothing of a failed run is deleted before it's captured, into the run folder's `capture/`.
+
+- **A failed case**, in `gt_case_end` before its namespaces go: its source manifest, export, translations, overlays, logs, facts and step timings, and all of each of its namespaces on each cluster. That's every object, the events, `describe` and every container's logs.
+- **The run**, in the trap before any namespace is deleted or a cloud swept: the env names, flags, commit and tool versions, the plan, each cluster's nodes and controller logs, what's left in the run's namespaces, and each cloud's resources of the run, by the sweep's own listing, with the activity log of the run's time.
+
+`capture/manifest.json` lists every item, read or not, with why. No secret value is written, and no raw read is ever on disk. Each kubectl, cloud CLI or log read is piped straight into `capture-redact send`, which streams it to the run's one redactor, `capture-redact serve`. Only the redactor writes, and only what it redacted, into a new file it renames into place. A read killed midway, by SIGKILL too, never reaches its end, so the redactor drops it, and the redactor ends when `run.sh` does, however it ends. The redactor is `test/e2e/redactor`, and it judges every read with `pkg/redact`, the redaction the CLI uses. YAML and JSON are redacted as documents, text line by line and word by word, and every file is also judged as raw text, so a secret in a comment, after a document's end or under an earlier duplicate key never stays. A file that can't be parsed or judged is kept only as a placeholder that says why. A Secret is read as its name, type and key names, and env values aren't read at all.
+
+The run's own Secret values are never read back from a cluster. The redactor learns them from each manifest the run applies, and from the values the run planted, handed to it on an inherited descriptor, never in env or an argument. It holds them only in memory, as HMACs under a key made for the run, and finds them in any shape, inside a longer word, with markdown or punctuation around them, ANSI-colored, in hex or base64 of any depth, escaped, or split across lines, `--timestamps` prefixes and all. A value any rule takes out once is hidden in every later document, line and file of the run, and when the run ends the redactor hides it again in every file it wrote before. At its start a run removes the `capture-raw/` folder and `.raw` files an earlier harness left in any run folder under `~/.cache/setdrift-e2e` that holds a `.setdrift-e2e-run` marker.
+
+`fake.sh` makes its planted values fresh for each run, 12 random characters or more each, and checks that. It plants them in every namespace of its run in every shape above, one the run never hands the redactor too, which the log shows first as a password. It fails if one shows up anywhere in the run folder or `run.sh`'s output, as is, in base64 once or twice, hex or URL-encoded, or as a half of a split one.
+
+`../rescrub.sh <run folder>` redacts a run folder already written again, in place, and lists what it changed. It rewrites only a folder inside `~/.cache/setdrift-e2e` that holds `.setdrift-e2e-run`, the marker `run.sh` writes in each run folder. A run folder another tool wrote, or one copied from an older run, can be rescrubbed by adding the marker by hand, `touch <run folder>/.setdrift-e2e-run`, once you've checked the folder holds only that run. It never touches `.git`, and fails when it finds no file. `GT_CAPTURE_SECONDS` bounds the run's capture, 600 by default, and `GT_CAPTURE_CASE_SECONDS` each case's, 180.
 
 ## Cleanup
 
@@ -100,7 +120,7 @@ A run that applies on `setdrift-fixture` without the check is refused before it 
 
 ## Bad user values
 
-`values/` holds what a user could write into a target profile that the target cloud refuses, or takes and reads another way. The property is that none of them leaves translate without a refusal, a question or a warning naming it, and a value that weakens security is stopped on, or refused with the source's exposure written instead, not only warned of. A case is one field on one cloud, its variants are the forms a wrong value takes, like case, spaces, units, out of range and the wrong type, beside at least one control translate must take.
+`values/` holds what a user could write into a target profile that the target cloud refuses, or takes and reads another way. The property is that none of them leaves translate without a refusal, a question or a warning naming it, and a value that weakens security is stopped on, or refused with the source's exposure written instead, not only warned of. A load balancer value the cloud misreads may build it public, so translate has to stop on it too. A case is one field on one cloud, its variants are the forms a wrong value takes, like case, spaces, units, out of range and the wrong type, beside at least one control translate must take.
 
 `values_test.go` runs setdrift on each case's own manifests, so it needs no cluster and runs with `go test`. A variant marked `xfail` is one SetDrift doesn't catch yet. The test fails once it does, so the mark is removed then.
 
@@ -120,4 +140,5 @@ These cases are apart from `cases/`, since they expect a refusal where those com
 | `waivers.yaml` | Families no cloud can build, each with dated evidence |
 | `catalog/` | Phase 0's catalog checks |
 | `compare/` | The comparer, `gt`, which reads only the cases and the clouds' answers |
-| `lib/` | The cluster, probe, lane, sweep and findings steps of `run.sh` |
+| `lib/` | The cluster, probe, lane, sweep, findings and capture steps of `run.sh` |
+| `fake/` | `fake.sh`'s stand-in clouds and what each kind cluster needs to look like its fixture |

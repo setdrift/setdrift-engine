@@ -35,6 +35,8 @@ ins=setdrift-ingest
 release=acme
 gk=$release-gatekeeper
 img=setdrift-sizing-e2e
+# the chart tells which agent and gatekeeper fit by their versions, so the local images are tagged as builds of this appVersion
+tag=$(awk '$1 == "appVersion:" {print $2}' "$root/charts/setdrift-agent/Chart.yaml")-e2e
 configs=${SIZING_CONFIGS:-none@2Gi@none@2Gi 500m@2Gi@750m@2Gi 750m@2Gi@750m@2Gi 1@2Gi@750m@2Gi 1500m@2Gi@750m@2Gi}
 topology=${SIZING_TOPOLOGY:-split}
 runs=${SIZING_RUNS:-3}
@@ -129,8 +131,8 @@ install() {
     set -- --set destination.type=dir "$@"
   fi
   helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns \
-    --set image.repository=$img/agent --set image.tag=e2e --set image.pullPolicy=Never \
-    --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag=e2e --set gatekeeper.image.digest= --set gatekeeper.image.pullPolicy=Never \
+    --set image.repository=$img/agent --set image.tag="$tag" --set image.pullPolicy=Never \
+    --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag="$tag" --set gatekeeper.image.digest= --set gatekeeper.image.pullPolicy=Never \
     --set clusterName=acme --set capture.settle=10m --set capture.interval=1h --set health.interval=15s \
     --set buffer.persistence.enabled=true --set "rbac.extraApiGroups={shop.acme.io}" "$@" >/dev/null
 }
@@ -148,19 +150,19 @@ for bin in agent gatekeeper; do
   (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X setdrift.io/setdrift-engine/internal/version.Version=v0.0.0-e2e" \
     -o "$ctx/linux/$arch/setdrift-$bin" ./cmd/$bin)
   cp "$root"/{LICENSE,NOTICE,THIRD_PARTY_NOTICES} "$ctx/"
-  docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/$bin/Dockerfile" -t "$img/$bin:e2e" "$ctx" >/dev/null
+  docker build -q --platform "linux/$arch" --build-arg "TARGETPLATFORM=linux/$arch" -f "$root/deploy/$bin/Dockerfile" -t "$img/$bin:$tag" "$ctx" >/dev/null
 done
 mkdir -p "$work/splittest"
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o "$work/splittest/splittest" ./test/e2e/split/splittest)
 printf 'FROM gcr.io/distroless/static-debian12:nonroot\nCOPY splittest /splittest\nENTRYPOINT ["/splittest"]\n' >"$work/splittest/Dockerfile"
-docker build -q --platform "linux/$arch" -t "$img/splittest:e2e" "$work/splittest" >/dev/null
+docker build -q --platform "linux/$arch" -t "$img/splittest:$tag" "$work/splittest" >/dev/null
 
 say "creating kind cluster $name"
 kind create cluster --name "$name" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} >/dev/null 2>&1
 node=$name-control-plane
 docker update --memory "${SIZING_NODE_MEMORY:-8g}" --memory-swap "${SIZING_NODE_MEMORY:-8g}" "$node" >/dev/null
 until_ok 180 k wait --for=condition=Ready "node/$node" --timeout=5s
-kind load docker-image --name "$name" $img/agent:e2e $img/gatekeeper:e2e $img/splittest:e2e >/dev/null 2>&1
+kind load docker-image --name "$name" "$img/agent:$tag" "$img/gatekeeper:$tag" "$img/splittest:$tag" >/dev/null 2>&1
 pod_cidr=$(k get node "$node" -o jsonpath='{.spec.podCIDR}')
 k get --raw /openid/v1/jwks >"$work/keys.json"
 
@@ -193,7 +195,7 @@ spec:
     spec:
       containers:
         - name: ingest
-          image: $img/splittest:e2e
+          image: $img/splittest:$tag
           imagePullPolicy: Never
           resources: {limits: {memory: 2Gi}}
           args: [ingest]

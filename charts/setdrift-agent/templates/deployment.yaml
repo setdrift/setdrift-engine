@@ -129,6 +129,20 @@ spec:
             # how the ClusterRole got its custom resource groups, so the command the agent gives for a group it can't read grants it
             - name: RBAC_GROUPS
               value: {{ include "setdrift-agent.rbacGroups" . | quote }}
+            # the resources opted in with rbac.extraApiResources, so the command the agent gives for one it can't read keeps them
+            - name: RBAC_EXTRA_RESOURCES
+              value: {{ include "setdrift-agent.extraResources" . | quote }}
+            {{- if include "setdrift-agent.syncRoles" . }}
+            # the role syncer writes the custom resource groups, so the agent checks the admission policy that bounds it before every snapshot
+            - name: ROLE_SYNC
+              value: "true"
+            # the minute past each hour the role syncer runs, so a finding can say when it grants a new CRD
+            - name: ROLE_SYNC_MINUTE
+              value: {{ include "setdrift-agent.syncMinute" . | quote }}
+            {{- end }}
+            # whether the chart made the tokens and exec admission policies, so the agent reports them missing, or off, on every snapshot
+            - name: ACCESS_POLICIES
+              value: {{ ternary "true" "false" (not (empty (include "setdrift-agent.accessPolicies" .))) | quote }}
             # the container's memory limit in bytes, the agent holds its Go heap to 90% of it; with no memory limit this is the node's allocatable memory, so the soft limit is 90% of the node's
             - name: MEMORY_LIMIT
               valueFrom:

@@ -170,6 +170,7 @@ func fakeRun(t *testing.T, cloud, body string, env ...string) (stdout, stderr st
 	src := `set -uo pipefail
 source ../e2e-lib.sh
 source lib/kube.sh
+source lib/capture.sh
 source lib/probe-` + cloud + `.sh
 eval "$(sed -n '/^gt_cluster_up() {/,/^}/p;/^gt_read_caps() {/,/^}/p' run.sh)"
 sleep() { :; }

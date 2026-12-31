@@ -537,22 +537,14 @@ fx_findings_clean() {
   [[ -z $left ]]
 }
 
-# fx_snapshot_after takes a time as epoch seconds and succeeds when the fixture's agent took a snapshot after it and sent it
-# it reads the agent's own log, a read, in FIXTURE_AGENT_NAMESPACE, setdrift by default, by the label of the agent's chart
-fx_snapshot_after() {
-  local since logs
-  since=$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ)
-  logs=$(kubectl --context "$e2e_ctx" --request-timeout=60s -n "${FIXTURE_AGENT_NAMESPACE:-setdrift}" logs -l app.kubernetes.io/name=setdrift-agent \
-    --since-time="$since" --tail=-1 2>/dev/null) || return 1
-  # a snapshot line, then a sent line after it, so the snapshot taken after the cleanup has reached the platform
-  awk '/"msg":"snapshot"/ { s = 1 } s && /"msg":"sent"/ { ok = 1 } END { exit !ok }' <<<"$logs"
-}
-
-# fx_findings_check takes the record file and the time the cleanup ended, waits for the agent's next snapshot, then for the run's findings to close
+# fx_findings_begin takes the record file and the times the cleanup began and the run's objects were gone from the cluster, and starts the findings check
 # E2E_FINDINGS is auto by default, the check runs when SETDRIFT_TOKEN and the org's cluster name are set and is skipped with a note otherwise,
-# require fails a run that cant check, off skips it, E2E_FINDINGS_SECONDS bounds the wait, 1800 by default, twice the agent's 15-minute snapshot timer
-fx_findings_check() {
-  local rec=$1 after=$2 mode=${E2E_FINDINGS:-auto} limit=${E2E_FINDINGS_SECONDS:-1800} left
+# require fails a run that cant check, off skips it, E2E_FINDINGS_SECONDS is the whole check's one deadline, 1800 by default
+# it sets fx_findings_end to that deadline, waits for the agent to send its snapshot of the cleaned cluster, see e2e_agent_wait,
+# and sets fx_findings_go once fx_findings_poll is to run, the poll reads only the platform, so the nodes can go down before it
+fx_findings_begin() {
+  local mode=${E2E_FINDINGS:-auto} limit=${E2E_FINDINGS_SECONDS:-1800}
+  fx_findings_go=""
   case $mode in
     off) say "NOTE: the fixture org findings check is off (E2E_FINDINGS=off)"; return 0 ;;
     auto | require) ;;
@@ -563,19 +555,32 @@ fx_findings_check() {
     [[ $mode == require ]] && return 1
     return 0
   fi
-  e2e_wait_until "$limit" "the fixture's agent sending a snapshot taken after the cleanup" fx_snapshot_after "$after" || return 1
-  # ingest reads a snapshot within moments, polled once a minute, under the token's 10 requests a minute
-  local end=$(( $(date +%s) + limit ))
+  fx_findings_end=$(( $(date +%s) + limit ))
+  e2e_agent_wait "$fx_findings_end" "$2" "$3" --context "$e2e_ctx" || return 1
+  fx_findings_go=1
+}
+
+# fx_findings_poll takes the record file and waits for the run's findings to close, until fx_findings_end, which fx_findings_begin set
+# ingest reads a snapshot within moments, polled every E2E_FINDINGS_POLL seconds, 60 by default, under the token's 10 requests a minute
+fx_findings_poll() {
+  local rec=$1 left wait
   until fx_findings_clean "$rec"; do
-    if (( $(date +%s) >= end )); then
+    wait=$(( fx_findings_end - $(date +%s) ))
+    if ((wait <= 0)); then
       left=$(fx_findings_open "$rec" 2>/dev/null || true)
-      say "FAILED: findings of run $E2E_FIXTURE_RUN still open in the fixture org after ${limit}s:"
+      say "FAILED: findings of run $E2E_FIXTURE_RUN still open in the fixture org at the findings check's deadline, ${E2E_FINDINGS_SECONDS:-1800}s after it began:"
       printf '%s\n' "${left:-(the findings could not be read)}" | sed 's/^/    /' >&2
       return 1
     fi
-    sleep "${E2E_FINDINGS_POLL:-60}"
+    sleep "$(( wait < ${E2E_FINDINGS_POLL:-60} ? wait : ${E2E_FINDINGS_POLL:-60} ))"
   done
   say "ok: no finding of run $E2E_FIXTURE_RUN is open in the fixture org"
+}
+
+# fx_findings_check takes the record file and the times the cleanup began and the run's objects were gone, and runs the whole findings check, fx_findings_begin then fx_findings_poll
+fx_findings_check() {
+  fx_findings_begin "$1" "$2" "$3" || return 1
+  [[ -z $fx_findings_go ]] || fx_findings_poll "$1"
 }
 
 # fx_cleanup takes the exit status of a fixture run, cleans up what the run made, checks nothing of it is left, then turns the nodes off, and exits
@@ -583,13 +588,16 @@ fx_findings_check() {
 # what it cleans follows how far the run got: up_started once the nodes were asked for, upped once the cluster was up and listed
 # it reads fixture.sh's here, cloud, run, rec, work and started, and the cloud's fixture_cleanup
 fx_cleanup() {
-  local rc=$1 left cleaned crc
+  local rc=$1 left begun gone crc
+  fx_findings_go=""
   e2e_cleanup_begins
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   if [[ -n ${upped:-} ]]; then
     # SetDrift's footprint over the run, while its agent still runs and before the cleanup
     if [[ -n ${fp_started:-} ]]; then fp_report || rc=1; fi
     e2e_snapshot
+    # the agent's snapshots from before this show the run's objects, so the findings check counts none of them
+    begun=$(date +%s)
     say "cleaning up run $run on $fx_cluster"
     crc=0
     fx_clean_cluster "$rec" || crc=$?
@@ -618,6 +626,8 @@ fx_cleanup() {
       printf '%s\n' "$left" | sed 's/^/    /' >&2
       rc=1
     fi
+    # the agent's snapshot of the cleaned cluster is taken after this, the findings check waits for it
+    gone=$(date +%s)
     if ! e2e_wait_until 600 "no cloud resource of run $run left" fx_cloud_clean "$rec"; then
       left=$(fx_cloud_left "$rec" 2>&1 || true)
       say "FAILED: LEFT in $cloud by run $run, still billing:"
@@ -626,15 +636,16 @@ fx_cleanup() {
     fi
     # on Azure the fixture's node resource group must match what the run found, nothing of it gone or changed, nothing new left
     if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || rc=1; fi
-    cleaned=$(date +%s)
-    # the findings need the agent, which on aws and gcp runs on the nodes, so they come before down
-    fx_findings_check "$rec" "$cleaned" || rc=1
+    # the agent sending its snapshot of the cleaned cluster needs the nodes on aws and gcp, where it runs, so it comes before down
+    fx_findings_begin "$rec" "$begun" "$gone" || rc=1
   fi
   # down, at once on aws and gcp, however the steps above went
   if [[ $cloud != azure && -n ${up_started:-} ]]; then
     "$here/testclusters.sh" down "$cloud" fixture || { say "FAILED: scaling $fx_cluster to 0, it may still be billing: test/e2e/testclusters.sh down $cloud fixture"; rc=1; }
   fi
   fp_stop
+  # the findings poll reads only the platform, so the nodes are off while it waits, within the one deadline fx_findings_begin set
+  if [[ -n $fx_findings_go ]]; then fx_findings_poll "$rec" || rc=1; fi
   e2e_unlock
   # the backstop downs any other test cluster of this cloud left idle, like the one of a run that crashed before its own trap
   "$here/testclusters.sh" backstop "$cloud" || say "WARNING: the backstop failed, run: test/e2e/testclusters.sh status"

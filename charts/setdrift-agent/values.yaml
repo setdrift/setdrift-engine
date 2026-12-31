@@ -133,20 +133,33 @@ metrics:
 rbac:
   # Create the agent's ClusterRole and ClusterRoleBinding; false when you apply them yourself, from deploy/agent/rbac.yaml for a release named setdrift-agent in setdrift
   create: true
-  # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; after installing new CRDs, run helm upgrade so they're read
-  # until then each snapshot names every group the agent can't read, with the command that grants them (an UNREAD_GROUPS finding), and the agent logs it as "not read"
+  # Keep the agent's read access in step with the cluster's CRDs: a role syncer, running the agent's image on install and upgrade, then hourly, writes the ClusterRole
+  # <release>-crds with each CRD's resource named, inside an admission policy the chart installs that allows only reads of named resources (see docs/agent/index.md)
+  # a CRD is granted on its own only when its schema is structural and names no field like a credential; any other is opt-in in extraApiResources
+  # false falls back to looking the CRDs up when the chart is installed or upgraded, so a CRD installed after that is read only after the next helm upgrade
+  # needs a namespace of its own, the chart fails in kube-system, default, kube-public and kube-node-lease
+  syncRoles: true
+  # The minute past each hour, UTC, the role syncer runs, 0 to 59; empty runs it 5 minutes before this cluster's hourly timer snapshot,
+  # worked out from the kube-system namespace's UID as the agent does, or at minute 55 when the chart is rendered without a cluster
+  syncMinute:
+  # Read the custom resources of every CRD in the cluster; with syncRoles the role syncer adds a new CRD at its next run, without it the chart looks them up
+  # when it's installed or upgraded; until then each snapshot names every group the agent can't read, with how to grant them (an UNREAD_GROUPS finding), and the agent logs it as "not read"
   customResourceGroups: true
-  # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
-  # and never aks.clusterconfig.azure.com or clusterconfig.azure.com, which hold the protected settings and Git credentials Azure sends the cluster, or tap.linkerd.io, which streams live traffic;
-  # the chart refuses them in renderedGroups too and leaves them out of the CRD lookup
-  extraApiGroups: []
-  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do, along with extraApiGroups
-  # rendered that way the chart fails unless extraApiGroups names your CRDs' groups or renderedGroupsOnly is true
+  # More resources to read, one {group, resource} per item, like an aggregated API's: [{group: usage.acme.example.com, resource: usages}]
+  # each one resource, never a whole group or "*", never a subresource like pods/exec or a VM's console, never secrets in any group or the core group,
+  # and never in aks.clusterconfig.azure.com or clusterconfig.azure.com, which hold the protected settings and Git credentials Azure sends the cluster, or tap.linkerd.io, which streams live traffic;
+  # the role syncer and its admission policy refuse the same; list a group's resources with kubectl api-resources --api-group=<group> -o name
+  # (rbac.extraApiGroups, which took whole groups, is gone, and the chart fails with the list to use instead)
+  extraApiResources: []
+  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do, along with extraApiResources
+  # rendered that way with syncRoles=false the chart fails unless extraApiResources is set or renderedGroupsOnly is true
+  # each group's resources are named, never the whole group, so the chart takes only the groups it knows the resources of; name another group's in extraApiResources
+  # deprecated with syncRoles, which ignores it and renderedGroupsOnly, since the role syncer reads the cluster's CRDs wherever the chart was rendered
   renderedGroups: [approuting.kubernetes.azure.com, argoproj.io, cert-manager.io, eks.amazonaws.com, elbv2.k8s.aws, external-secrets.io,
     gateway.networking.k8s.io, helm.toolkit.fluxcd.io, image.toolkit.fluxcd.io, karpenter.k8s.aws, karpenter.sh, keda.sh, kustomize.toolkit.fluxcd.io,
     kyverno.io, monitoring.coreos.com, networking.istio.io, notification.toolkit.fluxcd.io, policy.networking.k8s.io, security.istio.io,
     snapshot.storage.k8s.io, source.toolkit.fluxcd.io, traefik.io]
-  # Rendered without a cluster and with no extraApiGroups, read only renderedGroups instead of failing; for a cluster whose CRDs are all in that list
+  # Rendered without a cluster and with no extraApiResources, read only renderedGroups instead of failing; for a cluster whose CRDs are all in that list
   renderedGroupsOnly: false
 
 networkPolicy:

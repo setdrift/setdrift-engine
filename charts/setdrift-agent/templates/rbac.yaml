@@ -1,11 +1,34 @@
 {{- if (dig "create" true (.Values.rbac | default dict)) }}
+{{- $sync := include "setdrift-agent.syncRoles" . }}
+{{- /* the role syncer's ClusterRole, when someone else wrote it or holds it, as a role made under its name before the install, or one a finalizer holds while it's deleted,
+is refused before the install or upgrade, rather than left for the syncer to find */}}
+{{- if $sync }}
+{{- $name := include "setdrift-agent.name" . }}
+{{- with (lookup "rbac.authorization.k8s.io/v1" "ClusterRole" "" (printf "%s-crds" $name)) }}
+{{- $why := "" }}
+{{- if dig "metadata" "deletionTimestamp" "" . }}{{ $why = "it's being deleted" }}
+{{- else if dig "aggregationRule" nil . }}{{ $why = "it has an aggregation rule" }}
+{{- else if dig "metadata" "finalizers" list . }}{{ $why = printf "it has finalizers (%s)" (join ", " (dig "metadata" "finalizers" list .)) }}
+{{- end }}
+{{- range (dig "metadata" "ownerReferences" list .) }}
+{{- if and (not $why) (or (ne (dig "kind" "" .) "ClusterRoleBinding") (ne (dig "name" "" .) (printf "%s-crds" $name))) }}{{ $why = "it has an owner besides the chart's binding to it" }}{{ end }}
+{{- end }}
+{{- range (dig "metadata" "managedFields" list .) }}
+{{- if and (not $why) (ne (dig "manager" "" .) "setdrift-role-syncer") }}{{ $why = printf "the field manager %s wrote it" (dig "manager" "" .) }}{{ end }}
+{{- end }}
+{{- if $why }}
+{{- fail (printf "the ClusterRole %s-crds is the role syncer's alone, and %s. Take it out of the way first, then run this again: kubectl patch clusterrole %s-crds --type=merge -p '{\"metadata\":{\"finalizers\":null}}'; kubectl delete clusterrole %s-crds" $name $why $name $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
 # reads every resource that holds configuration, except Secrets, which the agent never reads and has no permission on
 # ConfigMaps and custom resources can hold credentials too, and are read; Events, ComponentStatuses and Leases are runtime state and aren't
 # it can't create, change or delete anything in the cluster, and keeps its own key on its volume, not in a Secret
 # no rule uses a wildcard group, since "*" also matches the core group, and a wildcard resource there also matches subresources:
 # get on nodes/proxy, pods/exec, pods/attach, pods/portforward or a proxy reaches into nodes and pods, and pods/log can hold secrets
-# so the core group's resources are named one by one, and the other groups by name, the built-in ones, every CRD's group when the
-# chart is installed or upgraded, and rbac.extraApiGroups; a CRD's only subresources are status and scale, which get only reads
+# and no rule grants every resource of a group either: each resource is named, the core group's, the built-in groups', and with rbac.syncRoles, the default,
+# every CRD's is the role syncer's, see rolesync.yaml; with rbac.syncRoles=false each CRD's plural when the chart is installed or upgraded, or rbac.renderedGroups' resources
+# without a cluster; rbac.extraApiResources adds one resource at a time either way
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -17,9 +40,20 @@ rules:
     resources: [configmaps, endpoints, limitranges, namespaces, nodes, persistentvolumeclaims,
       persistentvolumes, pods, podtemplates, replicationcontrollers, resourcequotas, serviceaccounts, services]
     verbs: [get, list, watch]
-  - apiGroups: {{ include "setdrift-agent.apiGroups" . }}
-    resources: ["*"]
-    verbs: [get, list, watch]
+  # each built-in group's resources, named one by one
+  {{- include "setdrift-agent.builtinRules" . | trim | nindent 2 }}
+  {{- if $sync }}
+  # with rbac.syncRoles the CRD groups are the role syncer's, in the ClusterRole {{ include "setdrift-agent.name" . }}-crds
+  {{- else }}
+  {{- with (include "setdrift-agent.crdRules" . | trim) }}
+  # each CRD's resources, named one by one
+  {{- . | nindent 2 }}
+  {{- end }}
+  {{- with (include "setdrift-agent.extraRules" . | trim) }}
+  # rbac.extraApiResources, each resource named
+  {{- . | nindent 2 }}
+  {{- end }}
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -35,6 +69,25 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "setdrift-agent.name" . }}
     namespace: {{ .Release.Namespace }}
+{{- if $sync }}
+---
+# binds the role syncer's ClusterRole to the agent; the chart never renders that role, so Helm and Argo CD never fight the syncer over it,
+# and a binding to a role that doesn't exist yet grants nothing until the syncer's first run makes it
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "setdrift-agent.name" . }}-crds
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "setdrift-agent.name" . }}-crds
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "setdrift-agent.name" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}
 
 # Copyright The SetDrift Authors

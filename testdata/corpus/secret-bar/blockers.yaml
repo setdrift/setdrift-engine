@@ -1,0 +1,648 @@
+# leak probes from ~/Desktop/setdrift-stash/releases/v0.7.0-blockers.md, Category 1, the probe-gen shapes, at 16 and 32 characters
+# rows with no value to plant (scan gaps, diff, platform and infra items) are left out, as are p35 (a key name), p38 (letter-spaced), p41 and p45 (Tiller release and Secret data objects)
+source: blockers
+license: "Apache-2.0"
+cases:
+- id: blk-p01-16
+  where: embedded
+  name: "settings.ini"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#1, probe p01"
+  text: "[app]\ngreeting = PLANTEDAPLANTEDA\nport = 8080\n"
+  values: ["Qz{A14}"]
+- id: blk-p01-32
+  where: embedded
+  name: "settings.ini"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#1, probe p01"
+  text: "[app]\ngreeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA\nport = 8080\n"
+  values: ["Qz{A30}"]
+- id: blk-p02-16
+  where: embedded
+  name: "config.json"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p02"
+  text: "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDAPLANTEDA\\\"}\"}"
+  values: ["Qz{A14}"]
+- id: blk-p02-32
+  where: embedded
+  name: "config.json"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p02"
+  text: "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\\\"}\"}"
+  values: ["Qz{A30}"]
+- id: blk-p03-16
+  where: configmap
+  name: "app.cfg"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p03"
+  text: "«b64:password=PLANTEDAPLANTEDA\n»"
+  values: ["Qz{A14}"]
+- id: blk-p03-32
+  where: configmap
+  name: "app.cfg"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p03"
+  text: "«b64:password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n»"
+  values: ["Qz{A30}"]
+- id: blk-p04-16
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#20, probe p04"
+  text: "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ\n-----END CERTIFICATE-----\npassword=PLANTEDAPLANTEDA\n"
+  values: ["Qz{A14}"]
+- id: blk-p04-32
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#20, probe p04"
+  text: "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ\n-----END CERTIFICATE-----\npassword=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n"
+  values: ["Qz{A30}"]
+- id: blk-p05-16
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p05"
+  text: "url: postgres://o'brien:PLANTEDAPLANTEDA«@»db.acme.io/shop\n"
+  values: ["Qz{A14}"]
+- id: blk-p05-32
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p05"
+  text: "url: postgres://o'brien:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io/shop\n"
+  values: ["Qz{A30}"]
+- id: blk-p06-16
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p06"
+  text: "url: postgres://app:q'PLANTEDAPLANTEDA«@»db.acme.io/shop\n"
+  values: ["Qz{A14}"]
+- id: blk-p06-32
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p06"
+  text: "url: postgres://app:q'PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io/shop\n"
+  values: ["Qz{A30}"]
+- id: blk-p07-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p07"
+  text: "https://admin%3APLANTEDAPLANTEDA«%40»db.acme.io/x"
+  values: ["Qz{A14}"]
+- id: blk-p07-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p07"
+  text: "https://admin%3APLANTEDAPLANTEDAPLANTEDAPLANTEDA«%40»db.acme.io/x"
+  values: ["Qz{A30}"]
+- id: blk-p08-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p08"
+  text: "https%253A%252F%252Fadmin%253APLANTEDAPLANTEDA«%2540»db.acme.io"
+  values: ["Qz{A14}"]
+- id: blk-p08-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p08"
+  text: "https%253A%252F%252Fadmin%253APLANTEDAPLANTEDAPLANTEDAPLANTEDA«%2540»db.acme.io"
+  values: ["Qz{A30}"]
+- id: blk-p09-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p09"
+  text: "https%3A%2F%2Fadmin%3APLANTEDAPLANTEDA%40%5B2001%3Adb8%3A%3A1%5D%2Fx"
+  values: ["Qz{A14}"]
+- id: blk-p09-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p09"
+  text: "https%3A%2F%2Fadmin%3APLANTEDAPLANTEDAPLANTEDAPLANTEDA%40%5B2001%3Adb8%3A%3A1%5D%2Fx"
+  values: ["Qz{A30}"]
+- id: blk-p10
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p10"
+  text: "https%3A%2F%2FPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN«%40»dev.azure.com%2Facme%2Fshop"
+  values: ["{L52}"]
+- id: blk-p11-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p11"
+  text: "https:\\u002f\\u002fadmin:PLANTEDAPLANTEDA«@»db.acme.io/x"
+  values: ["Qz{A14}"]
+- id: blk-p11-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p11"
+  text: "https:\\u002f\\u002fadmin:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io/x"
+  values: ["Qz{A30}"]
+- id: blk-p12-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p12"
+  text: "https:&#x2F;&#x2F;admin:PLANTEDAPLANTEDA«@»db.acme.io/x"
+  values: ["Qz{A14}"]
+- id: blk-p12-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p12"
+  text: "https:&#x2F;&#x2F;admin:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io/x"
+  values: ["Qz{A30}"]
+- id: blk-p13-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p13"
+  text: "https:\\x2f\\x2fadmin:PLANTEDAPLANTEDA«@»db.acme.io/x"
+  values: ["Qz{A14}"]
+- id: blk-p13-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p13"
+  text: "https:\\x2f\\x2fadmin:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io/x"
+  values: ["Qz{A30}"]
+- id: blk-p14-16
+  where: configmap
+  name: "urls"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p14"
+  text: "https://u:${PW}@db0.acme.io,https://u:${PW}@db1.acme.io,https://u:${PW}@db2.acme.io,https://u:${PW}@db3.acme.io,https://u:${PW}@db4.acme.io,https://u:${PW}@db5.acme.io,https://u:${PW}@db6.acme.io,https://u:${PW}@db7.acme.io,https://u:${PW}@db8.acme.io,https://u:${PW}@db9.acme.io,https://u:${PW}@db10.acme.io,https://u:${PW}@db11.acme.io,https://u:${PW}@db12.acme.io,https://u:${PW}@db13.acme.io,https://u:${PW}@db14.acme.io,https://u:${PW}@db15.acme.io,https://u:${PW}@db16.acme.io,https://u:${PW}@db17.acme.io,https://u:${PW}@db18.acme.io,https://u:${PW}@db19.acme.io,https://u:${PW}@db20.acme.io,https://u:${PW}@db21.acme.io,https://u:${PW}@db22.acme.io,https://u:${PW}@db23.acme.io,https://u:${PW}@db24.acme.io,https://u:${PW}@db25.acme.io,https://u:${PW}@db26.acme.io,https://u:${PW}@db27.acme.io,https://u:${PW}@db28.acme.io,https://u:${PW}@db29.acme.io,https://u:${PW}@db30.acme.io,https://u:${PW}@db31.acme.io,https://u:${PW}@db32.acme.io,https://u:${PW}@db33.acme.io,https://u:PLANTEDAPLANTEDA«@»cache.acme.io"
+  values: ["Qz{A14}"]
+- id: blk-p14-32
+  where: configmap
+  name: "urls"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p14"
+  text: "https://u:${PW}@db0.acme.io,https://u:${PW}@db1.acme.io,https://u:${PW}@db2.acme.io,https://u:${PW}@db3.acme.io,https://u:${PW}@db4.acme.io,https://u:${PW}@db5.acme.io,https://u:${PW}@db6.acme.io,https://u:${PW}@db7.acme.io,https://u:${PW}@db8.acme.io,https://u:${PW}@db9.acme.io,https://u:${PW}@db10.acme.io,https://u:${PW}@db11.acme.io,https://u:${PW}@db12.acme.io,https://u:${PW}@db13.acme.io,https://u:${PW}@db14.acme.io,https://u:${PW}@db15.acme.io,https://u:${PW}@db16.acme.io,https://u:${PW}@db17.acme.io,https://u:${PW}@db18.acme.io,https://u:${PW}@db19.acme.io,https://u:${PW}@db20.acme.io,https://u:${PW}@db21.acme.io,https://u:${PW}@db22.acme.io,https://u:${PW}@db23.acme.io,https://u:${PW}@db24.acme.io,https://u:${PW}@db25.acme.io,https://u:${PW}@db26.acme.io,https://u:${PW}@db27.acme.io,https://u:${PW}@db28.acme.io,https://u:${PW}@db29.acme.io,https://u:${PW}@db30.acme.io,https://u:${PW}@db31.acme.io,https://u:${PW}@db32.acme.io,https://u:${PW}@db33.acme.io,https://u:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»cache.acme.io"
+  values: ["Qz{A30}"]
+- id: blk-p15-16
+  where: embedded
+  name: "run.sh"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p15"
+  text: "psql 'postgres://app:PLANTEDAPLANTEDA'\"'\"'Z7«@»db.acme.io/shop'\n"
+  values: ["Qz{A14}"]
+- id: blk-p15-32
+  where: embedded
+  name: "run.sh"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p15"
+  text: "psql 'postgres://app:PLANTEDAPLANTEDAPLANTEDAPLANTEDA'\"'\"'Z7«@»db.acme.io/shop'\n"
+  values: ["Qz{A30}"]
+- id: blk-p16-16
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p16"
+  text: "url: postgres://app:PLANTEDAPLANTEDA\"x«@»db.acme.io/shop\n"
+  values: ["Qz{A14}"]
+- id: blk-p16-32
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p16"
+  text: "url: postgres://app:PLANTEDAPLANTEDAPLANTEDAPLANTEDA\"x«@»db.acme.io/shop\n"
+  values: ["Qz{A30}"]
+- id: blk-p17-16
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p17"
+  text: "url: postgres://app:PLANTEDAPLANTEDA`x«@»db.acme.io/shop\n"
+  values: ["Qz{A14}"]
+- id: blk-p17-32
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p17"
+  text: "url: postgres://app:PLANTEDAPLANTEDAPLANTEDAPLANTEDA`x«@»db.acme.io/shop\n"
+  values: ["Qz{A30}"]
+- id: blk-p18
+  where: configmap
+  name: "tag"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p18"
+  text: "x_PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["ghp_{A36}"]
+- id: blk-p19-16
+  where: embedded
+  name: "app.yaml"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#2, probe p19"
+  text: "env:\n- name: DB_PASSWORD\n  value: PLANTEDAPLANTEDA\n- name: PORT\n  value: '80'\n"
+  values: ["Qz{A14}"]
+- id: blk-p19-32
+  where: embedded
+  name: "app.yaml"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#2, probe p19"
+  text: "env:\n- name: DB_PASSWORD\n  value: PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n- name: PORT\n  value: '80'\n"
+  values: ["Qz{A30}"]
+- id: blk-p20-16
+  where: embedded
+  name: "app.yaml"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#3, probe p20"
+  text: "db:\n  password: |\n    PLANTEDAPLANTEDA\n  port: 5432\n"
+  values: ["Qz{A14}"]
+- id: blk-p20-32
+  where: embedded
+  name: "app.yaml"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#3, probe p20"
+  text: "db:\n  password: |\n    PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n  port: 5432\n"
+  values: ["Qz{A30}"]
+- id: blk-p21-16
+  where: embedded
+  name: "run.sh"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#4, probe p21"
+  text: "#!/bin/sh\nmysqladmin --password PLANTEDAPLANTEDA status\n"
+  values: ["Qz{A14}"]
+- id: blk-p21-32
+  where: embedded
+  name: "run.sh"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#4, probe p21"
+  text: "#!/bin/sh\nmysqladmin --password PLANTEDAPLANTEDAPLANTEDAPLANTEDA status\n"
+  values: ["Qz{A30}"]
+- id: blk-p22-16
+  where: embedded
+  name: "run.sh"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p22"
+  text: "#!/bin/sh\nmysql -u root -pPLANTEDAPLANTEDA shop\n"
+  values: ["Qz{A14}"]
+- id: blk-p22-32
+  where: embedded
+  name: "run.sh"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p22"
+  text: "#!/bin/sh\nmysql -u root -pPLANTEDAPLANTEDAPLANTEDAPLANTEDA shop\n"
+  values: ["Qz{A30}"]
+- id: blk-p23-16
+  where: args
+  name: "-"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#5, probe p23"
+  text: "--user||root||-p||PLANTEDAPLANTEDA"
+  values: ["Qz{A14}"]
+- id: blk-p23-32
+  where: args
+  name: "-"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#5, probe p23"
+  text: "--user||root||-p||PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["Qz{A30}"]
+- id: blk-p24-16
+  where: embedded
+  name: "pairs.json"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#6, probe p24"
+  text: "[{\"key\": \"password\", \"value\": \"PLANTEDAPLANTEDA\"}]"
+  values: ["Qz{A14}"]
+- id: blk-p24-32
+  where: embedded
+  name: "pairs.json"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#6, probe p24"
+  text: "[{\"key\": \"password\", \"value\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\"}]"
+  values: ["Qz{A30}"]
+- id: blk-p25-16
+  where: embedded
+  name: "pairs.json"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#7, probe p25"
+  text: "{\"name\": \"DB_PASSWORD\", \"default\": \"PLANTEDAPLANTEDA\"}"
+  values: ["Qz{A14}"]
+- id: blk-p25-32
+  where: embedded
+  name: "pairs.json"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#7, probe p25"
+  text: "{\"name\": \"DB_PASSWORD\", \"default\": \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\"}"
+  values: ["Qz{A30}"]
+- id: blk-p26-16
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p26"
+  text: "mode=1 password=PLANTEDAPLANTEDA\n"
+  values: ["Qz{A14}"]
+- id: blk-p26-32
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p26"
+  text: "mode=1 password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n"
+  values: ["Qz{A30}"]
+- id: blk-p27
+  where: label
+  name: "acme.io/t"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#9, probe p27"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["ghp_{A36}"]
+- id: blk-p29-16
+  where: annotation
+  name: "acme.io/cfg"
+  kind: Secret
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p29"
+  text: "password=PLANTEDAPLANTEDA"
+  values: ["Qz{A14}"]
+- id: blk-p29-32
+  where: annotation
+  name: "acme.io/cfg"
+  kind: Secret
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p29"
+  text: "password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["Qz{A30}"]
+- id: blk-p30-16
+  where: annotation
+  name: "acme.io/blob"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p30"
+  text: "«b64:password=PLANTEDAPLANTEDA»"
+  values: ["Qz{A14}"]
+- id: blk-p30-32
+  where: annotation
+  name: "acme.io/blob"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p30"
+  text: "«b64:password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA»"
+  values: ["Qz{A30}"]
+- id: blk-p31
+  where: annotation
+  name: "acme.io/auth"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#10, probe p31"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDAPL"
+  values: ["eyJ{A6}.eyJ{A6}.{W30}"]
+- id: blk-p32-16
+  where: annotation
+  name: "acme.io/cfg"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p32"
+  text: "password=PLANTEDAPLANTEDA"
+  values: ["Qz{A14}"]
+- id: blk-p32-32
+  where: annotation
+  name: "acme.io/cfg"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p32"
+  text: "password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["Qz{A30}"]
+- id: blk-p33-16
+  where: configmap
+  name: ".password"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#8, probe p33"
+  text: "PLANTEDAPLANTEDA"
+  values: ["Qz{A14}"]
+- id: blk-p33-32
+  where: configmap
+  name: ".password"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#8, probe p33"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["Qz{A30}"]
+- id: blk-p34
+  where: crd
+  name: "status.message"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p34"
+  text: "token PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["ghp_{A36}"]
+- id: blk-p36-16
+  where: configmap
+  name: "notes"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#11, probe p36"
+  text: "token PLANTEDAPLANTEDA"
+  values: ["Qz{A14}"]
+- id: blk-p36-32
+  where: configmap
+  name: "notes"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#11, probe p36"
+  text: "token PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["Qz{A30}"]
+- id: blk-p37-16
+  where: embedded
+  name: "env"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p37"
+  text: "DB_PASSWORD=PLANTEDAPLANTEDA\n"
+  values: ["Qz{A14}"]
+- id: blk-p37-32
+  where: embedded
+  name: "env"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p37"
+  text: "DB_PASSWORD=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n"
+  values: ["Qz{A30}"]
+- id: blk-p38b-16
+  where: configmap
+  name: "app.cfg"
+  binary: true
+  secret: true
+  from: "v0.7.0-blockers.md 1a#17, probe p38b"
+  text: "«utf16:password=PLANTEDAPLANTEDA\n»"
+  values: ["Qz{A14}"]
+- id: blk-p38b-32
+  where: configmap
+  name: "app.cfg"
+  binary: true
+  secret: true
+  from: "v0.7.0-blockers.md 1a#17, probe p38b"
+  text: "«utf16:password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n»"
+  values: ["Qz{A30}"]
+- id: blk-p40-16
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p40"
+  text: "url: postgres://app:Zq8x%20PLANTEDAPLANTEDA«@»db.acme.io/shop\n"
+  values: ["Qz{A14}"]
+- id: blk-p40-32
+  where: embedded
+  name: "db.txt"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe p40"
+  text: "url: postgres://app:Zq8x%20PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io/shop\n"
+  values: ["Qz{A30}"]
+- id: blk-p44
+  where: annotation
+  name: "example.com/api-token"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#12, probe p44"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["{A32}"]
+- id: blk-p48-16
+  where: annotation
+  name: "acme.io/cfg"
+  kind: CustomResourceDefinition
+  secret: true
+  from: "v0.7.0-blockers.md 1a#13, probe p48"
+  text: "password=PLANTEDAPLANTEDA"
+  values: ["Qz{A14}"]
+- id: blk-p48-32
+  where: annotation
+  name: "acme.io/cfg"
+  kind: CustomResourceDefinition
+  secret: true
+  from: "v0.7.0-blockers.md 1a#13, probe p48"
+  text: "password=PLANTEDAPLANTEDAPLANTEDAPLANTEDA"
+  values: ["Qz{A30}"]
+- id: blk-q01-16
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#14, probe q01"
+  text: "password: Zq8x(PLANTEDAPLANTEDA\nport: 1\n"
+  values: ["Qz{A14}"]
+- id: blk-q01-32
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#14, probe q01"
+  text: "password: Zq8x(PLANTEDAPLANTEDAPLANTEDAPLANTEDA\nport: 1\n"
+  values: ["Qz{A30}"]
+- id: blk-q02-16
+  where: configmap
+  name: "urls"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q02"
+  text: "https://u:${PW}@db0.acme.io,https://u:${PW}@db1.acme.io,https://u:${PW}@db2.acme.io,https://u:${PW}@db3.acme.io,https://u:${PW}@db4.acme.io,https://u:${PW}@db5.acme.io,https://u:${PW}@db6.acme.io,https://u:${PW}@db7.acme.io,https://u:${PW}@db8.acme.io,https://u:${PW}@db9.acme.io,https://u:${PW}@db10.acme.io,https://u:${PW}@db11.acme.io,https://u:${PW}@db12.acme.io,https://u:${PW}@db13.acme.io,https://u:${PW}@db14.acme.io,https://u:${PW}@db15.acme.io,https://u:${PW}@db16.acme.io,https://u:${PW}@db17.acme.io,https://u:${PW}@db18.acme.io,https://u:${PW}@db19.acme.io,https://u:${PW}@db20.acme.io,https://u:${PW}@db21.acme.io,https://u:${PW}@db22.acme.io,https://u:${PW}@db23.acme.io,https://u:${PW}@db24.acme.io,https://u:${PW}@db25.acme.io,https://u:${PW}@db26.acme.io,https://u:${PW}@db27.acme.io,https://u:${PW}@db28.acme.io,https://u:${PW}@db29.acme.io,https://u:${PW}@db30.acme.io,https://u:${PW}@db31.acme.io,https://u:${PW}@db32.acme.io,https://u:${PW}@db33.acme.io,https://u:${PW}@db34.acme.io,https://u:${PW}@db35.acme.io,https://u:${PW}@db36.acme.io,https://u:${PW}@db37.acme.io,https://u:${PW}@db38.acme.io,https://u:${PW}@db39.acme.io,redis://u:N2kLp4X://x:PLANTEDAPLANTEDA«@»cache.acme.io"
+  values: ["Qz{A14}"]
+- id: blk-q02-32
+  where: configmap
+  name: "urls"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q02"
+  text: "https://u:${PW}@db0.acme.io,https://u:${PW}@db1.acme.io,https://u:${PW}@db2.acme.io,https://u:${PW}@db3.acme.io,https://u:${PW}@db4.acme.io,https://u:${PW}@db5.acme.io,https://u:${PW}@db6.acme.io,https://u:${PW}@db7.acme.io,https://u:${PW}@db8.acme.io,https://u:${PW}@db9.acme.io,https://u:${PW}@db10.acme.io,https://u:${PW}@db11.acme.io,https://u:${PW}@db12.acme.io,https://u:${PW}@db13.acme.io,https://u:${PW}@db14.acme.io,https://u:${PW}@db15.acme.io,https://u:${PW}@db16.acme.io,https://u:${PW}@db17.acme.io,https://u:${PW}@db18.acme.io,https://u:${PW}@db19.acme.io,https://u:${PW}@db20.acme.io,https://u:${PW}@db21.acme.io,https://u:${PW}@db22.acme.io,https://u:${PW}@db23.acme.io,https://u:${PW}@db24.acme.io,https://u:${PW}@db25.acme.io,https://u:${PW}@db26.acme.io,https://u:${PW}@db27.acme.io,https://u:${PW}@db28.acme.io,https://u:${PW}@db29.acme.io,https://u:${PW}@db30.acme.io,https://u:${PW}@db31.acme.io,https://u:${PW}@db32.acme.io,https://u:${PW}@db33.acme.io,https://u:${PW}@db34.acme.io,https://u:${PW}@db35.acme.io,https://u:${PW}@db36.acme.io,https://u:${PW}@db37.acme.io,https://u:${PW}@db38.acme.io,https://u:${PW}@db39.acme.io,redis://u:N2kLp4X://x:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»cache.acme.io"
+  values: ["Qz{A30}"]
+- id: blk-q03-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q03"
+  text: "x%253A%252F%252Fu%253APLANTEDAPLANTEDA%2540cache,%Zfoo"
+  values: ["Qz{A14}"]
+- id: blk-q03-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q03"
+  text: "x%253A%252F%252Fu%253APLANTEDAPLANTEDAPLANTEDAPLANTEDA%2540cache,%Zfoo"
+  values: ["Qz{A30}"]
+- id: blk-q04-16
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q04"
+  text: "https%3A%2F%2Fadmin%253APLANTEDAPLANTEDA«%40»db.acme.io"
+  values: ["Qz{A14}"]
+- id: blk-q04-32
+  where: configmap
+  name: "link"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q04"
+  text: "https%3A%2F%2Fadmin%253APLANTEDAPLANTEDAPLANTEDAPLANTEDA«%40»db.acme.io"
+  values: ["Qz{A30}"]
+- id: blk-q05-16
+  where: annotation
+  name: "acme.io/cfg"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q05"
+  text: "https://u:x@file://C:/@h https://admin:PLANTEDAPLANTEDA«@»db.acme.io"
+  values: ["Qz{A14}"]
+- id: blk-q05-32
+  where: annotation
+  name: "acme.io/cfg"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q05"
+  text: "https://u:x@file://C:/@h https://admin:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io"
+  values: ["Qz{A30}"]
+- id: blk-q06
+  where: label
+  name: ".metadata.generateName"
+  secret: true
+  from: "v0.7.0-blockers.md 1c#44, probe q06"
+  text: "PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLANTEDA-"
+  values: ["ghp_{A36}"]
+- id: blk-q07-32
+  where: embedded
+  name: "app.conf"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q07"
+  text: "mode=1 password:  PLANTEDAPLANTEDAPLANTEDAPLANTEDA\n"
+  values: ["Qz{A30}"]
+- id: blk-q08-16
+  where: embedded
+  name: "svc.env"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q08"
+  text: "export DATABASE_URL='postgres://app:PLANTEDAPLANTEDA«@»db.acme.io/shop'\n"
+  values: ["Qz{A14}"]
+- id: blk-q08-32
+  where: embedded
+  name: "svc.env"
+  secret: true
+  from: "v0.7.0-blockers.md 1d, probe q08"
+  text: "export DATABASE_URL='postgres://app:PLANTEDAPLANTEDAPLANTEDAPLANTEDA«@»db.acme.io/shop'\n"
+  values: ["Qz{A30}"]
+- id: blk-r16-16
+  where: embedded
+  name: "app.yaml"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#16, probe r16"
+  text: "db:\n  password: PLANTEDAPLANTEDA:\n  port: 5432\n"
+  values: ["Qz{A14}"]
+- id: blk-r16-32
+  where: embedded
+  name: "app.yaml"
+  secret: true
+  from: "v0.7.0-blockers.md 1a#16, probe r16"
+  text: "db:\n  password: PLANTEDAPLANTEDAPLANTEDAPLANTEDA:\n  port: 5432\n"
+  values: ["Qz{A30}"]
+- id: blk-r31-16
+  where: embedded
+  name: "settings.py"
+  secret: true
+  from: "v0.7.0-blockers.md 1b#31, probe r31"
+  text: "import os\nDB_PASSWORD = os.environ.get(\"DB_PASSWORD\", \"PLANTEDAPLANTEDA\")\n"
+  values: ["Qz{A14}"]
+- id: blk-r31-32
+  where: embedded
+  name: "settings.py"
+  secret: true
+  from: "v0.7.0-blockers.md 1b#31, probe r31"
+  text: "import os\nDB_PASSWORD = os.environ.get(\"DB_PASSWORD\", \"PLANTEDAPLANTEDAPLANTEDAPLANTEDA\")\n"
+  values: ["Qz{A30}"]
+- id: blk-r21
+  where: errtext
+  name: "-"
+  secret: true
+  from: "v0.7.0-blockers.md 1b#21, probe r21"
+  text: "Post \"https://ingest.acme.io/v1/snapshots\": token PLANTEDAPLANTEDAPLANTEDAPLANTEDAPLAN rejected"
+  values: ["{uuid}"]
