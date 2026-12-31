@@ -68,6 +68,11 @@ message ReadScope {
   // was left out, by every capture from when it was recorded; unset in
   // snapshots from before, which don't say what was left out
   OwnedDropped owned_dropped = 8;
+  // the resources the agent was opted in to one by one, the chart's
+  // rbac.extraApiResources it was started with; unset in a snapshot that
+  // isn't the agent's or is from before it was recorded, so unknown, and set
+  // with no resources when the list is empty
+  OptedIn opted_in = 9;
 }
 
 // The objects a capture left out because of their controller owner.
@@ -81,6 +86,18 @@ message DroppedType {
   string group = 1;
   string kind = 2;
   int32 count = 3;
+}
+
+// The resources rbac.extraApiResources names, each one resource of one
+// group, sorted by group, then resource
+message OptedIn {
+  repeated APIResource resources = 1;
+}
+
+// One resource of one API group, like usages in usage.acme.example.com
+message APIResource {
+  string group = 1;
+  string resource = 2;
 }
 
 // A type a capture could not list.

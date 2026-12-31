@@ -138,16 +138,15 @@ helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-age
 
 #### Argo CD
 
-Argo CD renders the chart without a cluster, so it can't look up three things the Helm tab finds on its own. Print them first.
+Argo CD renders the chart without a cluster, so it can't look up what the Helm tab finds on its own. Print them first.
 
 ```sh
 kubectl get --raw /openid/v1/jwks
 kubectl get endpointslice kubernetes -n default -o jsonpath='{range .endpoints[*].addresses[*]}{@}/32{"\n"}{end}'
 kubectl get service kubernetes -n default -o jsonpath='{.spec.clusterIP}/32{"\n"}'
-kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u
 ```
 
-The first is the cluster's public ServiceAccount signing keys. The next two are the API server's addresses, which the collector may reach. On EKS, use the cluster's subnet CIDRs instead, since an EKS upgrade replaces the API server's addresses (see [`networkPolicy.apiServer.cidrs`](settings.md#networkpolicyapiservercidrs)). The last is every CRD group in the cluster.
+The first is the cluster's public ServiceAccount signing keys. The next two are the API server's addresses, which the collector may reach. On EKS, use the cluster's subnet CIDRs instead, since an EKS upgrade replaces the API server's addresses (see [`networkPolicy.apiServer.cidrs`](settings.md#networkpolicyapiservercidrs)). The chart needs no list of CRD groups, since the role syncer reads them in the cluster after each sync, then hourly (see [What changes the agent's RBAC](permissions.md#what-changes-the-agents-rbac)).
 
 Put the enrollment token in the cluster with the token command from the Values file tab, never in Git. Argo CD pulls the chart from `ghcr.io` as an OCI Helm repository, so add one.
 
@@ -203,15 +202,11 @@ spec:
             cidrs:
               - 172.18.0.10/32
               - 10.96.0.1/32
-        rbac:
-          extraApiGroups:
-            - shop.acme.example.com
-            - cilium.io
   syncPolicy:
     automated: {}
 ```
 
-If every CRD group in the cluster is in [`rbac.renderedGroups`](settings.md#rbacrenderedgroups), set `rbac.renderedGroupsOnly: true` in place of `extraApiGroups`. When the cluster rotates its signing keys, update `serviceAccountKeys`.
+When the cluster rotates its signing keys, update `serviceAccountKeys`.
 <!-- /tabs -->
 
 > **To revisit:** the Argo CD tabs were rendered with `helm template` and applied to a kind cluster, as Argo CD would, but not run in Argo CD itself.
@@ -312,11 +307,7 @@ helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-age
 
 #### Argo CD
 
-Put the enrollment token in the cluster with the token command, and add the repository Secret, both from the tabs of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app). List the cluster's CRD groups for `rbac.extraApiGroups`.
-
-```sh
-kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u
-```
+Put the enrollment token in the cluster with the token command, and add the repository Secret, both from the tabs of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app).
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -345,10 +336,6 @@ spec:
           persistence:
             enabled: true
             size: 314Mi
-        rbac:
-          extraApiGroups:
-            - shop.acme.example.com
-            - cilium.io
   syncPolicy:
     automated: {}
 ```
@@ -422,7 +409,7 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent@$CHART_
   --set 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::111122223333:role/setdrift-agent'
 ```
 
-Read `rbac.yaml` and `admission-policy.yaml` before you apply them. The ClusterRole in `rbac.yaml` reads the common custom resource groups in [`rbac.renderedGroups`](settings.md#rbacrenderedgroups). Add your own CRDs' groups to its second rule, from `kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u`, or each snapshot names them in an `UNREAD_GROUPS` finding.
+Read `rbac.yaml` and `admission-policy.yaml` before you apply them. With `rbac.create=false` no role syncer runs, so the ClusterRole in `rbac.yaml` reads the common custom resource groups in [`rbac.renderedGroups`](settings.md#rbacrenderedgroups). Every rule in it names its resources. For each of your own CRDs' groups, add a rule like theirs that names its resources, from `kubectl api-resources --api-group=GROUP -o name`, or each snapshot names them in an `UNREAD_GROUPS` finding.
 
 #### Argo CD
 
@@ -525,11 +512,7 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 
 #### Argo CD
 
-Add the repository Secret from the Argo CD tab of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app), and list the cluster's CRD groups for `rbac.extraApiGroups`.
-
-```sh
-kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u
-```
+Add the repository Secret from the Argo CD tab of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app).
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -559,10 +542,6 @@ spec:
         serviceAccount:
           annotations:
             eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/setdrift-agent
-        rbac:
-          extraApiGroups:
-            - shop.acme.example.com
-            - cilium.io
   syncPolicy:
     automated: {}
     syncOptions:
