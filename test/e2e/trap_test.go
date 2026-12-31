@@ -166,10 +166,11 @@ func TestCloudRunsBoundTheirCalls(t *testing.T) {
 	}
 }
 
-// lockTraps are the EXIT traps of subshells that give a lock back, gt_locked's, not a run's cleanup, each the one line of its library the trap
-// rules let through, every other line of the library is held to them
+// lockTraps are the EXIT traps of subshells, not a run's cleanup: gt_locked's, which gives a lock back, and gt_cap_guard's, which stops the reads
+// a capture subshell started, each the one line of its library the trap rules let through, every other line of the library is held to them
 var lockTraps = map[string]string{
-	"groundtruth/lib/kube.sh": `    trap 'rmdir "$gt_lock_held" 2>/dev/null || { say "FAILED: couldnt give the lock $gt_lock_held back"; exit 1; }' EXIT` + "\n",
+	"groundtruth/lib/capture.sh": "  trap 'gt_cap_stop_children' EXIT\n",
+	"groundtruth/lib/kube.sh":    `    trap 'rmdir "$gt_lock_held" 2>/dev/null || { say "FAILED: couldnt give the lock $gt_lock_held back"; exit 1; }' EXIT` + "\n",
 }
 
 // trapText returns a script's text for the trap rules, its lock trap taken out, and fails the test when the script no longer has it
@@ -375,6 +376,9 @@ type dynamicSite struct{ file, src, why string }
 var dynamicSites = []dynamicSite{
 	{"*", `"$setdrift" `, "the setdrift binary under test, never a cloud CLI"},
 	{"groundtruth/lib/*", `"$gt" `, "the ground-truth comparer binary the run builds, never a cloud CLI"},
+	{"groundtruth/lib/capture.sh", `"$gt_redact" `, "the capture-redact binary the run builds, never a cloud CLI"},
+	{"groundtruth/lib/capture.sh", `$GT_KNOWN_FD`, "eval closing the descriptor fake.sh hands the redactor, bash 3.2 has no exec {fd}<&-"},
+	{"rescrub.sh", `"$tmp/capture-redact" `, "the capture-redact binary rescrub.sh builds from this checkout, never a cloud CLI"},
 	{"groundtruth/lib/kube.sh", `"$fn" `, "a probe_ function of probe-<cloud>.sh, sourced the line before, scanned on its own"},
 	{"*", `source "$E2E_STEPS"`, "a *-steps.sh of this folder, scanned on its own, sourced after e2e_bound_clis"},
 	{"restore.sh", `$line`, "a RESTORE.md line eval runs in the script's shell, whose kubectl and helm are e2e_bound_clis's"},
