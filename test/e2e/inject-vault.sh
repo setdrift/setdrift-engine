@@ -217,7 +217,7 @@ done
 [[ $(inj vault-copied '[.spec.initContainers[]?.name] | index("vault-agent-init")') == null ]] || fail "vault-copied was injected, it shouldnt be"
 
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
-"$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
+e2e_sd e2e_fresh "$out/export" "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
   cat "$out/export.log" >&2
   exit 1

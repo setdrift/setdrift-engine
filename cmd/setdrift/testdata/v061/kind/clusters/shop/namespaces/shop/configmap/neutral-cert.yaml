@@ -1,0 +1,11 @@
+apiVersion: v1
+data:
+  app.conf: |
+    -----BEGIN CERTIFICATE-----
+    MIIBszCCAVmgAwIBAgIUQ
+    -----END CERTIFICATE-----
+    greeting = PLANTEDEPLANTEDEPLANTEDEPLANTEDE
+kind: ConfigMap
+metadata:
+  name: neutral-cert
+  namespace: shop

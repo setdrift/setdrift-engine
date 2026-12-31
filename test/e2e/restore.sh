@@ -140,7 +140,7 @@ k_src -n sd-apps exec db-0 -- sh -c "echo $marker > /data/marker && sync"
 k_src -n sd-apps exec scratch-user -- sh -c "echo $marker > /s/marker && sync"
 
 say "export ($(elapsed))"
-setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$work/export" \
+e2e_sd e2e_fresh "$work/export" setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$work/export" \
   --secret-key-template "$target_cluster/{{.Namespace}}/{{.Name}}" >"$work/export.log" 2>&1 ||
   { cat "$work/export.log"; exit 1; }
 root=$work/export/clusters/$source_cluster
@@ -400,7 +400,7 @@ for f in external-secrets/namespaces/*/externalsecret.external-secrets.io/*.yaml
   b=$(k_dst -n "$ns" get secret "$name" -o jsonpath='{.data}' | shasum -a 256)
   [[ $a == "$b" ]] || fail "Secret $ns/$name restored with other values than the source's"
 done
-setdrift verify --context "$DST" . | tee "$work/verify.log" || fail "setdrift verify"
+e2e_sd setdrift verify --context "$DST" . | tee "$work/verify.log" || fail "setdrift verify"
 grep -q "this is a different cluster" "$work/verify.log" || fail "verify did not note the different cluster"
 [[ $set == . ]] || grep -q "the $set set" "$work/verify.log" || fail "verify did not check the $set set"
 

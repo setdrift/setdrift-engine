@@ -42,7 +42,7 @@ gt_kc() {
 gt_ns_make() {
   local kubeconfig=$1 ns=$2
   [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
-  printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: %s\n' "$ns" "$gt_label" "$gt_run" |
+  printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: "%s"\n' "$ns" "$gt_label" "$gt_run" |
     gt_kc "$kubeconfig" apply -f - >/dev/null
 }
 
@@ -77,15 +77,63 @@ gt_claims_wait() {
   done
 }
 
-# gt_apply_overlay takes a kubeconfig, a translation directory, the source namespace and the run's namespace on the target
+# gt_apply_overlay takes a kubeconfig, a translation directory, the source namespace, the run's namespace on the target and the target's probe
 # it renders the overlay with kubectl kustomize, moves it into the run's namespace with gt renamespace, and applies it server-side as translate's README says
+# an overlay with nothing left in it, a translation that left every object out, makes the namespace and applies nothing, kubectl refuses an empty apply
+# for the kind-served probe, a kind the target's discovery doesnt serve is the answer the case reads, so its objects are left out of the apply and said so,
+# the probe reads the same discovery, an overlay holds no CustomResourceDefinition, gt renamespace refuses one, so no kind of it comes to be served later
 gt_apply_overlay() {
-  local kubeconfig=$1 dir=$2 from=$3 to=$4 rendered
+  local kubeconfig=$1 dir=$2 from=$3 to=$4 probe=${5:-} rendered gv kind served drop kinds
   rendered=$gt_work/$(basename "$to").overlay.yaml
   kubectl kustomize "$dir" | "$gt" renamespace --from "$from" --to "$to" --run "$gt_run" >"$rendered" || return 1
   gt_ns_make "$kubeconfig" "$to" || return 1
+  if [[ $probe == kind-served ]]; then
+    drop=$rendered.unserved
+    : >"$drop"
+    kinds=$("$gt" kinds <"$rendered") || { say "couldnt read the kinds of the overlay $rendered"; return 1; }
+    while IFS=$'\t' read -r gv kind; do
+      [[ -n $kind ]] || continue
+      served=$(gt_served "$kubeconfig" "$gv" "$kind") || return 1
+      [[ $served == true ]] && continue
+      say "the target doesnt serve $kind of $gv, by its discovery, so the translation's $kind objects arent applied, the kind-served probe reads that"
+      printf '%s\t%s\n' "$gv" "$kind" >>"$drop"
+    done <<<"$kinds"
+    if [[ -s $drop ]]; then
+      { "$gt" drop-kinds --kinds "$drop" <"$rendered" >"$rendered.served" && mv "$rendered.served" "$rendered"; } || return 1
+    fi
+  fi
+  # checking if the overlay holds any object, if not theres nothing to apply
+  grep -q '[^[:space:]]' "$rendered" || { say "the translation holds no object for $to, nothing is applied"; return 0; }
   gt_claims_wait "$kubeconfig" "$to" "$rendered" || return 1
   gt_kc "$kubeconfig" apply --server-side -f "$rendered" >/dev/null
+}
+
+# gt_served takes a kubeconfig, an apiVersion and a kind, and prints true when the cluster's discovery serves the kind, false when it doesnt
+# it reads the API server's own lists, /api or /apis for the versions it serves, then the version's resources, the lists kubectl's own mapping comes from,
+# and a read that fails, or an answer that isnt one of those lists, is never taken as not served
+gt_served() {
+  local kubeconfig=$1 gv=$2 kind=$3 root list found
+  case $gv in
+    */*) root=/apis ;;
+    *) root=/api ;;
+  esac
+  list=$(gt_read "the API versions the cluster serves, by discovery" gt_kc "$kubeconfig" get --raw "$root") || return 1
+  # checking if the cluster serves the version at all, if not the kind isnt served, a group's list is an APIGroupList, the core's APIVersions
+  found=$(jq -r --arg gv "$gv" '(if .kind == "APIGroupList" then [.groups[]?.versions[]?.groupVersion] elif .kind == "APIVersions" then .versions
+    else error("not discovery") end) | index($gv) != null' <<<"$list" 2>/dev/null) || found=""
+  case $found in
+    true) ;;
+    false) echo false; return 0 ;;
+    *) say "couldnt read the cluster's discovery at $root, the answer isnt a list of versions"; return 1 ;;
+  esac
+  list=$(gt_read "the resources of $gv, by discovery" gt_kc "$kubeconfig" get --raw "$root/$gv") || return 1
+  # a subresource's name has a slash, like deployments/scale, and names its parent's kind or another, so only the resources themselves count
+  found=$(jq -r --arg k "$kind" 'if .kind == "APIResourceList" then [.resources[]? | select((.name // "") | contains("/") | not) | .kind] | index($k) != null
+    else error("not discovery") end' <<<"$list" 2>/dev/null) || found=""
+  case $found in
+    true | false) echo "$found" ;;
+    *) say "couldnt read the resources of $gv, the answer isnt a list of resources"; return 1 ;;
+  esac
 }
 
 # gt_versions takes a kubeconfig and prints the cluster's version and its load balancer controller's image tag as a JSON object, recorded with every fact
@@ -146,19 +194,30 @@ gt_object_json() { gt_read "$3 in $2" kubectl --kubeconfig "$1" --request-timeou
 # gt_lb_ready takes a Service or Ingress as JSON and succeeds when its status has an address
 gt_lb_ready() { jq -e '(.status.loadBalancer.ingress // []) | length > 0' >/dev/null <<<"$1" || { say "it has no load balancer address yet"; return 1; }; }
 
-# probe_kind_served takes a kubeconfig, namespace, object and the case's manifest and dry-runs the manifest server-side
+# probe_kind_served takes a kubeconfig, namespace, object and the case's manifest, and reads whether the cluster serves each kind of the manifest
 # the manifest is the source's, so on a target it shows whether the target's API serves the kind at all
+# the answer is the cluster's discovery, see gt_served, never an apply's error text, and a kind it serves is then dry-run server-side,
+# whose run, or a webhook's refusal, says the API server took the kind, any other failure is a dry-run that didnt run
 # a dry-run that didnt run keeps kubectl's output in a raw file and names it, since that output can hold the object's values
 probe_kind_served() {
-  local kubeconfig=$1 ns=$2 manifest=$4 out rc=0 keep
+  local kubeconfig=$1 ns=$2 manifest=$4 kinds gv kind served disc='[]' out rc=0 keep
+  kinds=$("$gt" kinds <"$manifest") && [[ -n $kinds ]] || { say "couldnt read the kinds of $manifest"; return 1; }
+  while IFS=$'\t' read -r gv kind; do
+    served=$(gt_served "$kubeconfig" "$gv" "$kind") || return 1
+    disc=$(jq -c --arg gv "$gv" --arg k "$kind" --argjson s "$served" '. + [{apiVersion: $gv, kind: $k, served: $s}]' <<<"$disc") || return 1
+  done <<<"$kinds"
+  # checking if discovery left a kind out, if so thats the answer, and theres nothing for a dry-run to say
+  if ! jq -e 'all(.served)' >/dev/null <<<"$disc"; then
+    jq -cn --argjson d "$disc" '{discovery: $d}'
+    return 0
+  fi
   out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" apply --dry-run=server -f "$manifest" 2>&1) || rc=$?
-  # a failure is an answer only when it says the kind isnt served or a webhook refused the object, any other is a dry-run that didnt run
-  ((rc == 0)) || [[ $out == *"no matches for kind"* || $out == *"ensure CRDs are installed first"* || ($out == *"admission webhook"* && $out == *"denied the request"*) ]] || {
+  ((rc == 0)) || [[ $out == *"admission webhook"* && $out == *"denied the request"* ]] || {
     keep=$(gt_raw dry-run) && printf '%s\n' "$out" >"$keep"
     say "couldnt dry-run the manifest on the cluster, kubectl exited $rc, its output is in ${keep:-no file}"
     return 1
   }
-  jq -cn --argjson rc "$rc" --arg out "$out" '{dry_run_exit: $rc, dry_run_output: $out}'
+  jq -cn --argjson d "$disc" --argjson rc "$rc" --arg out "$out" '{discovery: $d, dry_run_exit: $rc, dry_run_output: $out}'
 }
 
 # probe_finalizer takes a kubeconfig, namespace and object, deletes the object, waits 30 seconds and says whether it stayed

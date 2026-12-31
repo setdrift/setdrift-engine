@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -58,6 +60,7 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	known.Zones, known.ZonesRead = shape.AvailabilityZones, shape.Nodes > 0
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
+	known.LBCScheme = shape.LBCScheme
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
 	known.PodIdentity, known.StorageClasses = shape.PodIdentity, shape.StorageClasses
@@ -70,6 +73,10 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
+		return known, err
+	}
+	// invoking untrusted.Objects to put them through the redactor too, as the export's other objects are, its defined in internal/untrusted/untrusted.go
+	if err = untrusted.Objects(context.Background(), known.Held); err != nil {
 		return known, err
 	}
 	// invoking identityReports to read what each identity may do, from the export's platform/<cloud>/identities/, its defined below
@@ -211,6 +218,15 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	sh.MarkedRead = n.GetMarkedRead()
 	// invoking ingressesKnown for whether the capture read every Ingress, its defined below
 	sh.IngressesKnown = ingressesKnown(s)
+	var deploys []map[string]any
+	for _, r := range s.GetResources() {
+		var o map[string]any
+		if r.GetKind() == "Deployment" && json.Unmarshal([]byte(r.GetManifestJson()), &o) == nil {
+			deploys = append(deploys, o)
+		}
+	}
+	// invoking LBCScheme for the Load Balancer Controller's default scheme, its defined in pkg/capability/readers.go
+	sh.LBCScheme = capability.LBCScheme(deploys)
 	for _, r := range s.GetResources() {
 		// invoking schema.ParseGroupVersion for the resource's group, its defined in k8s.io/apimachinery
 		if gv, err := schema.ParseGroupVersion(r.GetApiVersion()); err == nil && ingressKind(gv.Group, r.GetKind()) {

@@ -112,7 +112,7 @@ func likelyCause(d verifyDocument) string {
 			who += " (" + d.Identity + ")"
 		}
 		// invoking refusals to say what was refused and how to fix it, its defined in verify.go
-		return fmt.Sprintf("%s could not check %s, which are not counted: %s.", who, text.Plural(nc, "resource", "resources"), refusals(r.NotChecked, d.Identity))
+		return fmt.Sprintf("%s could not check %s, which are not counted: %s.", who, text.Plural(nc, "resource", "resources"), refusals(r.NotChecked))
 	}
 	// checking each cause in turn, the first that fits is the answer
 	// most of them need at least half of the differences to share the cause
@@ -331,9 +331,12 @@ func notCheckedLines(group []verify.Diff) []string {
 			}
 		}
 		refused := "may not get"
-		// checking if it was patch that was refused, otherwise it was get
-		if d.Refused == verify.RefusedPatch {
+		// checking which was refused, patch, RBAC's escalation check, otherwise get
+		switch d.Refused {
+		case verify.RefusedPatch:
 			refused = "may not patch, for the dry-run"
+		case verify.RefusedEscalate:
+			refused = "would change, granting RBAC permissions these credentials don't hold"
 		}
 		k := key{ns, refused}
 		// checking if this pair is new, if so it takes its place in the order
@@ -415,7 +418,8 @@ func fileName(cluster string) string {
 // writeVerifyReport takes a run and writes it as <dir>/<time>-<cluster>-report.md and .json, and gives back the markdown file's path
 // reports show live field values, redacted as the export would be but read from the cluster, so theyre private to their owner
 // with ignore, when dir is the export's own verify/, a .gitignore keeps them out of the export's git repository
-func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) (string, error) {
+// hide hides the keys that look like secrets in each, as the command printing them does
+func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool, hide func([]byte) []byte) (string, error) {
 	// creating the directory readable by its owner only, since the reports hold live values
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -438,11 +442,11 @@ func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) 
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(base+".json", append(js, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(base+".json", hide(append(js, '\n')), 0o600); err != nil {
 		return "", err
 	}
 	// invoking verifyMarkdown to render the markdown report, its defined below
-	if err := os.WriteFile(base+".md", verifyMarkdown(d), 0o600); err != nil {
+	if err := os.WriteFile(base+".md", hide(verifyMarkdown(d)), 0o600); err != nil {
 		return "", err
 	}
 	return base + ".md", nil

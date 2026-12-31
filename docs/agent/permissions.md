@@ -2,8 +2,6 @@
 
 The agent reads, and never writes. It has no permission on Secrets, and stops if it gets one. This page lists what the chart grants, what the agent checks it can't do, and how to keep its RBAC and images in your own hands.
 
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
-
 | Part | What it does | Where |
 |---|---|---|
 | The ClusterRole | Grants `get`, `list` and `watch` on named groups and core resources, never Secrets | The chart, or [`deploy/agent/rbac.yaml`](../../deploy/agent/rbac.yaml) when you [apply it yourself](#apply-the-rbac-yourself) |
@@ -40,7 +38,7 @@ It never grants three groups, and the chart refuses them in `rbac.extraApiGroups
 A named list can miss a group. It can be a CRD installed after the chart, a group the chart couldn't look up because it was rendered without a cluster, or an API that isn't a CRD. So the agent checks when it starts and before every snapshot. It reads the groups the cluster serves, and asks the API server which ones it can't list across the cluster. Each snapshot names them in one `UNREAD_GROUPS` finding, with the command that grants them, and the agent logs it as `not read`.
 
 ```text
-the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 -n setdrift --reset-then-reuse-values. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
+the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
 ```
 
 Some types the agent doesn't read on purpose, and they aren't counted. These are Secrets, the three groups it never reads, the groups that only compute metrics live (`metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`), runtime state like Events and Leases, and the kinds your settings leave out. A core type it can't read shows only as a `LIST_FAILED` finding, since `rbac.extraApiGroups` can't add one.
@@ -65,7 +63,7 @@ Each aggregated group the agent can't read gets its own `UNREAD_AGGREGATED_GROUP
 To opt in, run the command from the finding. It sets the whole list, so it carries every group `rbac.extraApiGroups` holds now.
 
 ```sh
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values \
   --set-json 'rbac.extraApiGroups=["usage.acme.example.com"]'
 ```
@@ -94,16 +92,57 @@ A rule limited to some names counts the same as one without them. If the agent h
 Download the file from the release's tag, read it, and apply it. It grants `get`, `list` and `watch` only, and none on Secrets. Then install the chart with `rbac.create=false`, so the chart makes no RBAC of its own. The [Guarded install with your own bucket](install.md#guarded-install-with-your-own-bucket) does this, and it works with any install.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/rbac.yaml
 kubectl apply -f rbac.yaml
 ```
 
 The file is the chart's own ClusterRole for a release named `setdrift-agent` in `setdrift`, rendered without a cluster, so its custom resource groups are the common ones in [`rbac.renderedGroups`](settings.md#rbacrenderedgroups). Add your CRDs' groups to its second rule. A group it doesn't list shows in each snapshot's `UNREAD_GROUPS` finding, with the groups to add. Compare the file between releases before you apply a new one, since a change in it is a change in what the agent can read.
 
 ```sh
-diff <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.0/deploy/agent/rbac.yaml) \
-  <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml)
+diff <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml) \
+  <(curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/rbac.yaml)
 ```
+
+## Tokens and exec
+
+The chart makes two ValidatingAdmissionPolicies of its own, each with a binding that denies and `failurePolicy: Fail`, so an API server that can't run them refuses the request. They're named after the release and apply only in its namespace.
+
+| Policy | Refuses |
+|---|---|
+| `setdrift-agent-tokens` | A token for the agent's ServiceAccount from anyone but the kubelet, like `kubectl create token setdrift-agent`, and a legacy token Secret for it. A clone or snapshot of the claim that holds the agent's signing key. A pod or workload that runs as the agent's ServiceAccount, or mounts or reads that claim, the enrollment Secret or `s3.credentialsSecret`, unless it runs as the chart runs it (see below). A copy made with `kubectl debug --copy-to`, and a debug container from anyone outside a break-glass group, too |
+| `setdrift-agent-exec` | `kubectl exec`, `attach`, `port-forward` and `debug` in the agent's pod, and the collector's and the gatekeeper's in the guarded install, from anyone outside a break-glass group. The first three arrive as `CONNECT`, a debug container as an `UPDATE` of `pods/ephemeralcontainers` |
+
+Running as the chart runs it means it's the chart's Deployment, the agent's or the gatekeeper's, or a ReplicaSet or pod that Kubernetes' Deployment or ReplicaSet controller made from one. A pod or ReplicaSet you make yourself is refused, even with the agent's image. Every container, init container and debug container has these.
+
+- A SetDrift image repository, with the image's own command. No lifecycle hook, and no probe but the chart's own, so nothing runs another command in it. No `hostAliases` or `dnsConfig`.
+- Only the chart's environment and what the clouds' identity webhooks add, for IRSA, EKS Pod Identity and Azure Workload Identity. A variable that says where a token is read from or sent, like `AWS_CONTAINER_CREDENTIALS_FULL_URI` or `AZURE_AUTHORITY_HOST`, has the webhook's own value. So `AWS_ENDPOINT_URL_STS`, `HTTPS_PROXY`, `SSL_CERT_FILE` or `GCE_METADATA_HOST` can't send a token or a snapshot elsewhere. `envFrom` names only `s3.credentialsSecret`.
+- Only arguments the chart renders, each as `--flag=value`. Where a credential goes or is read from, like `--ingest-url`, `--s3-endpoint`, `--gate-address` or `--enrollment-token-file`, is what the chart renders.
+- Only `emptyDir`, ConfigMap, downward API, its own claim and Secrets, and projected tokens for its own audiences (`setdrift-gatekeeper`, `sts.amazonaws.com`, `pods.eks.amazonaws.com` and `api://AzureADTokenExchange`).
+
+The kubelet gets each pod's token for itself, as `system:node:<node>`, so SetDrift's pods still start. A sidecar injector, like a service mesh's, can't add a container to the agent's pod, so keep it out of the release's namespace. The exec policy knows SetDrift's pods by the names their Deployments give them, like `setdrift-agent-5d66db6984-wh85j`, so another pod in a namespace you share isn't covered. A release name longer than 46 letters is matched by its start, since Kubernetes cuts those pods' names.
+
+### Break-glass
+
+A member of a group in [`accessPolicies.breakGlassGroups`](settings.md#accesspoliciesbreakglassgroups), `setdrift:break-glass` by default, can still exec into SetDrift's pods. Reach it through impersonation, which needs `impersonate` on your user and on the group. Where the API server's audit log is on, it records each use under your own name.
+
+```sh
+kubectl -n setdrift exec deploy/setdrift-agent --as=$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}') \
+  --as-group=setdrift:break-glass -- /usr/bin/setdrift-agent --help
+```
+
+### What they can't reach
+
+| Path | Why |
+|---|---|
+| Impersonating the agent, with `impersonate` on its ServiceAccount or on the user `system:serviceaccount:setdrift:setdrift-agent` | The API server acts as the agent before admission sees the request. Grant `impersonate` only to cluster admins |
+| `nodes/proxy`, the kubelet's API | It execs into any pod on the node without the API server. The agent's own check refuses it for the agent. Grant it to no one else who doesn't need it |
+| The cloud's access to a node, like SSH, AWS Systems Manager, `az vmss run-command` or GKE's node SSH | It runs on the node, outside Kubernetes |
+| A pod that mounts the node's disk, with `hostPath` | It reads any volume on the node. Refuse it with Pod Security admission's `baseline` level on the namespace |
+| Changing the Secrets or ConfigMaps the pods read, like the gatekeeper's signing keys or `s3.credentialsSecret` | It needs `update` on them, which you grant. Keep it to cluster admins |
+| Deleting or changing the policies | A cluster admin can. Keep `validatingadmissionpolicies` writes to cluster admins |
+| Kubernetes older than 1.30 | ValidatingAdmissionPolicy is v1 from 1.30. On an older cluster the chart installs without them and its notes say so |
+
+Turn them off with [`accessPolicies.enabled=false`](settings.md#accesspoliciesenabled).
 
 ## Admission policy
 
@@ -117,8 +156,8 @@ The sample holds two ValidatingAdmissionPolicies, each with a binding that denie
 Download it, replace the zero digest in `approved` with the image digest you install, and apply it.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/admission-policy.yaml
-sed -i.bak "s/sha256:0\{64\}/sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00/" admission-policy.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/admission-policy.yaml
+sed -i.bak "s/sha256:0\{64\}/sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4/" admission-policy.yaml
 kubectl apply -f admission-policy.yaml
 ```
 

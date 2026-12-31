@@ -57,7 +57,7 @@ func zoneClassParams(r *Result, name string) map[string]any {
 
 // withAKSRedundant gives back the capability map with AKS's disk tiers given the ZRS classes round 9 wrote, which take no IOPS and have no baseline in the data
 func withAKSRedundant(t *testing.T) *capability.Map {
-	m := load(t)
+	m := own(t)
 	st := m.For(platform.AKS).Translate.Storage
 	for i := range st {
 		switch st[i].Tier {
@@ -169,7 +169,7 @@ func TestSourceFloorRedundantGuard(t *testing.T) {
 	// without the performance in the data, or with a baseline below the source's, like a small Standard SSD disk's 500 IOPS and 60 MB/s
 	var low []*capability.Map
 	for _, pf := range []*capability.Performance{nil, {BaseIOPS: 500, BaseThroughput: 60}} {
-		m := load(t)
+		m := own(t)
 		st := m.For(platform.GKE).Translate.Storage
 		for i := range st {
 			st[i].RedundantPerformance = pf
@@ -253,7 +253,7 @@ func TestHoldsFloor(t *testing.T) {
 // check that source-floor raises the tier, or asks, when the target's class can't take or give the baseline a source disk got with nothing set
 // no table has such a pair today, so EKS's gp3 is made to take no throughput: a GKE Hyperdisk Balanced class's 140 MiB/s baseline is then more than gp3's 125, and nothing it writes can set it
 func TestFloorTierBaseline(t *testing.T) {
-	m := load(t)
+	m := own(t)
 	st := m.For(platform.EKS).Translate.Storage
 	for i := range st {
 		if st[i].Performance != nil {
@@ -340,7 +340,7 @@ func TestFloorEdges(t *testing.T) {
 		tiers []string
 		asks  bool
 	}{{[]string{"general-ssd"}, false}, {[]string{"general-ssd", "premium-ssd", "extreme"}, true}} {
-		m := load(t)
+		m := own(t)
 		st := m.For(platform.EKS).Translate.Storage
 		for i := range st {
 			if slices.Contains(c.tiers, st[i].Tier) {

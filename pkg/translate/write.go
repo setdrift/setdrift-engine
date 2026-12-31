@@ -182,7 +182,8 @@ func plainYAMLError(err error) string {
 }
 
 // WriteDecisions takes a directory and the decisions and writes the decisions file in it, with a header saying how to use it
-func WriteDecisions(dir string, ds []Decision) error {
+// every key that looks like a secret in what is written as its stand-in, by hide, a nil hide hides none
+func WriteDecisions(dir string, ds []Decision, hide *redact.KeyHider) error {
 	// invoking noLinkedDir to refuse a link where the translation goes, its defined below
 	if err := noLinkedDir(dir); err != nil {
 		return err
@@ -198,7 +199,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 		entry := []struct {
 			k string
 			v any
-		}{{"feature", d.Feature}, {"what", d.What}, {"options", d.Options}, {"default", d.Default}, {"previous", d.Previous}, {"choose", d.Choose}, {"basis", d.Basis}}
+		}{{"feature", d.Feature}, {"what", hide.Hide(d.What)}, {"options", d.Options}, {"default", d.Default}, {"previous", d.Previous}, {"choose", d.Choose}, {"basis", d.Basis}}
 		// going through the keys, each written as its own YAML
 		for i, kv := range entry {
 			// checking if its an optional key with no value, if so its left out of the entry
@@ -227,7 +228,16 @@ func WriteDecisions(dir string, ds []Decision) error {
 		"# is one; with no default, translate stops until you choose. basis records what\n" +
 		"# each was decided on: when the source changes under your choice, translate asks\n" +
 		"# again, with your earlier choice in previous.\n"
+	// invoking writeFile to write it, its defined below
+	// only what is hidden, the text for the person choosing, translate reads feature, choose and basis back, so theyre kept as written
 	return writeFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...))
+}
+
+// writeText takes a KeyHider, a path and a text for people or tools and writes it with every key that looks like a secret as its stand-in, nil hides none
+// a manifest or a patch, which carries the keys to the cluster, is written with os.WriteFile
+func writeText(hide *redact.KeyHider, path string, b []byte) error {
+	// invoking HideBytes to hide the keys, its defined in pkg/redact/keyhider.go
+	return writeFile(path, hide.HideBytes(b))
 }
 
 // noLinkedDir takes the translation's directory and refuses it, or translations/ above it, as a link
@@ -394,18 +404,19 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err != nil {
 		return err
 	}
+	// invoking writeFile to write the stamp as it is, verify and diff read it back and it holds no object's keys, its defined above
 	if err := writeFile(filepath.Join(dir, StampFile), sb); err != nil {
 		return err
 	}
 	// invoking readme to write what the translation changed and what to do, its defined below
-	if err := writeFile(filepath.Join(dir, "README.md"), []byte(readme(r))); err != nil {
+	if err := writeText(r.Hide, filepath.Join(dir, "README.md"), []byte(readme(r))); err != nil {
 		return err
 	}
-	// invoking restore to write the cross-cloud RESTORE.md, its defined in restore.go
-	if err := writeFile(filepath.Join(dir, "RESTORE.md"), []byte(restore(r, ri))); err != nil {
+	// invoking restore to write the cross-cloud RESTORE.md, its defined in restore.go, HideMarkdown keeps its commands and paths as they are on disk, its defined in pkg/redact/keyhider.go
+	if err := writeFile(filepath.Join(dir, "RESTORE.md"), []byte(r.Hide.HideMarkdown(restore(r, ri)))); err != nil {
 		return err
 	}
-	return WriteDecisions(dir, r.Decisions)
+	return WriteDecisions(dir, r.Decisions, r.Hide)
 }
 
 // patchEntry takes a patch and writes it as a kustomize patches entry, a JSON patch on its target, or a strategic merge patch deleting it
@@ -663,6 +674,7 @@ func writeIdentities(dir string, eqs []identity.Equivalent) error {
 		if err := os.MkdirAll(idDir, 0o750); err != nil {
 			return err
 		}
+		// invoking writeFile to write the template as it is, its statements are the cloud's and hold no object's keys, its defined above
 		if err := writeFile(filepath.Join(idDir, name), b); err != nil {
 			return err
 		}

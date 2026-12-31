@@ -64,8 +64,8 @@ func TestQuotedURL(t *testing.T) {
 			if strings.Contains(out, "vL9") || strings.Contains(out, "Z7mK2") {
 				t.Errorf("credential survived: %q", out)
 			}
-			if !strings.Contains(out, Placeholder) || !strings.HasPrefix(out, "name: shop\n") || !strings.HasSuffix(out, "\ninterval: 5m") {
-				t.Errorf("scrub = %q, want only the url line changed", out)
+			if out != Placeholder {
+				t.Errorf("scrub = %q, want the value replaced whole", out)
 			}
 			if strings.Contains(out, Placeholder+"@") || strings.Contains(out, Placeholder+"%40") {
 				t.Errorf("scrub = %q, a host follows the placeholder", out)

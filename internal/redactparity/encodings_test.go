@@ -10,11 +10,18 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	crand "crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -387,26 +394,24 @@ func TestLargeInflateKept(t *testing.T) {
 	}
 }
 
-// check that ordinary large ConfigMaps pass the pipeline and the gatekeeper with nothing redacted: a trust bundle of 3000 lines copied into 60 namespaces, dashboards of JSON, digests one per line and a large binaryData file
+// check that ordinary large ConfigMaps pass the pipeline and the gatekeeper with nothing redacted: a trust bundle of 300 certificates copied into 60 namespaces, dashboards of JSON, digests one per line and a large binaryData file
 func TestOrdinaryLargeConfigMapsKept(t *testing.T) {
 	testguard.Heavy(t)
 	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 59))
 	now := time.Now()
 	var bundle strings.Builder
-	raw := make([]byte, 1100)
-	for range 3000 / 20 {
-		for j := range raw {
-			raw[j] = byte(r.Uint32())
+	// real certificates, since a block kept as a certificate must parse as one, 300 of about 10 lines each
+	for i := range 300 {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+		if err != nil {
+			t.Fatal(err)
 		}
-		// a certificate is DER, which starts 30 82, wrapped at 64 columns
-		raw[0], raw[1] = 0x30, 0x82
-		bundle.WriteString("-----BEGIN CERTIFICATE-----\n")
-		e := b64(raw)
-		for len(e) > 64 {
-			bundle.WriteString(e[:64] + "\n")
-			e = e[64:]
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(int64(i + 1)), Subject: pkix.Name{CommonName: fmt.Sprintf("shop-ca-%d", i)}, NotBefore: now, NotAfter: now.Add(time.Hour)}
+		der, err := x509.CreateCertificate(crand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		bundle.WriteString(e + "\n-----END CERTIFICATE-----\n")
+		bundle.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 	}
 	var dashboard strings.Builder
 	dashboard.WriteString(`{"panels":[`)

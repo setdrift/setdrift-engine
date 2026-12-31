@@ -18,7 +18,9 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -44,7 +46,7 @@ func newTranslateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "translate <path-to-export> --to <platform>",
 		Short: "Write an export's set for another platform",
-		Long: "Writes the export's generic set for another platform, like an EKS export for GKE, as an overlay at that platform's directory (platform/gcp/gke): " +
+		Long: "Writes the export's generic set for another platform, like an EKS export for GKE, as an overlay in translations/<code>, like translations/te2g for EKS to GKE: " +
 			"storage classes, load balancers and node placement are rewritten for it, and what has no 1:1 equivalent is a decision in translate-decisions.yaml.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -63,7 +65,7 @@ func newTranslateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.unmatched, "unmatched", "", "one choice for every undecided feature with no 1:1 equivalent: keep-source or leave-out")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"choose accept-unenforced for the export's NetworkPolicies, so setdrift verify passes on a target that doesn't enforce them (for an emergency; recorded in translate-decisions.yaml)")
-	cmd.Flags().StringVar(&o.mode, "mode", translate.ModeMatch, "what the translation does with what the target profile leaves unsaid: match, the closest the target has, as before; target-defaults, the target's own defaults; or source-floor, never below what the source had")
+	cmd.Flags().StringVar(&o.mode, "mode", translate.ModeMatch, "what the translation does with what the target profile leaves unsaid: match (the default), the closest the target has; target-defaults, the target's own defaults; or source-floor, never below what the source had")
 	cmd.Flags().StringVar(&o.profile, "target-profile", "", "a target profile, the file that says what the target cluster is; its platform is the target when --to isn't given (copied into the translation with its hash)")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
 	cmd.Flags().SetNormalizeFunc(acceptSingular)
@@ -96,6 +98,14 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	// invoking translate.FromExport to read the export and work out the translation with the choices the flags make, its defined in pkg/translate/export.go
 	r, in, err := translate.FromExport(root, to, translate.Options{Mode: o.mode, Profile: prof, Unmatched: o.unmatched, AcceptUnenforced: o.acceptUnenforced, Map: m})
+	// checking if the export was read, if so everything printed from now on shows its keys that look like secrets as their stand-ins, hideOutput is defined in hidekeys.go
+	// an export that couldnt be read whole still gets its keys hidden in the error, with the hider verify reads it with
+	// invoking kustomize.ExportHider, its defined in pkg/emit/kustomize/hidekeys.go
+	if in != nil {
+		hideOutput(cmd, in.Hide)
+	} else if err != nil {
+		hideOutput(cmd, kustomize.ExportHider(root))
+	}
 	// checking if a flag had nothing to act on, if so its said on stderr, also when the translation then failed
 	if in != nil {
 		for _, w := range in.Warnings {
@@ -112,7 +122,7 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	// checking if any feature still has no choice and no default, if so translate stops and writes the decisions for the user to fill in
 	if und := r.Undecided(); len(und) > 0 {
 		// invoking askDecisions to write the file and say what needs choosing, its defined below
-		return askDecisions(cmd.OutOrStdout(), outDir, tgt.Name, r.Decisions, und)
+		return askDecisions(cmd.OutOrStdout(), outDir, tgt.Name, r.Decisions, und, r.Hide)
 	}
 	// checking if earlier decisions name what the export no longer has, if so theyre dropped and said
 	if len(r.Stale) > 0 {
@@ -179,9 +189,10 @@ func (o *translateOptions) checkSource(dir string, to platform.Distribution) err
 
 // askDecisions takes the overlay's directory, the target's name, every decision and the undecided ones, writes the decisions file and says what needs choosing
 // it gives back the terminal error translate stops with
-func askDecisions(w io.Writer, outDir, target string, decisions, und []translate.Decision) error {
+// hide shows each key that looks like a secret as its stand-in in the file
+func askDecisions(w io.Writer, outDir, target string, decisions, und []translate.Decision, hide *redact.KeyHider) error {
 	// invoking translate.WriteDecisions to write the file the user fills in, its defined in pkg/translate/write.go
-	if err := translate.WriteDecisions(outDir, decisions); err != nil {
+	if err := translate.WriteDecisions(outDir, decisions, hide); err != nil {
 		return err
 	}
 	var fresh, again []translate.Decision

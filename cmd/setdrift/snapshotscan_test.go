@@ -5,7 +5,9 @@ package main
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,14 +20,65 @@ import (
 )
 
 // check that an export this version wrote scans clean, the golden secrets case has a credential in a ConfigMap already replaced
+// testdata/cleankind is an export this version wrote of a kind cluster, with its snapshot, .pb and .json, and a translation for EKS in it, so the ids and names SetDrift writes are read too
 func TestSnapshotScanCleanExport(t *testing.T) {
-	_, stderr, err := runCmd(t, "snapshot", "scan", "../../testdata/corpus/secrets/expected")
-	// checking if it found nothing and said so, the export's README.md and RESTORE.md are skipped, so it speaks for what was read only
-	if err != nil {
-		t.Fatalf("scan: %v, stderr %s", err, stderr)
+	if m, _ := filepath.Glob("testdata/cleankind/snapshots/*"); len(m) != 2 {
+		t.Fatalf("testdata/cleankind snapshots %v, want a .pb and a .json", m)
 	}
-	if !strings.Contains(stderr, "nothing found in what was read. 2 paths skipped") || strings.Contains(stderr, "no value looks like a credential") {
-		t.Errorf("stderr = %q", stderr)
+	for _, dir := range []string{"../../testdata/corpus/secrets/expected", "testdata/cleankind"} {
+		_, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		// checking if it found nothing and said so, the export's README.md and RESTORE.md are skipped, so it speaks for what was read only
+		if err != nil {
+			t.Fatalf("%s: scan: %v, stderr %s", dir, err, stderr)
+		}
+		if !strings.Contains(stderr, "nothing found in what was read. 2 paths skipped") || strings.Contains(stderr, "no value looks like a credential") {
+			t.Errorf("%s: stderr = %q", dir, stderr)
+		}
+	}
+}
+
+// check that the fields SetDrift fills in itself in .setdrift-export, a snapshot's random id, its file name, the kube-system uid and the version, aren't read as credentials, for many ids, as export writes them
+// and that a credential put in one of them by hand, or under another key, is still listed
+func TestSnapshotScanOwnFields(t *testing.T) {
+	// a fixed seed, so the ids are the same on every run
+	rng := rand.New(rand.NewPCG(1, 2))
+	hexOf := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = "0123456789abcdef"[rng.IntN(16)]
+		}
+		return string(b)
+	}
+	info := func(id, snapshot, extra string) string {
+		return "# Written by setdrift export and read by setdrift verify: the cluster this\n# export came from. Not a Kubernetes manifest.\ncluster: shop\n" +
+			"exportedAt: \"2026-12-31T05:22:29Z\"\nkubeSystemUID: " + hexOf(8) + "-" + hexOf(4) + "-4" + hexOf(3) + "-a" + hexOf(3) + "-" + hexOf(12) + "\n" +
+			"movedSecrets: []\nsetdriftVersion: v0.7.1-0.20261231050737-" + hexOf(12) + "\nsnapshot: " + snapshot + "\nsnapshotId: " + id + "\n" + extra
+	}
+	dir := t.TempDir()
+	files := map[string]string{}
+	// 200 exports' files, about 1 in 5 of these ids read as random-looking without ownFields
+	for i := range 200 {
+		id := hexOf(32)
+		files[fmt.Sprintf("%03d/.setdrift-export", i)] = info(id, "2026-12-31T052229Z-shop-303-"+id[:4]+".pb", "")
+	}
+	writeFiles(t, dir, files)
+	_, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err != nil || !strings.Contains(stderr, "200 files scanned, no value looks like a credential") {
+		t.Fatalf("err = %v, stderr %s; want 200 files of SetDrift's own fields clean", err, stderr)
+	}
+	token := "ghp_" + "Zq8xR4mT2vB7nK1pW9sL3dF6hJ0cY5aE8uQi"
+	id := hexOf(32)
+	for name, body := range map[string]string{
+		"a token as the id":            info(token, "2026-12-31T052229Z-shop-303-"+id[:4]+".pb", ""),
+		"a token in the snapshot name": info(id, "2026-12-31T052229Z-"+token+"-303-"+id[:4]+".pb", ""),
+		"a password under another key": info(id, "2026-12-31T052229Z-shop-303-"+id[:4]+".pb", "password: Hunter2Hunter2\n"),
+		"a token in the version":       strings.Replace(info(id, "2026-12-31T052229Z-shop-303-"+id[:4]+".pb", ""), "setdriftVersion: v0.7.1-", "setdriftVersion: v0.7.1-"+token+"-", 1),
+	} {
+		d := t.TempDir()
+		writeFiles(t, d, map[string]string{".setdrift-export": body})
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", d)
+		wantExit1(t, name, err)
+		noneOf(t, name, stdout+stderr, token, "Hunter2Hunter2")
 	}
 }
 
@@ -370,7 +423,8 @@ func TestSnapshotScanAliasKeyTypes(t *testing.T) {
 			t.Errorf("%s: err = %v, stderr = %q, want a merge that hides a value", name, err, stderr)
 			continue
 		}
-		out := stdout + stderr + err.Error()
+		// leaving out the temp folder's path, its random number can hold 8080 or true
+		out := strings.ReplaceAll(stdout+stderr+err.Error(), dir, "")
 		if strings.Contains(out, "Hunter2") || strings.Contains(out, "DB_PASS") || strings.Contains(out, "8080") || strings.Contains(out, "true") {
 			t.Errorf("%s: err = %v, printed a key or value", name, err)
 		}

@@ -15,6 +15,9 @@ use.
 | [fixture-cloud.sh](fixture-cloud.sh) | The cloud sweep of a fixture run: finds, deletes and lists again the load balancers, addresses, disks and snapshots the cluster made for the run, by the run's tags |
 | [fixture-azure.sh](fixture-azure.sh), [fixture-aws.sh](fixture-aws.sh), [fixture-gcp.sh](fixture-gcp.sh) | Each cloud's steps of a fixture run: sign-in, the test identity `--cloud` reads, its checks and its removal |
 | [fixture-test.sh](fixture-test.sh) | Tests fixture-lib.sh and fixture-cloud.sh without a cluster or a cloud |
+| [footprint-watch.sh](footprint-watch.sh), [footprint-watch.py](footprint-watch.py), [footprint-kind.sh](footprint-kind.sh) | SetDrift's footprint over a fixture or kind.sh run, and what its CronJobs leave behind. See [Release checks](#release-checks) |
+| [footprint-watch-test.sh](footprint-watch-test.sh) | Tests footprint-watch.sh and footprint-watch.py with a stand-in `kubectl` |
+| [values-cloud.sh](values-cloud.sh), [values-cloud-test.sh](values-cloud-test.sh) | The bad target profile values on a fixture run, and their test with a stand-in `kubectl` |
 | [eks-cluster.yaml](eks-cluster.yaml) | The cluster stack: VPC, cluster and node roles, metrics-server, and access entries for an admin, a cluster-wide reader and a one-namespace reader, plus a Pod Identity role for External Secrets Operator |
 | [reaper.yaml](reaper.yaml) | Deployed once per account and region. A Lambda that runs every 15 minutes, deletes cluster stacks idle past `IdleMinutes`, and cleans up what the cluster's controllers left outside CloudFormation (load balancers, security groups, network interfaces, EBS volumes, test secrets) |
 | [cluster.sh](cluster.sh) | Creates, waits for, keeps alive and tears down the cluster |
@@ -29,6 +32,7 @@ use.
 | [footprint-test.sh](footprint-test.sh) | The footprint on a one-node kind cluster, `footprint-test.sh`: metrics-server, the Guarded install from the released images by digest against a stand-in ingest, four minutes of sampling, then checks of `footprint.json`. The cluster is deleted however the run ends |
 | [footprint-unit-test.sh](footprint-unit-test.sh) | Tests footprint.sh and its budget without a cluster, with a stand-in `kubectl` |
 | [preflight.sh](preflight.sh) | The free checks before any run spends anything, `preflight.sh aks\|gke\|eks\|all` |
+| [sizing.sh](sizing.sh) | The chart's limits on a one-node kind cluster, `sizing.sh`: the 10k mix of [sizing/mix.py](sizing/mix.py), the collector and gatekeeper (or `SIZING_TOPOLOGY=single`, the agent alone) under each `SIZING_CONFIGS` limit, 3 fresh snapshots each, with time to send, peak memory and CPU throttling. The method and the last results are in [sizing/README.md](sizing/README.md). No cloud is called, and the cluster is deleted however the run ends |
 | [selfcheck.sh](selfcheck.sh) | The agent's permission self-check on a one-node kind cluster: the chart's RBAC passes, and a Role granting one Secret by name or a binding to update Deployments is refused |
 | [helm-postrender.sh](helm-postrender.sh) | The Helm post-renderer on a one-node kind cluster, `HELM3=<helm 3 binary> helm-postrender.sh`: Helm 3 runs `postrender.sh`, Helm 4 the plugin from its folder and from its archive, and every object of a small chart must carry `setdrift.io/chart-repo`. Each Helm gets its own plugin folder, and the cluster is deleted however the run ends |
 | [inject-webhooks.sh](inject-webhooks.sh) | The cloud identity webhooks on a one-node kind cluster, `inject-webhooks.sh`: the real amazon-eks-pod-identity-webhook (IRSA, EKS Pod Identity and its workload identity socket) and the azure-workload-identity webhook mutate bare Pods made by `kubectl create`, `kubectl apply --server-side` and `helm install`, and each Pod's export must have none of what they added, keep what the user set, and carry its info finding. It writes which field manager owns each field to `managers.txt` in the run's folder. `AZWI_VERSION` picks the Azure chart (default 1.5.1, what AKS runs). No cloud is called, and the cluster is deleted however the run ends |
@@ -148,6 +152,16 @@ a read.
 | `E2E_FINDINGS` | `auto` | `auto` runs the findings check when the token and cluster name are set and notes it skipped otherwise, `require` fails a run that can't check, `off` skips it |
 | `E2E_FINDINGS_SECONDS` | 1800 | How long to wait for the agent's snapshot, then for the findings to close |
 | `FIXTURE_AGENT_NAMESPACE` | `setdrift` | Where the fixture's agent runs; its log says when it sent a snapshot |
+
+## Release checks
+
+Three checks run on every fixture run, so on all three clouds.
+
+- **Footprint.** From the fixture being ready until the cleanup, SetDrift's pods are sampled every 30 seconds, `E2E_FOOTPRINT_EVERY`. `footprint.json` in the run's folder and a table in its output give, per SetDrift container, CPU and memory (median and peak), requests, limits and image size, and per namespace its pod count and total use. It measures, and fails a run only when a container is missing a CPU or memory request or limit, goes over a limit, is OOMKilled or couldn't be measured. Usage comes from metrics-server, else the kubelet's stats. `E2E_FOOTPRINT=off` skips it.
+- **CronJob leftovers.** Part of the check that nothing of a run is left. Nothing a CronJob made stays in the run's namespaces, and SetDrift's own CronJobs keep no more Jobs than their history limits, none past its TTL, and no Pod or ConfigMap that outlived its Job. `deploy/agent/jobs_test.go` holds the chart to the limits and TTL with no cluster.
+- **Bad user values.** See [groundtruth/README.md](groundtruth/README.md#bad-user-values). `E2E_VALUES=off` skips them.
+
+`kind.sh` measures the footprint too: after its export it builds the agent's image, installs the chart writing to a directory in the pod, and checks the uninstall leaves none of its Jobs or Pods.
 
 ## How a run works
 

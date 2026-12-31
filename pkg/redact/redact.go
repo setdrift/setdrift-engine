@@ -38,6 +38,8 @@ func (SecretRedactor) Name() string { return "redact" }
 // Process takes the collected objects and drops the secret values in each one, in place, as the resource.Stage interface asks
 // Secrets get their data and stringData replaced and their annotations searched, every other kind goes through redactEmbedded
 func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+	// invoking BeginRun, so the words judged are kept for this run alone, its defined in runcache.go
+	defer BeginRun()()
 	// going through every object, the secret values are gone from each before the next stage sees it
 	for _, o := range objs {
 		// invoking Object to drop its values, unless the collector already did as it read the object, its defined below

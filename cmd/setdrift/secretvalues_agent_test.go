@@ -142,12 +142,12 @@ func TestNoSecretValueSurvivesAgentWire(t *testing.T) {
 	checkSecretForms(t, append(forms, "acme-token"), "the agent's log", logs.String())
 }
 
-// check the check, a secret value planted where redaction doesnt look, a ConfigMap, is found in the agent's compressed output
+// check the check, a secret value planted where redaction doesnt look, a word in a ConfigMap's prose, a whole value of its length reads as a token and is hidden, is found in the agent's compressed output
 // without this, a check that couldnt see into the zstd files would pass whatever they held
 func TestSecretCheckSeesAgentLeak(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
 	forms := writeSecretFixture(t, in)
-	leak := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: leak, namespace: shop}\ndata: {pasted: " + secretValues[0] + "}\n"
+	leak := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: leak, namespace: shop}\ndata: {pasted: see " + secretValues[0] + " docs}\n"
 	if err := os.WriteFile(filepath.Join(in, "leak.yaml"), []byte(leak), 0o600); err != nil {
 		t.Fatal(err)
 	}

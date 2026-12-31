@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -33,6 +34,7 @@ import (
 	yamlv2 "sigs.k8s.io/yaml/goyaml.v2"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -121,6 +123,18 @@ type scanOut struct {
 	unread map[string]bool
 	// read is what the text being read may inflate, one Reading for each block of text, as for one object, see reading below
 	read *redact.Reading
+	// deadline is when the file being read runs out of its budget, untrusted.Budget, its defined in internal/untrusted/untrusted.go, and spentAt tells it did
+	deadline time.Time
+	spentAt  bool
+}
+
+// spent tells if the file being read ran past its budget, once it has, nothing more in the file is judged and the file is said not to be checked whole
+// its checked before each object and line, so a file crafted to be slow to judge ends as one that couldnt be checked, never as clean
+func (o *scanOut) spent() bool {
+	if !o.spentAt && !o.deadline.IsZero() && time.Now().After(o.deadline) {
+		o.spentAt = true
+	}
+	return o.spentAt
 }
 
 // reading gives the text read from here a Reading of its own, as an object gets, and gives back what puts the one before back
@@ -196,10 +210,46 @@ func scanPaths(paths []string) *scanRun {
 		case fi.Mode().IsRegular():
 			sc.file(root, true)
 		default:
-			sc.errs = append(sc.errs, fmt.Errorf("%s: isn't a file or directory, so it wasn't scanned", root))
+			sc.errs = append(sc.errs, fmt.Errorf("%s: isn't a file or directory, so it wasn't scanned", shownPath(root)))
 		}
 	}
+	// invoking hidePaths so a path an error from the file system quotes is shown as SafePath gives it, its defined below
+	for i, err := range sc.errs {
+		sc.errs[i] = hidePaths(err)
+	}
 	return sc
+}
+
+// shownPath takes a path and gives it back for showing, each file or directory name in it that holds a credential replaced by redact.Placeholder
+// each name is judged on its own by redact.HasCredential, its defined in pkg/redact/embedded.go, unmistakable credentials only, so a temporary directory's random name is still shown
+func shownPath(p string) string {
+	parts := strings.Split(p, string(filepath.Separator))
+	for i, part := range parts {
+		if redact.HasCredential(part) {
+			parts[i] = redact.Placeholder
+		}
+	}
+	return strings.Join(parts, string(filepath.Separator))
+}
+
+// hidePaths takes an error and gives it back with each name that looks like a credential hidden in every path its text quotes, as a file's name can hold one
+// every path error and link error in the chain is covered, as the whole text is judged a word at a time, not one error's fields
+func hidePaths(err error) error {
+	// invoking redact.ScrubHiding for the text printError prints with each path's names hidden before its made safe, and the whole hidden again for what Scrub gives in its own form, its defined in pkg/redact/errtext.go
+	msg := hideNames(redact.ScrubHiding(err, hideNames))
+	// checking if no name was hidden, if so the error stays as it is, with all it unwraps to
+	if msg == redact.Scrub(err) {
+		return err
+	}
+	return &keyHiddenError{msg: msg}
+}
+
+// word is a run of text without spaces, each judged as a path by shownPath
+var word = regexp.MustCompile(`\S+`)
+
+// hideNames takes text and gives it back with each name in a path that holds a credential replaced by redact.Placeholder, invoking shownPath on each word, its defined above
+func hideNames(s string) string {
+	return word.ReplaceAllStringFunc(s, shownPath)
 }
 
 // walk takes a directory and scans everything under it, a link to a directory is followed unless that directory was walked already, which ends a loop
@@ -211,7 +261,7 @@ func (sc *scanRun) walk(dir string) {
 		resolved, err = filepath.Abs(resolved)
 	}
 	if err != nil {
-		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", dir, err))
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", shownPath(dir), err))
 		return
 	}
 	// checking if its been walked already, through a link or as another path given, if so its files were scanned there
@@ -229,7 +279,7 @@ func (sc *scanRun) walk(dir string) {
 		// checking what the entry is, a link is followed to what it points at, a link to nothing is an error
 		fi, err := os.Stat(p)
 		if err != nil {
-			sc.errs = append(sc.errs, fmt.Errorf("%s: can't be read, so it wasn't scanned: %w", p, errors.Unwrap(err)))
+			sc.errs = append(sc.errs, fmt.Errorf("%s: can't be read, so it wasn't scanned: %w", shownPath(p), errors.Unwrap(err)))
 			continue
 		}
 		switch {
@@ -248,7 +298,7 @@ func (sc *scanRun) walk(dir string) {
 
 // skip takes a path under a directory that isnt read and why, and lists it as not scanned
 func (sc *scanRun) skip(p, why string) {
-	sc.skipped = append(sc.skipped, p+" ("+why+")")
+	sc.skipped = append(sc.skipped, shownPath(p)+" ("+why+")")
 }
 
 // file takes a file and whether it was named on its own, and scans it
@@ -258,31 +308,39 @@ func (sc *scanRun) file(p string, named bool) {
 	// a file that doesnt parse is an error, and the hits its lines gave as text are listed too
 	// a file, document or manifest too big to parse is read as text and listed as not read whole under a directory, an error named on its own
 	sc.out.unread = nil
+	// starting the file's budget, its defined in internal/untrusted/untrusted.go
+	sc.out.deadline, sc.out.spentAt = time.Now().Add(untrusted.Budget), false
 	why, bigDocs, err := scanFile(&sc.out, p)
+	// sp is the path as its shown, a run of it that looks like a credential hidden, invoking redact.SafePath, its defined in pkg/redact/label.go
+	sp := shownPath(p)
+	// checking if the budget ran out, if so its an error whether the file was named or under a directory, so the run never calls it clean
+	if sc.out.spentAt {
+		sc.errs = append(sc.errs, fmt.Errorf("%s: checking it took longer than %s, so what came after wasn't checked and could hold a credential (it may be crafted to be slow to read)", sp, untrusted.Budget))
+	}
 	// each way the detector's limits cut the file is listed as a part too big to parse is
 	for _, r := range slices.Sorted(maps.Keys(sc.out.unread)) {
 		bigDocs = append(bigDocs, "holds "+r+", so it wasn't read whole")
 	}
 	for _, d := range bigDocs {
 		if named {
-			sc.errs = append(sc.errs, fmt.Errorf("%s: %s", p, d))
+			sc.errs = append(sc.errs, fmt.Errorf("%s: %s", sp, d))
 		} else {
-			sc.textOnly = append(sc.textOnly, p+" ("+d+")")
+			sc.textOnly = append(sc.textOnly, sp+" ("+d+")")
 		}
 	}
 	switch {
 	case err != nil:
-		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", p, err))
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", sp, err))
 	case why == "":
 		sc.files++
 	case named && strings.Contains(why, notParsed):
-		sc.errs = append(sc.errs, fmt.Errorf("%s: %s", p, why))
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %s", sp, why))
 	case strings.Contains(why, notParsed):
-		sc.textOnly = append(sc.textOnly, p+" ("+why+")")
+		sc.textOnly = append(sc.textOnly, sp+" ("+why+")")
 	case named && strings.HasPrefix(why, "over "):
-		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads a file up to %s, and only text over %s", p, why, mib(snapshotCap), mib(textCap)))
+		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads a file up to %s, and only text over %s", sp, why, mib(snapshotCap), mib(textCap)))
 	case named:
-		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads manifests, snapshots and other text files", p, why))
+		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads manifests, snapshots and other text files", sp, why))
 	default:
 		sc.skip(p, why)
 	}
@@ -446,6 +504,10 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 		for _, h := range read.ScanValues(rest) {
 			out.add(scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
 		}
+		// invoking messageHits for the error text an older version kept in a finding, its defined below
+		for _, h := range messageHits(rest) {
+			out.add(scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
+		}
 		// going through each resource's manifest, parsed counts the bytes parsed, past manifestsCap the rest are read as text
 		var parsed int64
 		full := false
@@ -541,6 +603,10 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 			for _, h := range read.ScanValues(pt.rest) {
 				out.add(scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
 			}
+			// invoking messageHits for the error text an older version kept in a snapshot's finding, its defined below
+			for _, h := range messageHits(pt.rest) {
+				out.add(scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
+			}
 		}
 		// invoking eachDocument to parse and scan the file one document at a time, its defined below
 		big, docs, err := eachDocument(b, scanPart)
@@ -590,9 +656,55 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 	if why != "" {
 		return why, nil, nil
 	}
+	// checking if its the .setdrift-export export writes, if so the fields SetDrift fills in itself are left out, invoking ownFields, its defined below
+	if filepath.Base(target) == kustomize.ExportInfoFile {
+		b = ownFields(b)
+	}
 	// invoking textLines to read its lines as text, its defined below
 	textLines(out, p, b)
 	return "", nil, nil
+}
+
+// ownField matches a top-level line of .setdrift-export, its key and its value, quoted or not
+var ownField = regexp.MustCompile(`^([A-Za-z]+): "?([^"]*)"?$`)
+
+// ownShapes are the fields of .setdrift-export SetDrift fills in itself, each with the one shape it writes, see kustomize.ExportInfo
+// a snapshot's id is random hex, so a random-looking value, and its file name ends in the id's first 4, the name's own check is in ownFields
+var ownShapes = map[string]*regexp.Regexp{
+	"snapshotId":      regexp.MustCompile(`^[0-9a-f]{32}$`),
+	"snapshot":        regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{6}Z-([A-Za-z0-9._-]+)-\d{3}-([0-9a-f]{4})\.pb(?:\.zst)?$`),
+	"kubeSystemUID":   regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`),
+	"exportedAt":      regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$`),
+	"setdriftVersion": regexp.MustCompile(`^(?:dev|v\d+\.\d+\.\d+(?:-rc\.\d+|-0\.\d{14}-[0-9a-f]{12})?(?:\+dirty)?)$`),
+}
+
+// ownFields takes the text of a .setdrift-export and gives it back with each line of a field SetDrift fills in itself blanked, when the value has the shape SetDrift writes
+// the snapshot's file name must also name the export's cluster and end in its id's first 4, so a value put there by hand is still read
+// every other line, and one whose value isnt the shape, is read as before, line numbers kept
+func ownFields(b []byte) []byte {
+	lines := strings.Split(string(b), "\n")
+	fields := map[string]string{}
+	for _, l := range lines {
+		if m := ownField.FindStringSubmatch(strings.TrimRight(l, "\r")); m != nil {
+			fields[m[1]] = m[2]
+		}
+	}
+	for i, l := range lines {
+		m := ownField.FindStringSubmatch(strings.TrimRight(l, "\r"))
+		if m == nil || ownShapes[m[1]] == nil {
+			continue
+		}
+		g := ownShapes[m[1]].FindStringSubmatch(m[2])
+		if g == nil {
+			continue
+		}
+		// checking if its the snapshot's file name, if so it names this export's cluster and id, as export writes it, invoking fileName, its defined in verifyreport.go
+		if m[1] == "snapshot" && (g[1] != fileName(fields["cluster"]) || !strings.HasPrefix(fields["snapshotId"], g[2]) || ownShapes["snapshotId"].FindString(fields["snapshotId"]) == "") {
+			continue
+		}
+		lines[i] = ""
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 // overText takes a file over textCap, too big to parse, and gives back the hits in its lines and why it wasnt parsed
@@ -822,6 +934,10 @@ func textLines(out *scanOut, file string, b []byte) {
 	prevName := ""
 	// invoking eachLine to read one line at a time, on a carriage return too, as YAML does, its defined below
 	eachLine(b, "\r\n", func(i int, line []byte) {
+		// checking if the file's budget ran out, if so the line isnt judged and the file is said not to be checked whole
+		if out.spent() {
+			return
+		}
 		// add lists a hit at this line, it gives the line only, not the key, as a line of a file that doesnt parse may not be what it looks like
 		prevName = textLine(out, line, prevName, func(why string) {
 			out.add(scanHit{file: file, object: fmt.Sprintf("line %d", i), path: "read as text", why: why})
@@ -892,6 +1008,10 @@ func longLineHits(out *scanOut, line []byte) []string {
 			found = append(found, read.ScanValues(w)...)
 		}
 		for _, h := range found {
+			// a window starts and ends mid-value, so it never parses as JSON, the keys and values in it are what tell
+			if h.Why == redact.UnparsedWhy {
+				continue
+			}
 			if !seen[h.Why] {
 				seen[h.Why] = true
 				whys = append(whys, h.Why)
@@ -1221,6 +1341,10 @@ func commentHits(out *scanOut, file string, b []byte) {
 	// prevName carries a name on one line to the value on the next, as the comments are read together
 	prevName := ""
 	eachLine(b, "\n", func(n int, raw []byte) {
+		// checking if the file's budget ran out, if so the line isnt judged
+		if out.spent() {
+			return
+		}
 		line := string(raw)
 		// invoking commentStarts to find each # that could start a comment, its defined below
 		starts := commentStarts(line)
@@ -1641,11 +1765,67 @@ func scanObject(out *scanOut, file string, m map[string]any) {
 		object = kind + " " + ns + "/" + name
 	}
 	// one Reading for the object, what Unread and Scan inflate is taken from it, its defined in pkg/redact/reading.go
+	// checking if the file's budget ran out, if so the object isnt judged and the file is said not to be checked whole, its defined below
+	if out.spent() {
+		return
+	}
 	read := redact.NewReading()
 	out.cut(read.Unread(m)...)
+	seen := map[string]bool{}
 	for _, h := range read.Scan(m) {
+		seen[h.Path] = true
 		out.add(scanHit{file: file, object: object, path: h.Path, why: h.Why})
 	}
+	// invoking metadataHits for the annotation and label values, judged as on a ConfigMap, as the redactor skips some kinds whole, its defined below
+	for _, h := range metadataHits(m) {
+		if !seen[h.Path] {
+			seen[h.Path] = true
+			out.add(scanHit{file: file, object: object, path: h.Path, why: h.Why})
+		}
+	}
+}
+
+// metadataHits takes an object and gives back a hit for each annotation or label value the redactor would replace on a ConfigMap with the same metadata
+// the redactor reads only unmistakable credentials in a kind it leaves alone, like a CRD, so a credential an older version or a person left in its annotations would scan clean
+// its what untrusted.Snapshot hides, so a value diff, snapshot json and translate never show is one scan lists
+func metadataHits(m map[string]any) []redact.Hit {
+	// invoking metadataOnly to build the ConfigMap, its defined in internal/untrusted/untrusted.go
+	stub := untrusted.MetadataOnly(m)
+	if stub == nil {
+		return nil
+	}
+	// invoking redact.Scan, its defined in pkg/redact/embedded.go
+	return redact.Scan(stub)
+}
+
+// messageWhy is the rule a finding's message is listed under when it holds a credential
+const messageWhy = "error text in a finding that holds a credential"
+
+// messageHits takes a snapshot's values outside its manifests and gives back a hit for each finding message redact.Message would change
+// an older version wrote an error a cluster gave into a finding as it came, and the error can quote a token, like a bearer token shaped as an ID
+// its what untrusted.Snapshot hides in messages, the findings are the snapshot's own and each resource's
+func messageHits(rest any) []redact.Hit {
+	var hits []redact.Hit
+	// each takes a list of findings and where it is
+	each := func(v any, path string) {
+		fs, _ := v.([]any)
+		for i, f := range fs {
+			fm, _ := f.(map[string]any)
+			msg, ok := fm["message"].(string)
+			// invoking redact.Message, its defined in pkg/redact/message.go
+			if ok && redact.Message(msg) != msg {
+				hits = append(hits, redact.Hit{Path: fmt.Sprintf("%s[%d].message", path, i), Why: messageWhy})
+			}
+		}
+	}
+	root, _ := rest.(map[string]any)
+	each(root["findings"], "findings")
+	rs, _ := root["resources"].([]any)
+	for i, r := range rs {
+		rm, _ := r.(map[string]any)
+		each(rm["findings"], fmt.Sprintf("resources[%d].findings", i))
+	}
+	return hits
 }
 
 // writeScan writes the hits grouped by rule, each with its file, object and path, the rules and hits in a fixed order
@@ -1666,11 +1846,16 @@ func writeScan(w io.Writer, hits []scanHit, more int, moreIn []string) {
 			fmt.Fprintln(w, h.why)
 			last = h.why
 		}
-		fmt.Fprintf(w, "  %s  %s  %s\n", h.file, h.object, h.path)
+		// invoking redact.SafePath so a file whose name holds a credential isnt shown with it, its defined in pkg/redact/label.go
+		fmt.Fprintf(w, "  %s  %s  %s\n", shownPath(h.file), shownPath(h.object), h.path)
 	}
 	// checking if the list stopped at maxHits, if so the rest are counted here, and each file holding one is named
 	if more > 0 {
-		fmt.Fprintf(w, "\n%d more not listed, fix these and scan again. They're in %s\n", more, strings.Join(moreIn, ", "))
+		shown := make([]string, len(moreIn))
+		for i, f := range moreIn {
+			shown[i] = shownPath(f)
+		}
+		fmt.Fprintf(w, "\n%d more not listed, fix these and scan again. They're in %s\n", more, strings.Join(shown, ", "))
 	}
 }
 

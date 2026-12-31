@@ -244,8 +244,8 @@ func TestURLPathTokens(t *testing.T) {
 		v := "region: us-east-1\nurl: " + c.url
 		if out := redact.FieldValue("data.config", v).(string); strings.Contains(out, c.token) {
 			t.Errorf("%s: the token was kept", c.name)
-		} else if !strings.Contains(out, "region: us-east-1") {
-			t.Errorf("%s: the other line was replaced too", c.name)
+		} else if out != redact.Placeholder {
+			t.Errorf("%s: the value wasnt replaced whole", c.name)
 		}
 	}
 	for _, url := range []string{
@@ -408,12 +408,12 @@ func TestLinkAnnotationDropped(t *testing.T) {
 	if len(o.Findings) > 0 {
 		t.Errorf("added %d findings", len(o.Findings))
 	}
-	// a link inside longer text is still redacted where it is, as a value in a setting
+	// a link inside longer text is still redacted, the value replaced whole, as a value in a setting
 	v := "runbook: " + link + "\nowner: team-web"
 	o = process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
 		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"shop.example.com/notes": v}}}))
-	if got := o.GetAnnotations()["shop.example.com/notes"]; strings.Contains(got, string(b)) || !strings.Contains(got, "owner: team-web") {
-		t.Error("the link in longer text wasnt redacted where it is")
+	if got := o.GetAnnotations()["shop.example.com/notes"]; strings.Contains(got, string(b)) || got != redact.Placeholder {
+		t.Error("the link in longer text wasnt redacted whole")
 	}
 }
 

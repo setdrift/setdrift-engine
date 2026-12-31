@@ -32,6 +32,7 @@ var decisionKinds = []struct {
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
 	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
 	{"exposure/shop/web", [][]string{{Internal, External}}},
+	{ExposureOverrideFeature + "Service/shop/web", [][]string{{KeepSource, AcceptPublic}}},
 	{RangesFeature, [][]string{{targetprofile.KeepRanges, targetprofile.AssignRanges}}},
 	{NodeProvisionerFeature, [][]string{{Equivalent, LeaveOut}}},
 	{DefaultClassFeature, [][]string{{AddDefault, AsIs}}},
@@ -84,7 +85,7 @@ func lbOptions(d platform.Distribution) []string {
 // check that a load balancer class choice that isn't one of the entry's kinds of cluster is refused, though other decisions take it
 func TestLoadBalancerClassChoiceNotOffered(t *testing.T) {
 	dir := t.TempDir()
-	if err := WriteDecisions(dir, []Decision{{Feature: LoadBalancerClassFeature, What: "shop/web", Options: lbOptions(platform.EKS), Choose: KeepSource}}); err != nil {
+	if err := WriteDecisions(dir, []Decision{{Feature: LoadBalancerClassFeature, What: "shop/web", Options: lbOptions(platform.EKS), Choose: KeepSource}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadDecisions(dir); err == nil || !strings.Contains(err.Error(), "choose must be auto-mode, standard, none") {
@@ -98,7 +99,7 @@ func TestEveryDecisionAnswerable(t *testing.T) {
 		for _, opts := range k.options {
 			for _, c := range opts {
 				dir := t.TempDir()
-				if err := WriteDecisions(dir, []Decision{{Feature: k.feature, What: "shop/web", Options: opts}}); err != nil {
+				if err := WriteDecisions(dir, []Decision{{Feature: k.feature, What: "shop/web", Options: opts}}, nil); err != nil {
 					t.Fatal(err)
 				}
 				// choosing c in the file as a person would, on the entry's choose line
@@ -130,7 +131,7 @@ func TestEveryDecisionAnswerable(t *testing.T) {
 // check that a choice the decision doesn't offer is refused, even one another decision offers
 func TestDecisionChoiceNotOffered(t *testing.T) {
 	dir := t.TempDir()
-	if err := WriteDecisions(dir, []Decision{{Feature: "exposure/shop/web", What: "shop/web", Options: []string{Internal, External}, Choose: KeepSource}}); err != nil {
+	if err := WriteDecisions(dir, []Decision{{Feature: "exposure/shop/web", What: "shop/web", Options: []string{Internal, External}, Choose: KeepSource}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadDecisions(dir); err == nil || !strings.Contains(err.Error(), "choose must be internal, external") {
@@ -164,6 +165,8 @@ func TestDecisionKindsListed(t *testing.T) {
 			switch name {
 			case "RangesFeature":
 				prefix = RangesFeature
+			case "ExposureOverrideFeature":
+				prefix = ExposureOverrideFeature
 			case "NodeProvisionerFeature":
 				prefix = NodeProvisionerFeature
 			case "DefaultClassFeature":

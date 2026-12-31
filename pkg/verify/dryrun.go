@@ -31,6 +31,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/shellmd"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
@@ -173,6 +174,8 @@ func (c DynamicCluster) DryRunApply(ctx context.Context, gvr schema.GroupVersion
 type DryRunVerifier struct {
 	// Cluster is the cluster the export is checked against
 	Cluster Cluster
+	// Hide is given the keys of each live object read, so the text verify writes shows the ones that look like secrets as their stand-ins too, nil is given none
+	Hide *redact.KeyHider
 	// Mapper maps each kind in the export to the API resource the cluster serves it as
 	Mapper meta.RESTMapper
 	// Concurrency is how many resources are checked at once, zero means 8
@@ -362,6 +365,10 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 	// invoking buildSealed to get what the chosen set's kustomization builds, its defined below
 	objs, err := buildSealed(root, filepath.Join(root, filepath.FromSlash(v.Set)))
 	if err != nil {
+		return nil, err
+	}
+	// invoking untrusted.Refuse so an older export holding a value that looks like a credential is never sent to the cluster, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Refuse(ctx, objs); err != nil {
 		return nil, err
 	}
 	// checking if namespaces were asked for, if so only their resources and their Namespace objects are kept, cluster-scoped resources go
@@ -783,6 +790,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		return nil, fmt.Errorf("%s: %w", ref, redact.Described(err))
 	}
 	*seen = live
+	// the live object's keys are hidden in what verify writes, as the export's are
+	v.Hide.AddObject(live.Object)
 	// invoking lostFields and checking if the export lost the live object's entire spec or data, which the apply wouldnt notice, its defined below
 	if lost := lostFields(obj, live); len(lost) > 0 {
 		d, _ := diff(KindLost, "", lost...)
@@ -796,6 +805,11 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
 	switch {
+	// invoking isEscalation to tell RBAC's escalation check from a refused patch, its defined below
+	case apierrors.IsForbidden(err) && isEscalation(err):
+		return notChecked(RefusedEscalate, "it would change, and the change grants RBAC permissions these credentials don't hold, "+
+			"which Kubernetes refuses even in a dry run. To check it, verify needs escalate (for a Role or ClusterRole) or bind (for a binding), "+
+			"or credentials that hold what it grants: "+redact.ErrorText(err))
 	case apierrors.IsForbidden(err):
 		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+redact.ErrorText(err))
 	case err != nil && kube.IsObjectError(err):
@@ -1303,6 +1317,14 @@ func countRedacted(dir string) (int, error) {
 		return err
 	})
 	return n, err
+}
+
+// isEscalation tells if a Forbidden error is RBAC's escalation check, which refuses a Role, ClusterRole or binding that would grant what the requester doesnt hold
+// the API server says so only in the message, and only when the object would change
+// the words are kubernetes' own, pkg/registry/rbac/validation/rule.go, read from the status message, not printed
+func isEscalation(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status) && strings.Contains(status.Status().Message, "attempting to grant RBAC permissions not currently held")
 }
 
 // Copyright The SetDrift Authors

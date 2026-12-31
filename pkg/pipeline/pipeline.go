@@ -86,6 +86,9 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 		return nil, errors.New("pipeline: redactor is required")
 	}
 
+	// invoking redact.BeginRun so the collector's redaction as pages arrive and the redact stage share one run's cache of judged words, dropped when the snapshot is done,
+	// its defined in pkg/redact/runcache.go
+	defer redact.BeginRun()()
 	// invoking resource.WithCaptureTime to carry the capture time to the stages through ctx, its defined in pkg/resource/resource.go
 	ctx = resource.WithCaptureTime(ctx, meta.CapturedAt)
 	// invoking the collector's Collect to read the objects, the Collector interface is defined in pkg/collect/collect.go

@@ -745,7 +745,8 @@ func (g *Gate) failLocked(what string, err error) {
 func errorText(err error) string {
 	// invoking errclass.Replace first, so a Go error from the network is its class and host alone, its defined in internal/errclass/errclass.go, the gatekeeper imports no Kubernetes client
 	text := uplink.CutQuoted(errclass.Replace(err, errclass.Network))
-	if contract.Detect(text) != "" {
+	// invoking uplink.TokenLike too, so a token of a shape the contract doesnt know is left out, its defined in internal/uplink/tokenlike.go
+	if contract.Detect(text) != "" || uplink.TokenLike(text) {
 		return "(an error that looked like it held a credential, left out)"
 	}
 	return text

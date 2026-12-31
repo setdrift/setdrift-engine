@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# runs the redactor's three outside gates, which need the network or a set machine, so make test leaves them out
+# runs the redactor's four outside gates, which need the network or a set machine, so make test leaves them out
 #
 #   1. charts, popular charts rendered with their default values, no redaction outside a Secret (TestChartGate, pkg/redact/charts_test.go)
 #   2. upstream, gitleaks' rule fixtures generated from its source at a pinned release, the share missed under the floors (TestUpstreamFixtures)
 #   3. speed, a synthetic cluster of about 50 MB on one core within the budget (TestSpeedBudget)
+#   4. configmaps, about 16 MB of ConfigMaps of small config files, each different, on one core within the budget and near the synthetic cluster's rate (TestSpeedConfigMaps)
 #
 # nothing it fetches or renders is kept in the repository, and no test prints a value, only rules, objects, paths and counts
 #
 # usage
 #
-#   redact-gate.sh [charts] [upstream] [speed]   the gates named, all three when none is
+#   redact-gate.sh [charts] [upstream] [speed] [configmaps]   the gates named, all four when none is
 #
 # REDACT_GATE_DIR is where it works, a new temporary directory when unset
 # SPEED_BUDGET is the speed gate's budget in seconds on one core, 5 by default, half of the agent's 10 seconds at 500m CPU
+# CONFIGMAP_BUDGET is the configmaps gate's budget in seconds on one core, 4 by default
 # helm comes from the PATH for the charts gate, go for the others
 
 set -euo pipefail
@@ -31,7 +33,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=${REDACT_GATE_DIR:-$(mktemp -d)}
 mkdir -p "$work"
 gates=("$@")
-[ ${#gates[@]} -eq 0 ] && gates=(charts upstream speed)
+[ ${#gates[@]} -eq 0 ] && gates=(charts upstream speed configmaps)
 
 # the charts, a name, a repository and a chart each, with any --set the chart needs to render with its defaults
 # the most installed charts on Artifact Hub, plus the ones SetDrift's own docs use
@@ -169,12 +171,18 @@ gate_speed() {
   (cd "$root" && GOMAXPROCS=1 SETDRIFT_SPEED_BUDGET=${SPEED_BUDGET:-6.5} go test ./pkg/redact -run '^TestSpeedBudget$' -count=1 -v)
 }
 
+# runs the ConfigMap budget on one core
+gate_configmaps() {
+  (cd "$root" && GOMAXPROCS=1 SETDRIFT_CONFIGMAP_BUDGET=${CONFIGMAP_BUDGET:-4} go test ./pkg/redact -run '^TestSpeedConfigMaps$' -count=1 -v)
+}
+
 for g in "${gates[@]}"; do
   case $g in
     charts) gate_charts ;;
     upstream) gate_upstream ;;
     speed) gate_speed ;;
-    *) echo "unknown gate $g, want charts, upstream or speed" >&2; exit 2 ;;
+    configmaps) gate_configmaps ;;
+    *) echo "unknown gate $g, want charts, upstream, speed or configmaps" >&2; exit 2 ;;
   esac
 done
 

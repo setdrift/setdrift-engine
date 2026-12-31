@@ -42,6 +42,7 @@ cleanup() {
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   # checking if a restore run failed with its target up, if so the target's diagnostics are written too
   if ((rc != 0)) && [[ -n $restore_up ]]; then e2e_ctx=$restore_context diag_dump restore-target; fi
+  fp_stop 2>/dev/null || true
   e2e_min_uptime
   e2e_snapshot
   kind delete cluster --name "$name" >/dev/null 2>&1 || say "WARNING: kind cluster $name was not deleted"
@@ -210,7 +211,7 @@ fixture_checks() {
 }
 cp -R "$work/export" "$e2e_keep/export"
 # verify is printed and not counted, a kind cluster has no platform rule pack
-"$setdrift" verify --context "$context" -o "$e2e_keep/verify" "$work/export" >&2 && say "ok: verify passes" || say "NOTE: verify did not pass (report in $e2e_keep/verify)"
+e2e_sd e2e_fresh "$e2e_keep/verify" "$setdrift" verify --context "$context" -o "$e2e_keep/verify" "$work/export" >&2 && say "ok: verify passes" || say "NOTE: verify did not pass (report in $e2e_keep/verify)"
 # checking if this is a fixture run, if so it cleans up as one, after verify read the cluster
 [[ -z ${E2E_FIXTURE_RUN:-} ]] || fixture_checks
 
@@ -224,6 +225,15 @@ restore_target() {
   done
   gate_cluster_ready "$restore_context" 2
 }
+# SetDrift's own footprint, its agent installed only now so no export above holds it, see footprint-kind.sh
+if [[ ${E2E_FOOTPRINT:-} != off ]]; then
+  # shellcheck source=footprint-watch.sh
+  source "$here/footprint-watch.sh"
+  # shellcheck source=footprint-kind.sh
+  source "$here/footprint-kind.sh"
+  phase footprint fpk_run
+fi
+
 # checking if the run restores, if so the export goes into the second cluster and is checked there
 if [[ -n ${E2E_RESTORE:-} ]]; then
   phase restore-ready restore_target

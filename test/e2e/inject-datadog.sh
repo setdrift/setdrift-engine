@@ -391,7 +391,7 @@ if has dd-sidecar-skipped-nolib '.metadata.annotations["internal.agent.datadoghq
 else fail "dd-sidecar-skipped-nolib wasnt skipped with its socket volume removed"; fi
 
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
-"$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
+e2e_sd e2e_fresh "$out/export" "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
   cat "$out/export.log" >&2
   exit 1

@@ -1,8 +1,6 @@
 # Install
 
-Each install is one block to copy and run, in a terminal where `kubectl` points at the cluster. [Choose an install](index.md#choose-an-install) compares them. Every block installs the release `setdrift-agent` in the namespace `setdrift`, names the cluster `prod`, and pins chart 0.6.1. Change `prod` to your cluster's name, and see [Settings](settings.md) for anything else.
-
-> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
+Each install is one block to copy and run, in a terminal where `kubectl` points at the cluster. [Choose an install](index.md#choose-an-install) compares them. Every block installs the release `setdrift-agent` in the namespace `setdrift`, names the cluster `prod`, and pins chart 0.7.0. Change `prod` to your cluster's name, and see [Settings](settings.md) for anything else.
 
 | Install | Destination | `topology` | Section |
 |---|---|---|---|
@@ -70,7 +68,7 @@ EOF
 unset token
 keys=$(mktemp); trap "rm -f $keys" EXIT
 kubectl get --raw /openid/v1/jwks >"$keys"
-helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=ingest \
@@ -133,7 +131,7 @@ Then install with it.
 
 ```sh
 kubectl get --raw /openid/v1/jwks > service-account-keys.json
-helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift -f values.yaml \
   --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
 ```
@@ -184,7 +182,7 @@ spec:
   source:
     repoURL: ghcr.io/setdrift/charts
     chart: setdrift-agent
-    targetRevision: 0.6.1
+    targetRevision: 0.7.0
     helm:
       releaseName: setdrift-agent
       valuesObject:
@@ -281,7 +279,7 @@ stringData:
   token: "$token"
 EOF
 unset token
-helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=ingest \
@@ -308,7 +306,7 @@ buffer:
 Then install with it.
 
 ```sh
-helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift -f values.yaml
 ```
 
@@ -334,7 +332,7 @@ spec:
   source:
     repoURL: ghcr.io/setdrift/charts
     chart: setdrift-agent
-    targetRevision: 0.6.1
+    targetRevision: 0.7.0
     helm:
       releaseName: setdrift-agent
       valuesObject:
@@ -396,19 +394,19 @@ The role needs only this permission.
 <!-- tabs -->
 #### Helm
 
-The digests are release 0.6.1's. [Verify the images](#verify-the-images) shows how to find them for another release.
+The digests are release 0.7.0's. [Verify the images](#verify-the-images) shows how to find them for another release.
 
 ```sh
-AGENT_DIGEST=sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00
-CHART_DIGEST=sha256:0ff77b927ab2e5f7feceb59f2af5a4655e85becfbbdc778f2c71a84d0102dfde
+AGENT_DIGEST=sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4
+CHART_DIGEST=sha256:947c3ca68612090f68d9e2091c1f25ee9518789640a8d86d3366673a9a5bcc03
 cosign verify ghcr.io/setdrift/agent@$AGENT_DIGEST \
-  --certificate-identity https://github.com/setdrift/setdrift-engine/.github/workflows/release.yaml@refs/tags/v0.6.1 \
+  --certificate-identity https://github.com/setdrift/setdrift-engine/.github/workflows/release.yaml@refs/tags/v0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 cosign verify ghcr.io/setdrift/charts/setdrift-agent@$CHART_DIGEST \
-  --certificate-identity https://github.com/setdrift/setdrift-engine/.github/workflows/chart.yaml@refs/tags/v0.6.1 \
+  --certificate-identity https://github.com/setdrift/setdrift-engine/.github/workflows/chart.yaml@refs/tags/v0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/admission-policy.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/rbac.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.7.0/deploy/agent/admission-policy.yaml
 sed -i.bak "s/sha256:0\{64\}/$AGENT_DIGEST/" admission-policy.yaml
 kubectl create namespace setdrift
 kubectl apply -f rbac.yaml -f admission-policy.yaml
@@ -444,13 +442,13 @@ spec:
   source:
     repoURL: ghcr.io/setdrift/charts
     chart: setdrift-agent
-    targetRevision: 0.6.1
+    targetRevision: 0.7.0
     helm:
       releaseName: setdrift-agent
       valuesObject:
         clusterName: prod
         image:
-          digest: sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00
+          digest: sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4
         rbac:
           create: false
         destination:
@@ -482,11 +480,11 @@ kubectl -n setdrift logs deploy/setdrift-agent | grep -E 'permissions checked|sn
 A pod with an image you didn't approve is refused in the `setdrift` namespace.
 
 ```sh
-kubectl -n setdrift run probe --restart=Never --image=ghcr.io/setdrift/agent:v0.6.1
+kubectl -n setdrift run probe --restart=Never --image=ghcr.io/setdrift/agent:v0.7.0
 ```
 
 ```text
-Error from server (Forbidden): pods "probe" is forbidden: ValidatingAdmissionPolicy 'setdrift-agent-images' with binding 'setdrift-agent-images' denied request: only approved SetDrift agent images run in the setdrift namespace, by digest; not approved: ghcr.io/setdrift/agent:v0.6.1
+Error from server (Forbidden): pods "probe" is forbidden: ValidatingAdmissionPolicy 'setdrift-agent-images' with binding 'setdrift-agent-images' denied request: only approved SetDrift agent images run in the setdrift namespace, by digest; not approved: ghcr.io/setdrift/agent:v0.7.0
 ```
 
 A binding that names the agent is refused too.
@@ -515,7 +513,7 @@ One pod sends signed snapshots to your S3 bucket. This block is for EKS with IRS
 #### Helm
 
 ```sh
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --create-namespace \
   --set clusterName=prod \
   --set destination.type=s3 \
@@ -547,7 +545,7 @@ spec:
   source:
     repoURL: ghcr.io/setdrift/charts
     chart: setdrift-agent
-    targetRevision: 0.6.1
+    targetRevision: 0.7.0
     helm:
       releaseName: setdrift-agent
       valuesObject:
@@ -599,33 +597,145 @@ Every image and chart SetDrift releases is signed with cosign, keyless, by the G
 | Helm 3.14 or later (3.17 or later, or Helm 4, to install by digest) | `helm version` |
 
 ```sh
-helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1
-crane digest ghcr.io/setdrift/agent:v0.6.1
-crane digest ghcr.io/setdrift/gatekeeper:v0.1.1
+helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0
+crane digest ghcr.io/setdrift/agent:v0.7.0
+crane digest ghcr.io/setdrift/gatekeeper:v0.2.1
 ```
 
 `helm pull` prints the chart's digest, and `crane digest` an image's. The gatekeeper's digest is also the chart's default, in [`gatekeeper.image.digest`](settings.md#gatekeeperimagedigest).
 
 | What | Signed by | `--certificate-identity` |
 |---|---|---|
-| `ghcr.io/setdrift/agent` | The engine's release workflow | `https://github.com/setdrift/setdrift-engine/.github/workflows/release.yaml@refs/tags/v0.6.1` |
-| `ghcr.io/setdrift/charts/setdrift-agent` | The chart workflow | `https://github.com/setdrift/setdrift-engine/.github/workflows/chart.yaml@refs/tags/v0.6.1` |
-| `ghcr.io/setdrift/gatekeeper` | The gatekeeper's release workflow, on its own tags | `https://github.com/setdrift/setdrift-engine/.github/workflows/release-gatekeeper.yaml@refs/tags/gatekeeper-v0.1.1` |
+| `ghcr.io/setdrift/agent` | The engine's release workflow | `https://github.com/setdrift/setdrift-engine/.github/workflows/release.yaml@refs/tags/v0.7.0` |
+| `ghcr.io/setdrift/charts/setdrift-agent` | The chart workflow | `https://github.com/setdrift/setdrift-engine/.github/workflows/chart.yaml@refs/tags/v0.7.0` |
+| `ghcr.io/setdrift/gatekeeper` | The gatekeeper's release workflow, on its own tags | `https://github.com/setdrift/setdrift-engine/.github/workflows/release-gatekeeper.yaml@refs/tags/gatekeeper-v0.2.1` |
 
 ```sh
-cosign verify ghcr.io/setdrift/gatekeeper@sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16 \
-  --certificate-identity https://github.com/setdrift/setdrift-engine/.github/workflows/release-gatekeeper.yaml@refs/tags/gatekeeper-v0.1.1 \
+cosign verify ghcr.io/setdrift/gatekeeper@sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196 \
+  --certificate-identity https://github.com/setdrift/setdrift-engine/.github/workflows/release-gatekeeper.yaml@refs/tags/gatekeeper-v0.2.1 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 Use cosign 3 or later. The signatures are in Sigstore's newer bundle format, and cosign 2 reports `no signatures found`. To pin the installs from the SetDrift app, add `--set image.digest=<agent digest>` to the helm command. The gatekeeper is pinned by digest already.
+
+## Sizing
+
+The defaults fit a cluster of up to about 6,000 objects your organization owns, leaving plenty of headroom. They come from a test on a heavy made-up cluster with large CRDs, large ConfigMaps and 4 Pods for every 10 objects. [test/e2e/sizing](https://github.com/setdrift/setdrift-engine/tree/main/test/e2e/sizing) has the method and every result.
+
+| Container | CPU request | CPU limit | Memory request | Memory limit |
+|---|---|---|---|---|
+| The agent, or the collector in the Guarded install from the SetDrift app | `100m` | `300m` | `96Mi` | `960Mi` |
+| The gatekeeper | `50m` | `150m` | `32Mi` | `576Mi` |
+
+A snapshot runs once an hour. At 10,000 objects, a snapshot in an install without a gatekeeper took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install from the SetDrift app, which runs a gatekeeper, it took about 100 seconds with the gatekeeper at its default CPU limit of 150m and the collector at its default of 300m. A CPU limit only makes a snapshot slower. It never makes one fail.
+
+### Count your objects
+
+SetDrift has no command that counts for you yet, so this one is approximate. It counts what [`setdrift export`](../cli/commands/) would pick, in namespaces and cluster-scoped, except Secrets, so it never reads one. It also leaves out Pods a controller made and anything else that has an owner, the platform's namespaces, and the defaults Kubernetes makes. Pods you made without a controller count. On the test cluster it gave 10,037 where the snapshot held 10,061. It needs permission to list objects in every namespace and cluster-wide.
+
+```sh
+skip='^(secrets|replicasets\.apps|controllerrevisions\.apps|events|events\.events\.k8s\.io|endpoints|endpointslices\.discovery\.k8s\.io|leases\.coordination\.k8s\.io|nodes|componentstatuses|csinodes\.storage\.k8s\.io|volumeattachments\.storage\.k8s\.io|csistoragecapacities\.storage\.k8s\.io|certificatesigningrequests\.certificates\.k8s\.io|clustertrustbundles\.certificates\.k8s\.io|ipaddresses\.networking\.k8s\.io|servicecidrs\.networking\.k8s\.io)$|metrics\.k8s\.io'
+cols='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,DEFAULT:.metadata.labels.kubernetes\.io/bootstrapping,AUTO:.metadata.labels.kube-aggregator\.kubernetes\.io/automanaged,APF:.metadata.annotations.apf\.kubernetes\.io/autoupdate-spec'
+for namespaced in true false; do
+  kubectl get "$(kubectl api-resources --verbs=list --namespaced=$namespaced -o name | grep -Ev "$skip" | paste -sd, -)" -A --no-headers -o custom-columns="$cols"
+done | awk '$1 !~ /^(kube-system|kube-public|kube-node-lease|gmp-system|gmp-public|aks-istio-system|gke-managed-.*)$/ && $4 == "<none>" && $5 $6 $7 == "<none><none><none>" &&
+  $3 !~ /^system[:-]/ && $3 != "kube-root-ca.crt" && !($2 == "ServiceAccount" && $3 == "default") && !($2 == "Namespace" && $3 ~ /^(default|kube-.*|gmp-.*|gke-managed-.*)$/)' |
+  wc -l
+```
+
+### Up to about 6,000 objects
+
+The defaults fit, so change nothing. Each container's Go soft limit is 90% of its memory limit, read from the limit itself. At 10,000 objects it held the agent's peak to 882 MiB under the 960Mi limit, with no slowdown. Past 6,000 that leaves less headroom than we want, so raise the limit as below.
+
+### Above about 6,000 objects
+
+Give the agent 160Mi of memory limit for every 1,000 objects, rounded up to a multiple of 32Mi. Leave the request at 96Mi and CPU as it is.
+
+| Objects | Memory limit |
+|---|---|
+| 6,000 | 960Mi (the default) |
+| 8,000 | 1280Mi |
+| 10,000 | 1600Mi |
+| 12,000 | 1920Mi |
+| 15,000 | 2400Mi |
+
+Where 160Mi comes from. In the test, the agent's working set grew by about 0.11 MiB for each object (259 MiB at 2,801 objects, 583 MiB at 5,221, 1,075 MiB at 10,061). The limit adds 25% for headroom and 15% for clusters that differ from the test, so 0.11 × 1.44 rounds to 0.16 MiB per object.
+
+CPU only changes how long a snapshot takes, so raise it only if that's too slow for you. At 10,000 objects in an install without a gatekeeper, a snapshot took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install from the SetDrift app it took about 100 seconds with the gatekeeper at its default CPU limit of 150m, and the gatekeeper spent most of that time checking every object. So in the Guarded install from the SetDrift app, raising the collector's CPU limit alone won't speed a snapshot up much. Raise the gatekeeper's CPU limit too. With the gatekeeper's CPU limit at 750m and the collector's at 1 CPU, the snapshot took about 25 seconds.
+
+### Check a cluster with large objects
+
+If your cluster has unusually large objects, like large ConfigMaps or CRDs, measure the agent's memory before you pick a limit. Under its current limit the Go soft limit holds the agent's memory down, so a measurement there reads low. These steps use the acme cluster, which has 15,000 objects, so its table value is 2400Mi.
+
+1. Raise the agent's memory limit to twice the table value or 2Gi, whichever is bigger. For acme that's 4800Mi.
+
+   ```sh
+   helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
+     --namespace setdrift --reset-then-reuse-values --wait \
+     --set resources.limits.memory=4800Mi
+   ```
+
+   The upgrade restarts the agent, and `--wait` makes helm return once the new pod is running. The agent takes a snapshot as soon as it starts. That's the snapshot you measure, so you don't wait for the hourly one. If you install by digest, change the first line as in [Raise the defaults](#raise-the-defaults).
+
+2. Watch the agent's memory while that snapshot runs. This prints it every 5 seconds and stops by itself once the agent logs `sent`, or after 10 minutes. It needs metrics-server in the cluster.
+
+   ```sh
+   for i in $(seq 120); do
+     kubectl top pod -n setdrift --containers | awk '$2 == "agent"'
+     kubectl -n setdrift logs deploy/setdrift-agent | grep -q '"msg":"sent"' && break
+     sleep 5
+   done
+   ```
+
+   Note the highest MEMORY value. `kubectl top` reads memory every 15 seconds or so, so it can read a little low. Acme's highest value is `1800Mi`.
+
+   If it runs the full 10 minutes without a send, the snapshot hasn't gone through yet. In the Guarded install from the SetDrift app the collector waits up to 45 minutes for the gatekeeper, so a large snapshot can take longer there. Read the agent's log with `kubectl -n setdrift logs deploy/setdrift-agent`, look up its message in [Troubleshooting](troubleshooting.md), and run step 2 again after the next snapshot. If it prints no MEMORY values at all, metrics-server isn't running.
+
+3. Set the real limit, the table value or the highest value × 1.44, whichever is bigger, rounded up to a multiple of 32Mi. For acme, 1,800 × 1.44 is 2,592, which is more than 2400, so the limit is 2592Mi.
+
+   ```sh
+   helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
+     --namespace setdrift --reset-then-reuse-values \
+     --set resources.limits.memory=2592Mi
+   ```
+
+   The agent restarts again with its new limit.
+
+### Raise the defaults
+
+This example is for a cluster of 12,000 objects in the Guarded install from the SetDrift app, with both CPU limits raised too. The agent takes the same memory and CPU settings in every install.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
+  --namespace setdrift --reset-then-reuse-values \
+  --set resources.limits.cpu=600m \
+  --set gatekeeper.resources.limits.cpu=750m \
+  --set resources.limits.memory=1920Mi
+```
+
+- Required. The first two lines name the chart and the release. `--reset-then-reuse-values` keeps the rest of your settings.
+- Optional. `resources.limits.cpu=600m` raises the agent's CPU limit, or the collector's in the Guarded install from the SetDrift app, from 300m. Add it only if snapshots take longer than you'd like.
+- Optional, only in the Guarded install from the SetDrift app. `gatekeeper.resources.limits.cpu=750m` raises the gatekeeper's CPU limit from 150m. There the gatekeeper takes most of a snapshot's time, so add it with the line above to speed snapshots up. Leave it out in the other installs, which have no gatekeeper.
+- Required. `resources.limits.memory=1920Mi` sets the agent's memory limit, from the table for 12,000 objects. It's last, so you can delete either optional line and the command still runs.
+
+If you install by digest, as the Guarded install with your own bucket does, name the chart by its digest and leave out `--version`.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent@$CHART_DIGEST \
+  --namespace setdrift --reset-then-reuse-values \
+  --set resources.limits.memory=1920Mi
+```
+
+See [`resources`](settings.md#resources) and [`gatekeeper.resources`](settings.md#gatekeeperresources).
+
+In the Guarded install from the SetDrift app, the gatekeeper also refuses any snapshot over 64 MiB before compression. Higher limits don't change that. Leave namespaces out with [`exclude.namespaces`](settings.md#excludenamespaces) to get under it.
 
 ## Keep it scheduled
 
 Pods run at priority 0 unless they name a PriorityClass, so on a full node a system pod can evict the agent, and snapshots stop until a node has room. Turn on the chart's PriorityClass so the agent, and the gatekeeper, outrank your workloads.
 
 ```sh
-helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 \
   --namespace setdrift --reset-then-reuse-values \
   --set priorityClass.create=true
 ```

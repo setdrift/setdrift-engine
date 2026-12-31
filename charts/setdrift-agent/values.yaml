@@ -37,17 +37,19 @@ gatekeeper:
   serviceAccountKeys: ""
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
-  # CPU and memory for the gatekeeper; checking a typical 10 MB snapshot takes about 3.4s of CPU, so at 20m it checks in about 3 minutes even on a node with no CPU to spare
-  # the largest real-looking snapshot measured reads 174 MiB in about 30s of CPU, 25 minutes at 20m; one whose check is guessed past 256 MiB is refused before it, and the collector waits 45 minutes for an answer
+  # CPU and memory for the gatekeeper, sized with test/e2e/sizing by the same rule as resources below; checking and sealing a 350-object snapshot took 16m CPU
+  # it must take any snapshot its contract allows, 64 MiB decompressed: the largest peaked at 381 MiB, x 1.25 x 1.15 is 576Mi; at 10,000 objects it peaked at 201 MiB
+  # between snapshots it holds about 10 MiB; the Go soft limit is 90% of the memory limit, read from the limit
+  # CPU: at 150m it checks a 10,000-object snapshot inside the split install's 100 seconds; a typical 10 MB snapshot takes about 3.4s of CPU, about a minute at 50m even on a node with no CPU to spare
+  # the largest real-looking snapshot measured reads 174 MiB in about 30s of CPU, 10 minutes at 50m; one whose check is guessed past 256 MiB is refused before it, and the collector waits 45 minutes for an answer
   # a slow check only delays the snapshot; raise the request if the gatekeeper's log shows checks that don't finish (check-timed-out)
-  # on kind it used 9 to 13 MiB between snapshots, and 274 MiB at most while it checked the largest snapshot its contract takes, 64 MiB decompressed, so the limit leaves that about 40% more
-  # it keeps its Go heap to 90% of the limit and collects garbage harder near it, so a limit under 300Mi risks an OOMKill on the largest snapshot
   resources:
     requests:
-      cpu: 20m
+      cpu: 50m
       memory: 32Mi
     limits:
-      memory: 384Mi
+      cpu: 150m
+      memory: 576Mi
 
 # How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
 configMaps: values
@@ -181,17 +183,30 @@ networkPolicy:
   # with topology split they go to the gatekeeper's policy, and the collector keeps only the API server and the gatekeeper
   extraEgress: []
 
+accessPolicies:
+  # Make two admission policies, on Kubernetes 1.30 or later: one lets no one but the kubelet get a token for SetDrift's ServiceAccounts, and runs nothing as them, or with the agent's claim or Secrets, but the chart's own workloads as the chart renders them,
+  # the other refuses exec, attach, port-forward and debug containers in SetDrift's pods; false leaves both out, and older clusters install without them, which NOTES.txt says
+  enabled: true
+  # Groups whose members may still exec, attach, port-forward and debug SetDrift's pods, the break-glass path; never a system: group
+  # use it through impersonation, which the API server's audit log records: kubectl exec --as=<you> --as-group=setdrift:break-glass ...
+  breakGlassGroups: [setdrift:break-glass]
+
 serviceAccount:
   # Annotations for the agent's ServiceAccount, like an IRSA role for the s3 destination
   annotations: {}
 
-# CPU and memory for the agent
+# CPU and memory for the agent, and the collector with topology split, sized with test/e2e/sizing; see Sizing in docs/agent/install.md to size your own
+# memory: limit = p99 working set x 1.25 headroom x 1.15 variance, rounded up to 32Mi, and request = p90 over an hour, the working set between hourly snapshots
+# the Go soft limit is 90% of the memory limit, read from the limit, so it follows any limit set here
+# 960Mi fits about 6,000 objects of the sizing mix by that rule; at 10,000 the natural p99 was 1,075 MiB, and at 960Mi the soft limit held the peak to 882 MiB with no slowdown
+# CPU: a limit only slows a snapshot; at 300m one of 10,000 objects took about 35 seconds alone, of the 10 minutes a send may take, and 100 with the gatekeeper, of the 45 minutes the collector waits for it
 resources:
   requests:
-    cpu: 50m
-    memory: 128Mi
+    cpu: 100m
+    memory: 96Mi
   limits:
-    memory: 512Mi
+    cpu: 300m
+    memory: 960Mi
 
 # PriorityClass the agent's pod runs with, and the gatekeeper's with topology split; empty uses the one priorityClass.create makes, or none
 # with none they run at the cluster's default, usually 0, so on a full node the scheduler can evict them for any pod and they wait to come back

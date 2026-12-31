@@ -1,6 +1,8 @@
 # grants the Kubernetes permissions setdrift verify uses across the cluster, docs/cli/permissions/kubernetes.md explains them
 # get and list, and patch for the server-side apply with dryRun=All
 # a dry-run leaves the cluster as it was, but the API server checks the patch permission as it would for a real apply
+# RBAC can't limit patch to dry runs, so whoever holds this role can change any object in the cluster for real, close to cluster-admin
+# bind it only for a run, or use a Role in one namespace, docs/cli/permissions/kubernetes.md compares the options
 # it also covers export and diff
 # applying it looks like this
 #

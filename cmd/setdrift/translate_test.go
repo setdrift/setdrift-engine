@@ -327,7 +327,7 @@ func TestAskDecisionsFeatureControl(t *testing.T) {
 	d := translate.Decision{Feature: "identity/ServiceAccount/shop/\x1b[2Jorders\u202e", What: "shop's \x1b[31morders\x1b[0m", Options: []string{translate.LeaveOut, translate.KeepSource}}
 	again := d
 	again.Feature, again.Previous = "class/\x1b[2Jacme", translate.KeepSource
-	if err := askDecisions(&buf, t.TempDir(), "aks", []translate.Decision{d, again}, []translate.Decision{d, again}); err == nil {
+	if err := askDecisions(&buf, t.TempDir(), "aks", []translate.Decision{d, again}, []translate.Decision{d, again}, nil); err == nil {
 		t.Fatal("askDecisions gave back no error")
 	}
 	out := buf.String()

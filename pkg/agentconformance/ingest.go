@@ -68,6 +68,8 @@ type Ingest struct {
 
 	// the values PathReportedValues answers with, reported.go
 	Reported []agentprotocol.ReportedValue
+	// MarkKey is the cluster's mark key the fake answers with the list
+	MarkKey agentprotocol.MarkKey
 
 	Mu        sync.Mutex
 	Snapshots []Request

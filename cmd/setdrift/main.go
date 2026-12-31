@@ -76,6 +76,8 @@ func execute(ctx context.Context, root *cobra.Command, args []string) error {
 		return err
 	})
 	cmd, err := root.ExecuteContextC(ctx)
+	// invoking hideError so no key that looks like a secret is printed in the error, its defined in hidekeys.go
+	err = hideError(root, err)
 	// checking if the command failed without picking its own status, with --exit-code on, if so the error exits with 2
 	if err != nil && !errors.As(err, new(*exitError)) && exitCodeOn(cmd, args, flagErr) {
 		return &exitError{code: 2, err: err}

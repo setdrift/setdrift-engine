@@ -1,0 +1,43 @@
+{
+  "cloud": {
+    "provider": "gcp",
+    "account": "my-project",
+    "region": "us-central1",
+    "zones": [
+      "us-central1-a"
+    ]
+  },
+  "network": {
+    "cni": "gke-default"
+  },
+  "dns": {},
+  "storage_classes": [
+    {
+      "name": "fast",
+      "provisioner": "pd.csi.storage.gke.io",
+      "parameters": {
+        "acme.io/settings": "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"
+      },
+      "reclaim_policy": "Delete",
+      "volume_binding_mode": "WaitForFirstConsumer"
+    }
+  ],
+  "evidence": [
+    {
+      "value": "Google Cloud project my-project",
+      "source": "the nodes (spec.providerID)"
+    },
+    {
+      "value": "cloud gcp",
+      "source": "the platform classification"
+    },
+    {
+      "value": "network plugin gke-default (GKE's built-in networking, no other network plugin found)",
+      "source": "the nodes (cloud.google.com/gke-nodepool label)"
+    },
+    {
+      "value": "region us-central1",
+      "source": "the platform classification"
+    }
+  ]
+}

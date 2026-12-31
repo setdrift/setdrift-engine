@@ -32,6 +32,8 @@ gt report       --cases DIR --results RESULTS.jsonl --tsv FILE [--release]
 gt sweep-select --cloud C --run ID [--node-rg GROUP --cluster-id ID --node-rg-managed-by ID] < listing.json
 gt deadline     --probe P | --delete KIND
 gt renamespace  --from NS --to NS --run ID < overlay.yaml
+gt kinds        < manifest.yaml
+gt drop-kinds   --kinds FILE < overlay.yaml
 gt catalog      --claims FILE --answers FILE`
 
 // run takes the arguments and streams and runs one command, giving back the exit status
@@ -64,6 +66,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = catalog(args[1:], stdout)
 	case "renamespace":
 		err = renamespace(args[1:], stdin, stdout)
+	case "kinds":
+		err = kinds(stdin, stdout)
+	case "drop-kinds":
+		err = dropKinds(args[1:], stdin, stdout)
 	default:
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -463,6 +469,61 @@ func renamespace(args []string, stdin io.Reader, stdout io.Writer) error {
 		return compare.Within(err, "reading stdin")
 	}
 	out, err := compare.Renamespace(b, *from, *to, *runID)
+	if err != nil {
+		return err
+	}
+	_, err = stdout.Write(out)
+	return compare.Within(err, "writing the overlay")
+}
+
+// kinds prints the apiVersion and kind of each object of the YAML on stdin, a tab between, each once
+func kinds(stdin io.Reader, stdout io.Writer) error {
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		return compare.Within(err, "reading stdin")
+	}
+	gvks, err := compare.Kinds(b)
+	if err != nil {
+		return err
+	}
+	for _, g := range gvks {
+		if _, err := fmt.Fprintf(stdout, "%s\t%s\n", g.APIVersion, g.Kind); err != nil {
+			return compare.Within(err, "writing the kinds")
+		}
+	}
+	return nil
+}
+
+// dropKinds takes --kinds, a file of apiVersion and kind lines as kinds prints them, and prints the YAML on stdin without the objects of those kinds
+func dropKinds(args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flags("drop-kinds")
+	file := fs.String("kinds", "", "")
+	if err := fs.Parse(args); err != nil {
+		return compare.Within(err, "reading the flags")
+	}
+	if *file == "" {
+		return compare.Faultf("--kinds is required")
+	}
+	list, err := os.ReadFile(*file)
+	if err != nil {
+		return compare.Within(err, "reading --kinds")
+	}
+	var drop []compare.GVK
+	for _, line := range strings.Split(string(list), "\n") {
+		if line == "" {
+			continue
+		}
+		v, k, ok := strings.Cut(line, "\t")
+		if !ok || v == "" || k == "" {
+			return compare.Faultf("--kinds has a line that isnt an apiVersion and a kind, a tab between")
+		}
+		drop = append(drop, compare.GVK{APIVersion: v, Kind: k})
+	}
+	b, err := io.ReadAll(stdin)
+	if err != nil {
+		return compare.Within(err, "reading stdin")
+	}
+	out, err := compare.DropKinds(b, drop)
 	if err != nil {
 		return err
 	}

@@ -240,7 +240,7 @@ func FindByNodeGroup(ctx context.Context, arm ARM, subscription, nodeGroup strin
 	}
 	// checking if exactly one does, anything else is an error rather than a guess
 	if len(found) != 1 {
-		return Cluster{}, "", fmt.Errorf("%d AKS clusters your credentials can read in subscription %s keep their nodes in resource group %s", len(found), subscription, nodeGroup)
+		return Cluster{}, "", fmt.Errorf("%d AKS clusters you can read in subscription %s keep their nodes in resource group %s", len(found), subscription, nodeGroup)
 	}
 	mc := found[0]
 	c := Cluster{Subscription: subscription, Name: mc.Name, NodeResourceGroup: mc.Properties.NodeResourceGroup}

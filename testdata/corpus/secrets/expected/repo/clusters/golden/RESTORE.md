@@ -54,6 +54,9 @@ kubectl --context "$DST" apply -k external-secrets/
 file. Values under `data:` are base64 (`printf %s 'value' | base64`). Keys
 a controller writes are not in the files.
 
+A value outside a Secret, like a config file in a ConfigMap, is hidden whole
+when anything in it is secret. Supply the whole value under the key listed.
+
 - `redacted/namespaces/shop/configmap/app-config.yaml.redacted` (ConfigMap `shop/app-config`)
   - line 3: `data.application.properties`
 - `redacted/namespaces/argocd/secret/repo-platform.yaml.redacted` (Secret `argocd/repo-platform`)

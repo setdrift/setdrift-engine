@@ -54,6 +54,16 @@ ERR='Unable to connect to the server: net/http: TLS handshake timeout'
 expect "kube retries a TLS handshake timeout" test "$(retry kube 30 -- flaky 2 2>/dev/null)" = "done"
 expect "kube tried three times" test "$(tries)" = 3
 
+# a namespace made while the control plane was paused has no default service account yet, the pod is retried until the controller makes it
+ERR='Error from server (Forbidden): error when creating "apps.yaml": pods "web" is forbidden: error looking up service account sd-apps/default: serviceaccount "default" not found'
+expect "kube retries a missing default service account" test "$(retry kube 30 -- flaky 2 2>/dev/null)" = "done"
+expect "kube tried it three times" test "$(tries)" = 3
+
+# a named service account that doesnt exist is a real error, not a lag
+ERR='Error from server (Forbidden): error when creating "apps.yaml": pods "web" is forbidden: error looking up service account sd-apps/shop: serviceaccount "shop" not found'
+retry kube 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: missing named service account passed" && fails=$((fails + 1))
+expect "kube tried a missing named service account once" test "$(tries)" = 1
+
 # an error that isnt transient for the class fails at once
 ERR='Error from server (NotFound): deployments.apps "hello" not found'
 retry kube 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: NotFound passed" && fails=$((fails + 1))
@@ -74,6 +84,18 @@ tries >/dev/null
 ERR='(Conflict) The resource already exists'
 retry az 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: a conflict passed" && fails=$((fails + 1))
 expect "az tried a conflict once" test "$(tries)" = 1
+
+# a setdrift call the cluster's API server didnt answer runs again, an export into a folder cleared for each try, and its own errors fail at once
+ERR="error: can't reach the API server of context sd-aws-fixture-eks at https://203.0.113.9: no answer in 15s. Is the cluster running"
+mkdir -p "$scratch/out" && touch "$scratch/out/partial"
+expect "e2e_sd retries an API server that didnt answer" test "$(e2e_sd e2e_fresh "$scratch/out" flaky 2 2>/dev/null)" = "done"
+expect "e2e_sd tried it three times" test "$(tries)" = 3
+expect "and e2e_fresh cleared the folder" test ! -e "$scratch/out/partial"
+for ERR in 'error: snapshot: decoding Deployment shop/web: unexpected field' 'error: --cloud needs a kubeconfig context of a cloud cluster' \
+  'Error from server (NotFound): namespaces "shop" not found' 'error: no matches for kind "BackendConfig" in version "cloud.google.com/v1"'; do
+  e2e_sd flaky 5 >/dev/null 2>&1 && say "FAILED: e2e_sd passed on $ERR" && fails=$((fails + 1))
+  expect "e2e_sd didnt retry its own error: ${ERR:0:40}" test "$(tries)" = 1
+done
 
 # the deadline ends the retries, even of a transient error
 ERR='TLS handshake timeout'

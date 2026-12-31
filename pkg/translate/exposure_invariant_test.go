@@ -152,6 +152,8 @@ const (
 	builtPublic   = "public"
 	builtInternal = "internal"
 	builtNone     = "none"
+	// builtUnreachable is a load balancer with a public address no Internet client can reach, never public and never internal
+	builtUnreachable = "unreachable"
 )
 
 // lbcBuilds is what the AWS Load Balancer Controller builds for a Service it serves
@@ -211,16 +213,32 @@ func legacyAWSBuilds(ann map[string]string, lbc bool) string {
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
 // else the controller serves type external and nlb-ip itself and the legacy provider the rest, with the components unknown every one of these may be the one
 func eksBuilds(s lbService) string {
+	could := eksCould(s)
+	// checking if every controller that may serve it builds the same, if not the oracle can't tell
+	for _, c := range could {
+		if c != could[0] {
+			return builtNone
+		}
+	}
+	return could[0]
+}
+
+// eksCould is what each controller that may serve s on EKS builds, one for a class
+func eksCould(s lbService) []string {
 	switch s.class {
 	case "service.k8s.aws/nlb":
-		return lbcBuilds(s.ann, true)
+		return []string{lbcBuilds(s.ann, true)}
 	case "eks.amazonaws.com/nlb":
-		return autoModeBuilds(s.ann)
+		return []string{autoModeBuilds(s.ann)}
 	case "":
 	default:
-		return builtNone
+		return []string{builtNone}
 	}
 	lbc, auto := slices.Contains(s.comps.Names, lbcName), slices.Contains(s.comps.Names, autoModeName)
+	// the webhook gives a class only when a Service is created, so one a snapshot holds with none was built by the legacy provider
+	if t := s.ann[eksType]; s.comps.Known && !auto && t != "external" && t != "nlb-ip" {
+		return []string{legacyAWSBuilds(s.ann, lbc)}
+	}
 	var could []string
 	if auto || !s.comps.Known {
 		could = append(could, autoModeBuilds(s.ann))
@@ -232,23 +250,25 @@ func eksBuilds(s lbService) string {
 	if !auto {
 		could = append(could, legacyAWSBuilds(s.ann, lbc || !s.comps.Known))
 	}
-	// checking if every controller that may serve it builds the same, if not the oracle can't tell
-	for _, c := range could {
-		if c != could[0] {
-			return builtNone
-		}
-	}
-	return could[0]
+	return could
 }
 
 // aksBuilds is what AKS builds for s, nothing for a class, which cloud-provider-azure leaves alone, else internal only for azure-load-balancer-internal exactly true
-// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/89ca3b94e9b2/pkg/provider/azure_loadbalancer.go#L4330-L4336
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L4327-L4333
+// a true in another case, like True, gets a public frontend, but the security group reads it as internal without regard to case and writes no Internet allow rule, so no Internet client reaches it
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/configuration.go#L31-L35
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L180-L202
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L268-L276
 func aksBuilds(s lbService) string {
 	if s.class != "" {
 		return builtNone
 	}
-	if s.ann[azInternal] == "true" {
+	v, ok := s.ann[azInternal]
+	switch {
+	case ok && v == "true":
 		return builtInternal
+	case ok && strings.ToLower(v) == "true":
+		return builtUnreachable
 	}
 	return builtPublic
 }
@@ -373,7 +393,7 @@ func exposureIn(t *testing.T, m *capability.Map, s lbService, from, to platform.
 				// writing the decisions with this one chosen and reading them back, as a person answering in the file
 				ds := slices.Clone(r.Decisions)
 				ds[i].Choose = o
-				if err := WriteDecisions(dir, ds); err != nil {
+				if err := WriteDecisions(dir, ds, nil); err != nil {
 					t.Fatal(err)
 				}
 				back, err := ReadDecisions(dir)
@@ -530,7 +550,7 @@ func TestExposureNeverGuessedPublic(t *testing.T) {
 	t.Logf("outcomes %v", seen)
 }
 
-// check that an EKS Service naming no class, type or scheme is a decision when the source's profile lists the AWS Load Balancer Controller or no snapshot says what ran, since the controller's webhook gives it an internal class, and keeps the public default with a profile that has no controller
+// check that an EKS Service naming no class, type or scheme is a decision when Auto Mode is listed or no snapshot says what ran, and public in a snapshot without either or with the Load Balancer Controller, whose webhook gives a class only on create
 func TestEKSWebhookDecision(t *testing.T) {
 	m := load(t)
 	cases := []struct {
@@ -539,13 +559,13 @@ func TestEKSWebhookDecision(t *testing.T) {
 		ann   map[string]string
 		want  string
 	}{
-		{"controller listed", componentStates[1], nil, "decision"},
+		{"controller listed", componentStates[1], nil, "public"},
 		{"components unknown", componentStates[3], nil, "decision"},
 		{"Auto Mode listed", componentStates[2], nil, "decision"},
 		{"Auto Mode listed, legacy internal false", componentStates[2], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "false"}, "decision"},
 		{"controller listed, legacy internal false", componentStates[1], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "false"}, "public"},
 		{"no controller", componentStates[0], nil, "public"},
-		{"type nlb, controller listed", componentStates[1], map[string]string{eksType: "nlb"}, "decision"},
+		{"type nlb, controller listed", componentStates[1], map[string]string{eksType: "nlb"}, "public"},
 		{"type nlb, no controller", componentStates[0], map[string]string{eksType: "nlb"}, "public"},
 		{"internet-facing, components unknown", componentStates[3], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, "public"},
 	}
@@ -620,6 +640,7 @@ func TestExposurePublicDefaultKept(t *testing.T) {
 }
 
 // check every main way each cloud says internal, from its cloud to every cloud, its own included, comes out internal
+// the scheme alone is internal on EKS only where the controller or Auto Mode serves it, the legacy provider builds it public
 func TestInternalSpellings(t *testing.T) {
 	m := load(t)
 	cases := []struct {
@@ -628,7 +649,7 @@ func TestInternalSpellings(t *testing.T) {
 		ann   map[string]string
 		class string
 	}{
-		{"EKS scheme internal", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}, ""},
+		{"EKS scheme internal and legacy true", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal", "service.beta.kubernetes.io/aws-load-balancer-internal": "true"}, ""},
 		{"EKS legacy true", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "true"}, ""},
 		{"EKS legacy 0.0.0.0/0", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "0.0.0.0/0"}, ""},
 		{"EKS controller class", platform.EKS, nil, "service.k8s.aws/nlb"},
@@ -652,6 +673,15 @@ func TestInternalSpellings(t *testing.T) {
 			})
 		}
 	}
+	// the scheme alone, by which components run on EKS, the legacy provider's public never made private and the controller's or Auto Mode's internal kept
+	scheme := map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}
+	for i, want := range []string{builtPublic, builtPublic, "decision", builtInternal} {
+		for _, to := range lbClouds {
+			if got := exposureOut(t, m, lbService{ann: scheme, comps: componentStates[i]}, platform.EKS, to); got != want {
+				t.Errorf("EKS scheme internal %+v to %s: %s, want %s", componentStates[i], to, got, want)
+			}
+		}
+	}
 }
 
 // answered translates s with the exposure decision answered, through translate-decisions.yaml, and gives back the patched Service as the target gets it, with the patch
@@ -670,7 +700,7 @@ func answered(t *testing.T, m *capability.Map, s lbService, from, to platform.Di
 		}
 		ds[i].Choose = choose
 		dir := t.TempDir()
-		if err := WriteDecisions(dir, ds); err != nil {
+		if err := WriteDecisions(dir, ds, nil); err != nil {
 			t.Fatal(err)
 		}
 		back, err := ReadDecisions(dir)
@@ -689,7 +719,7 @@ func answered(t *testing.T, m *capability.Map, s lbService, from, to platform.Di
 }
 
 // check that a Service carrying GKE's external class, chosen internal for GKE from EKS or an unknown source, gets GKE's internal class, since ingress-gce reads the class before networking.gke.io/load-balancer-type
-// and the mirror, an internal class chosen external under target-defaults, gets GKE's external class
+// and the mirror, an internal class under target-defaults, whose GKE default is external, stays internal with nothing asked, a mode being a request, never proof
 func TestGKEClassFollowsExposure(t *testing.T) {
 	m := load(t)
 	cases := []struct {
@@ -705,8 +735,8 @@ func TestGKEClassFollowsExposure(t *testing.T) {
 		{"EKS, external class chosen internal", platform.EKS, "", "networking.gke.io/l4-regional-external", map[string]string{awsScheme: "internal"}, Internal, builtInternal, "networking.gke.io/l4-regional-internal"},
 		{"unknown source, external class chosen internal", platform.Unknown, "", "networking.gke.io/l4-regional-external", nil, Internal, builtInternal, "networking.gke.io/l4-regional-internal"},
 		{"EKS, external legacy class chosen internal", platform.EKS, "", "networking.gke.io/l4-regional-external-legacy", nil, Internal, builtInternal, "networking.gke.io/l4-regional-internal-legacy"},
-		{"EKS, internal class chosen external under target-defaults", platform.EKS, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, External, builtPublic, "networking.gke.io/l4-regional-external"},
-		{"unknown source, internal class chosen external under target-defaults", platform.Unknown, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, External, builtPublic, "networking.gke.io/l4-regional-external"},
+		{"EKS, internal class kept internal under target-defaults", platform.EKS, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, "", builtInternal, "networking.gke.io/l4-regional-internal"},
+		{"unknown source, internal class kept internal under target-defaults", platform.Unknown, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, "", builtInternal, "networking.gke.io/l4-regional-internal"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

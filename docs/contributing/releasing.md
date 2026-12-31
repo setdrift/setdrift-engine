@@ -20,7 +20,7 @@ CI on the version tag renders the chart's defaults at that version, and the rele
 The agent pages in [docs/agent](../agent/index.md) describe main, and their commands pin the last released chart, agent image and gatekeeper, by version and by digest, so they can be copied as they are. After the release publishes, put the new versions and digests in place of each one this lists, and the new gatekeeper's if the release moved it.
 
 ```sh
-grep -rnE '0\.6\.0|0\.6\.1|v0\.1\.1|8dee4cff|06742fb4|0ff77b92' docs/agent
+grep -rnE '0\.7\.0|v0\.2\.1|dfeb8998|83fa5c10|947c3ca6' docs/agent
 ```
 
 Leave a line that says what an older chart did, like the claim size chart 0.6.1 made, as it is. Then change the pattern here to the new values, so the next release finds them.

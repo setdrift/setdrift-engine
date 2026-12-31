@@ -3,15 +3,18 @@
 package translate
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -45,6 +48,8 @@ type Export struct {
 	Shape Shape
 	// Warnings say when an option had nothing to act on, setdrift translate prints them on stderr
 	Warnings []string
+	// Hide hides every key that looks like a secret in the export's manifests, and the translation's equivalents, with the export's salt, in what's written about them
+	Hide *redact.KeyHider
 }
 
 // FromExport takes the cluster's directory in an export, the platform to translate for and the options, and works out the translation as setdrift translate does
@@ -85,11 +90,16 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	if err != nil {
 		return nil, nil, err
 	}
-	in := &Export{Root: root, Info: info, From: SourcePlatform(m, info)}
+	// invoking kustomize.ExportHider for the keys of every manifest in the export, with its salt, its defined in pkg/emit/kustomize/hidekeys.go
+	in := &Export{Root: root, Info: info, From: SourcePlatform(m, info), Hide: kustomize.ExportHider(root)}
 	// invoking verify.Build to build the generic set the same way verify does, its defined in pkg/verify/dryrun.go
 	objs, err := verify.Build(root, root)
 	if err != nil {
 		return nil, nil, err
+	}
+	// invoking untrusted.Objects to put each object through the redactor, an older version's export can hold a value it kept, so none reaches a note, a decision or the overlay, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Objects(context.Background(), objs); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", root, err)
 	}
 	earlier := opts.Earlier
 	// checking if earlier choices were given, if not the export's own decisions file carries them over, its defined in write.go
@@ -101,6 +111,12 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	// checking if the snapshot was given, if not its the one the export took, its defined in exportsource.go
 	if snap == nil {
 		snap = exportSnapshot(root, info)
+		// invoking untrusted.Snapshot for the snapshot file too, its defined in internal/untrusted/untrusted.go
+		if snap != nil {
+			if err := untrusted.Snapshot(context.Background(), snap); err != nil {
+				return nil, nil, fmt.Errorf("%s: the export's snapshot: %w", root, err)
+			}
+		}
 	}
 	in.Shape = ShapeOf(snap)
 	// invoking exportSource to gather what the export recorded about its source, its defined in exportsource.go
@@ -113,6 +129,11 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	if err != nil {
 		return nil, in, err
 	}
+	// the equivalents the translation adds are written too, so their keys are hidden in what's said about them
+	for _, a := range r.Added {
+		in.Hide.AddObject(a.Object)
+	}
+	r.Hide = in.Hide
 	return r, in, nil
 }
 

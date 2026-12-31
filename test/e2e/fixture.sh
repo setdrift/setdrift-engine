@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # runs the e2e on the standing fixture cluster of a cloud, enrolled in the SetDrift fixture org, in five steps however the run ends
 #   up        aws and gcp scale the fixture's node group or pool from 0 to FIXTURE_NODES (3) and wait for Ready, the Azure fixture always runs
-#   test      populate, export with --cloud, verify and diff, as cloud-run.sh does, only in the run's own namespaces sd-e2e-<run>-<name>
+#   test      populate, export with --cloud, verify and diff, as cloud-run.sh does, only in the run's own namespaces sd-e2e-<run>-<name>,
+#             then the bad target profile values, see values-cloud.sh, and SetDrift's footprint over all of it, see footprint-watch.sh
 #   clean up  delete what the run made in the cluster, then each cloud resource the cluster made for it, by the run's label, namespaces and Services
 #             on Azure only what is new since the list of the fixture's node resource group made before the run, and tied to the run
 #   verify    list both again and fail loudly when anything of the run is left, on Azure also when that group doesnt match its start list,
@@ -86,6 +87,9 @@ e2e_traps cleanup
 work=$(mktemp -d)
 # a copy of the fixture's kubeconfig for the run, so nothing else the shell has is reached
 export KUBECONFIG=$work/kubeconfig
+# sourcing values-cloud.sh for values_cloud, the bad target profile values
+# shellcheck source=values-cloud.sh
+source "$here/values-cloud.sh"
 # past E2E_RUN_DEADLINE seconds, 3 hours by default, the run is stopped and its cleanup runs, so a hung step never leaves the nodes billing
 e2e_watchdog "${E2E_RUN_DEADLINE:-10800}"
 e2e_stay_awake
@@ -116,9 +120,14 @@ chmod 600 "$KUBECONFIG"
 [[ $cloud != aws ]] || phase inventory fx_aws_start "$rec"
 upped=1
 phase ready fx_gate
+# sampling SetDrift's pods from here until the cleanup, see footprint-watch.sh
+fp_started=1
+fp_start
 
 # test
 cloud_run
+phase values values_cloud
+[[ $fails == 0 ]] || { say "$fails checks failed"; exit 1; }
 e2e_done=1
 
 # Copyright The SetDrift Authors

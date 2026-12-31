@@ -148,7 +148,7 @@ func TestNewAzureReader(t *testing.T) {
 			want:     azureinventory.Cluster{Subscription: aksSub, ResourceGroup: "acme-prod", Name: "prod"},
 			location: "eastus"},
 		{name: "no cluster keeps the nodes' group", cl: cloudCluster{project: aksSub}, nodeGroup: "acme-other-nodes",
-			err: "0 AKS clusters your credentials can read in subscription " + aksSub + " keep their nodes in resource group acme-other-nodes: pass --cloud-cluster, --cloud-location and --cloud-resource-group"},
+			err: "0 AKS clusters you can read in subscription " + aksSub + " keep their nodes in resource group acme-other-nodes: pass --cloud-cluster, --cloud-location and --cloud-resource-group"},
 		{name: "no nodes to read", err: "pass --cloud-cluster, --cloud-location, --cloud-project and --cloud-resource-group"},
 	} {
 		r, err := newAzureReader(context.Background(), aksARM(), c.cl, c.nodeGroup, c.region)

@@ -184,6 +184,26 @@ func TestSafeKindsNotScanned(t *testing.T) {
 	}
 }
 
+// check that an annotation on an object of a group left alone, a CRD, a SealedSecret or a SecretProviderClass, is judged as on any kind, while its spec stays as it was
+// a CRD's schema property named password describes a field, so it stays
+func TestSafeKindsAnnotationsJudged(t *testing.T) {
+	value := "password=Ns6Tw1Qk8Xr4" + "Vm9Lb2Pz7Hj3Fd5Gy0Ca"
+	for _, gv := range [][2]string{
+		{"apiextensions.k8s.io/v1", "CustomResourceDefinition"},
+		{"bitnami.com/v1alpha1", "SealedSecret"},
+		{"secrets-store.csi.x-k8s.io/v1", "SecretProviderClass"},
+	} {
+		o := process(t, `{"apiVersion": "`+gv[0]+`", "kind": "`+gv[1]+`", "metadata": {"name": "widgets", "annotations": {"acme.io/cfg": "`+value+`"}},
+		  "spec": {"versions": [{"schema": {"openAPIV3Schema": {"properties": {"password": {"type": "string", "description": "the database password"}}}}}]}}`)
+		if got := o.GetAnnotations()["acme.io/cfg"]; got != redact.Placeholder {
+			t.Errorf("%s: annotation %q, want it redacted", gv[1], got)
+		}
+		if p := paths(o); len(p) != 1 || p[0] != "metadata.annotations.acme.io/cfg" {
+			t.Errorf("%s: redactions %v, want only the annotation", gv[1], p)
+		}
+	}
+}
+
 // check that Values uses the manifest detection on a document that isnt an object and gives back the paths it replaced, without a leading dot
 func TestValues(t *testing.T) {
 	v := map[string]any{
@@ -302,7 +322,7 @@ func TestCredentialKind(t *testing.T) {
 	}
 }
 
-// check that a secret in a config file of many lines replaces only its own line's value, the other lines stay as they were
+// check that a secret in a config file of many lines replaces the value whole, never spliced, so no piece of it is left
 // and that the finding names the path but never the value
 func TestEmbeddedSecretLineReplaced(t *testing.T) {
 	ini := "[security]\nadmin_user = admin\nadmin_password = Hunter2Hunter2\ncookie_samesite = lax\n"
@@ -313,8 +333,8 @@ func TestEmbeddedSecretLineReplaced(t *testing.T) {
 	}
 	o := process(t, string(b))
 	got := o.Object["data"].(map[string]any)["grafana.ini"]
-	want := "[security]\nadmin_user = admin\nadmin_password = " + redact.Placeholder + "\ncookie_samesite = lax\n"
-	// checking if only the password line changed
+	want := redact.Placeholder
+	// checking if the value was replaced whole
 	if got != want {
 		t.Errorf("grafana.ini = %q, want %q", got, want)
 	}
@@ -463,7 +483,7 @@ func TestWebhookTokenAfterManyURLs(t *testing.T) {
 	}
 }
 
-// TestWebhookTokenInLines checks a webhook token on one line of many is redacted, and what follows its URL in a list, and the other lines, are kept
+// TestWebhookTokenInLines checks a webhook token on one line of many is redacted, the value replaced whole
 func TestWebhookTokenInLines(t *testing.T) {
 	const token = "qZ7xLm2Rt9Wv4Kp8Ns3Jd6Hf1Gc5Yb0E"
 	v := "url: https://hooks.shop.example/notify/" + token + ",KEEP-csv,us-east-1\nregion: us-east-1"
@@ -472,11 +492,9 @@ func TestWebhookTokenInLines(t *testing.T) {
 	if strings.Contains(got, token) {
 		t.Errorf("the token was kept")
 	}
-	// checking if the list after the URL, the slash before the token or the next line were lost
-	for _, keep := range []string{"https://hooks.shop.example/notify/", ",KEEP-csv,us-east-1\n", "region: us-east-1"} {
-		if !strings.Contains(got, keep) {
-			t.Errorf("%q was lost from %q", keep, got)
-		}
+	// checking if the value was replaced whole
+	if got != redact.Placeholder {
+		t.Errorf("got %q, want the value replaced whole", got)
 	}
 }
 
