@@ -34,19 +34,19 @@ type doorCheck struct{ name, tell, why, pass string }
 var doorCheckList = []doorCheck{
 	{"unseeded", "random input no seed fixes, math/rand's global source, a clock seed, or crypto/rand with no `cryptotest.SetGlobalRandom`",
 		"reads random input no seed fixes, so two runs read different input", "seed it with a constant, `rand.New(rand.NewPCG(1, n))`, or call `cryptotest.SetGlobalRandom(t, 1)` first"},
-	{"sleep", "a `time.Sleep` straight in a test or subtest, outside a poll loop or work handed to a server",
+	{"sleep", "a `time.Sleep`, or a wait on `time.After` or a new timer outside a select, straight in a test or subtest, outside a poll loop or work handed to a server",
 		"sleeps on the wall clock, which a busy runner stretches, so the result depends on the machine's load", "wait on a signal, a channel or a poll loop with a long deadline"},
-	{"port", "a listen on a literal address with a port other than 0",
+	{"port", "a listen on an address, a literal or a const or variable set to one, with a port other than 0",
 		"listens on a fixed TCP port, which another test or process on the runner can hold", "listen on port 0, or use `httptest.NewServer`, and read the address back"},
-	{"internet", "a literal URL or host in an HTTP call, dial or lookup that isn't local or reserved for examples",
+	{"internet", "a URL or host, a literal or a const or variable set to one, in an HTTP call, dial or lookup that isn't local or reserved for examples",
 		"calls a real host on the internet, which can be down, slow or changed", "serve the answer from `httptest`, or use an `example.com` or `.invalid` name"},
-	{"write", "a write, create or mkdir on a literal path or `os.TempDir`, outside a golden `-update` branch",
+	{"write", "a write, create or mkdir on a path, a literal or a const or variable set to one, or `os.TempDir`, outside a golden `-update` branch",
 		"writes outside t.TempDir, so a run leaves files that change the next one", "write under `t.TempDir()`"},
 	{"noassert", "a test that never calls `t.Error`, `t.Fatal` or `t.Fail` and never hands `t` to a helper",
 		"has no assertion and passes nothing t to a helper, so it can't fail on wrong output", "check the result and fail on a wrong one"},
 	{"skip", "a `t.Skip` straight in the test's body, under no condition",
 		"skips every time, so it never runs", "skip only under a condition, like a missing tool, or delete the test"},
-	{"global", "`os.Setenv`, `os.Chdir` or a change to a package variable that no `defer`, `t.Cleanup`, `t.Setenv`, `t.Chdir` or restore function puts back",
+	{"global", "`os.Setenv`, `os.Chdir` or a change to a package variable, an assignment, `++` or `+=`, or one to its entry or field, that no `defer`, `t.Cleanup`, `t.Setenv`, `t.Chdir` or restore function puts back",
 		"changes the environment, working folder or a package variable with no cleanup, so the next test sees it", "use `t.Setenv` or `t.Chdir`, or put the old value back in `t.Cleanup`"},
 	{"shell", "a shell test, a `-test.sh` or `_test.sh` file, that never mentions a timeout",
 		"a shell test with no timeout, a hang holds the job until its time limit", "run it, or its slow steps, under `timeout`"},
@@ -110,7 +110,10 @@ A test that was already on main when the door started and fails a check is liste
 
 // doorAllowed are the tests, by file:test:check, that show a check's tell but where the tell misreads them, each with why
 // it's for a heuristic that misfires, a test that really has the problem gets fixed
-var doorAllowed = map[string]string{}
+var doorAllowed = map[string]string{
+	// bouncer.tsv is rewritten only under -bouncer-write, run once by hand when the Bouncer started, like a golden -update
+	"internal/testguard/door_test.go:TestDoor:write": "rewrites bouncer.tsv only under -bouncer-write",
+}
 
 // writeBouncer writes bouncer.tsv from the tests as they are, run once when the Bouncer started, go test ./internal/testguard -run '^TestDoor$' -bouncer-write
 // running it again would let every test failing the door in, so it refuses once the file has rows
@@ -168,12 +171,12 @@ func TestDoor(t *testing.T) {
 func TestBouncerOnlyShrinks(t *testing.T) {
 	required := os.Getenv("BOUNCER_BASE_REQUIRED") == "1"
 	base, ok, err := baseBouncer(repoRoot(t))
-	switch {
-	case err != nil && required:
+	switch baseVerdict(required, ok, err) {
+	case "fail":
 		t.Fatalf("can't read main's %s: %v", bouncerFile, err)
-	case err != nil:
+	case "skip":
 		t.Skipf("can't read main's %s here, make lint checks it: %v", bouncerFile, err)
-	case !ok:
+	case "new":
 		t.Logf("main doesnt have %s yet, this pull request adds it", bouncerFile)
 		return
 	}
@@ -185,6 +188,66 @@ func TestBouncerOnlyShrinks(t *testing.T) {
 		if !in[r.file+" "+r.test+" "+r.checks+" "+r.sum] {
 			t.Errorf("bouncer.tsv has %s %s %s %s, which main's copy doesnt, the list only shrinks, a test gets in by passing the door", r.file, r.test, r.checks, r.sum)
 		}
+	}
+}
+
+// baseVerdict says what the shrink check does with main's copy: fail when it's required and can't be read, as in CI, skip when it can't be read elsewhere, new when main doesnt have it yet, else check
+func baseVerdict(required, ok bool, err error) string {
+	switch {
+	case err != nil && required:
+		return "fail"
+	case err != nil:
+		return "skip"
+	case !ok:
+		return "new"
+	}
+	return "check"
+}
+
+// check that the shrink check reads main's list where the branch left main, so a branch behind main isnt failed for a row main dropped since, and fails when CI can't read main
+func TestBouncerBase(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=acme", "-c", "user.email=acme@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	list := filepath.Join(dir, "internal", "testguard", bouncerFile)
+	put := func(rows string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(list), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(list, []byte(rows), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "-A")
+		git("commit", "-q", "-m", "list")
+	}
+	git("init", "-q", "-b", "main")
+	put("a_test.go\tTestA\tsleep\tno\t111111111111\nb_test.go\tTestB\tsleep\tno\t222222222222\n")
+	// no origin/main, like a shallow clone, fails only where it's required
+	_, ok, err := baseBouncer(dir)
+	if err == nil || baseVerdict(true, ok, err) != "fail" || baseVerdict(false, ok, err) != "skip" {
+		t.Fatalf("no origin/main: err %v, required gives %s, else %s", err, baseVerdict(true, ok, err), baseVerdict(false, ok, err))
+	}
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("checkout", "-q", "-b", "shop")
+	git("checkout", "-q", "main")
+	put("a_test.go\tTestA\tsleep\tno\t111111111111\n")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	git("checkout", "-q", "shop")
+	base, ok, err := baseBouncer(dir)
+	if err != nil || !ok || baseVerdict(true, ok, err) != "check" {
+		t.Fatalf("base: ok %v, %v", ok, err)
+	}
+	if !strings.Contains(string(base), "TestB") {
+		t.Error("a branch behind main was read against main's tip, which dropped TestB since the branch left it")
 	}
 }
 
@@ -395,6 +458,40 @@ func TestUnrelatedRestore(t *testing.T) {
 
 func TestIncrements(t *testing.T) { shared++; t.Fatal("x") }
 
+func TestAddsTo(t *testing.T) { shared += 2; t.Fatal("x") }
+
+func TestSliceEntry(t *testing.T) { slots[0] = 1; t.Fatal("x") }
+
+func TestField(t *testing.T) { conf.N = 1; t.Fatal("x") }
+
+func TestAfter(t *testing.T) { <-time.After(time.Millisecond); t.Fatal("x") }
+
+func TestTimer(t *testing.T) { <-time.NewTimer(time.Millisecond).C; t.Fatal("x") }
+
+const addr = "127.0.0.1:8080"
+
+func TestPortConst(t *testing.T) { l, _ := net.Listen("tcp", addr); l.Close(); t.Fatal("x") }
+
+func TestWriteVar(t *testing.T) {
+	path := "/var/acme/y"
+	_ = os.WriteFile(path, nil, 0o600)
+	t.Fatal("x")
+}
+
+func TestDeadline(t *testing.T) {
+	done := make(chan struct{})
+	close(done)
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("never done")
+	}
+	path := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMapEntry(t *testing.T) { table["a"] = 1; t.Fatal("x") }
 
 func TestChdirAbsoluteWrite(t *testing.T) {
@@ -480,7 +577,7 @@ func check(t *testing.T) { t.Helper() }
 	if err := os.WriteFile(filepath.Join(dir, "bad", "bad_test.go"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bad", "bad.go"), []byte("package bad\n\nvar shared = 1\n\nvar table = map[string]int{}\n\nvar _ = shared\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "bad", "bad.go"), []byte("package bad\n\nvar shared = 1\n\nvar table = map[string]int{}\n\nvar slots = []int{0}\n\nvar conf struct{ N int }\n\nvar _ = shared\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "hang-test.sh"), []byte("#!/usr/bin/env bash\nread -r x\n"), 0o600); err != nil {
@@ -501,7 +598,7 @@ func check(t *testing.T) { t.Helper() }
 			got[f.test+" "+f.check] = true
 		}
 	}
-	want := []string{"TestSleeps sleep", "TestSleepsInSubtest sleep", "TestGlobalOtherDefer global", "TestGlobalVar global", "TestRangeSleeps sleep", "TestLookup internet", "TestUnrelatedRestore global", "TestIncrements global", "TestMapEntry global", "TestChdirAbsoluteWrite write", "trailing-test.sh shell", "TestNoAssertSubtest noassert", "TestSkipSubtest skip", "TestHelperSleeps sleep", "commented-test.sh shell", "TestPort port", "TestInternet internet", "TestWrite write", "TestNoAssert noassert", "TestSkip skip", "TestGlobal global", "TestUnseeded unseeded", "hang-test.sh shell"}
+	want := []string{"TestSleeps sleep", "TestSleepsInSubtest sleep", "TestGlobalOtherDefer global", "TestGlobalVar global", "TestRangeSleeps sleep", "TestLookup internet", "TestUnrelatedRestore global", "TestIncrements global", "TestMapEntry global", "TestAddsTo global", "TestSliceEntry global", "TestField global", "TestAfter sleep", "TestTimer sleep", "TestPortConst port", "TestWriteVar write", "TestChdirAbsoluteWrite write", "trailing-test.sh shell", "TestNoAssertSubtest noassert", "TestSkipSubtest skip", "TestHelperSleeps sleep", "commented-test.sh shell", "TestPort port", "TestInternet internet", "TestWrite write", "TestNoAssert noassert", "TestSkip skip", "TestGlobal global", "TestUnseeded unseeded", "hang-test.sh shell"}
 	for _, w := range want {
 		if !got[w] {
 			t.Errorf("the door missed %s", w)
@@ -655,6 +752,8 @@ func goDoor(t *testing.T, root, dir string, paths []string) ([]doorFinding, map[
 	// a test file's own variables, like a benchmark's sink, are the tests' scratch and left out
 	pkgVars := map[string]map[string]bool{}
 	pkgSpecs := map[*ast.ValueSpec]bool{}
+	// the package-level strings, consts and vars set to a literal, by package name, so an address, path or statement held in one is read like the literal
+	pkgStrs := map[string]map[string]string{}
 	for _, path := range paths {
 		file, err := parser.ParseFile(fset, path, nil, 0)
 		if err != nil {
@@ -663,6 +762,21 @@ func goDoor(t *testing.T, root, dir string, paths []string) ([]doorFinding, map[
 		pkg := strings.TrimSuffix(file.Name.Name, "_test")
 		if pkgVars[pkg] == nil {
 			pkgVars[pkg] = map[string]bool{}
+			pkgStrs[pkg] = map[string]string{}
+		}
+		for _, decl := range file.Decls {
+			if gd, ok := decl.(*ast.GenDecl); ok && (gd.Tok == token.CONST || gd.Tok == token.VAR) {
+				for _, spec := range gd.Specs {
+					vs := spec.(*ast.ValueSpec)
+					for i, n := range vs.Names {
+						if i < len(vs.Values) {
+							if v, ok := stringLit(vs.Values[i]); ok {
+								pkgStrs[pkg][n.Name] = v
+							}
+						}
+					}
+				}
+			}
 		}
 		for _, decl := range file.Decls {
 			if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.VAR && !strings.HasSuffix(path, "_test.go") {
@@ -691,13 +805,14 @@ func goDoor(t *testing.T, root, dir string, paths []string) ([]doorFinding, map[
 		names := importNames(p.file)
 		pkg := p.file.Name.Name
 		vars := pkgVars[strings.TrimSuffix(pkg, "_test")]
+		strs := pkgStrs[strings.TrimSuffix(pkg, "_test")]
 		for _, decl := range p.file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || fn.Recv != nil || fn.Name.Name == "TestMain" {
 				continue
 			}
 			at := func(n ast.Node) string { return p.rel + ":" + strconv.Itoa(fset.Position(n.Pos()).Line) }
-			sc := &scanned{rel: p.rel, pkg: pkg, name: fn.Name.Name, where: at(fn), sum: funcFingerprint(fset, fn), tells: doorTells(fn, names, vars, pkgSpecs, at)}
+			sc := &scanned{rel: p.rel, pkg: pkg, name: fn.Name.Name, where: at(fn), sum: funcFingerprint(fset, fn), tells: doorTells(fn, names, vars, pkgSpecs, strs, at)}
 			sums[p.rel+" "+fn.Name.Name] = sc.sum
 			if strings.HasPrefix(fn.Name.Name, "Test") {
 				tests = append(tests, sc)
@@ -773,8 +888,10 @@ type doorCall struct {
 }
 
 // doorTells runs the Go checks over one function, a test or a helper
-func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, pkgSpecs map[*ast.ValueSpec]bool, at func(ast.Node) string) doorTell {
+func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, pkgSpecs map[*ast.ValueSpec]bool, strs map[string]string, at func(ast.Node) string) doorTell {
 	tl := doorTell{hits: map[string]string{}, changed: map[string]string{}, restored: map[string]bool{}}
+	// str reads a string a literal, or a const or var set to one, holds
+	str := func(e ast.Expr) (string, bool) { return stringValue(e, strs) }
 	hits := tl.hits
 	hit := func(check string, n ast.Node) {
 		if _, ok := hits[check]; !ok {
@@ -835,7 +952,7 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 	}
 	envKey := func(args []ast.Expr) string {
 		if len(args) > 0 {
-			if v, ok := stringLit(args[0]); ok {
+			if v, ok := str(args[0]); ok {
 				return "env " + v
 			}
 		}
@@ -876,22 +993,22 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 			switch {
 			case pkg == "time" && name == "Sleep" && !pollOrWork(stack[:len(stack)-1]):
 				hit("sleep", n)
-			case pkg == "net" && (name == "Listen" || name == "ListenPacket") && len(n.Args) == 2 && fixedPort(n.Args[1]),
-				pkg == "net/http" && (name == "ListenAndServe" || name == "ListenAndServeTLS") && len(n.Args) > 0 && fixedPort(n.Args[0]),
-				pkg == "crypto/tls" && name == "Listen" && len(n.Args) > 1 && fixedPort(n.Args[1]):
+			case pkg == "net" && (name == "Listen" || name == "ListenPacket") && len(n.Args) == 2 && fixedPort(n.Args[1], str),
+				pkg == "net/http" && (name == "ListenAndServe" || name == "ListenAndServeTLS") && len(n.Args) > 0 && fixedPort(n.Args[0], str),
+				pkg == "crypto/tls" && name == "Listen" && len(n.Args) > 1 && fixedPort(n.Args[1], str):
 				hit("port", n)
 			// http.NewRequest only builds a request, a handler test sends it nowhere, so only the calls that send are read
 			case pkg == "net/http" && (name == "Get" || name == "Head" || name == "Post" || name == "PostForm"),
 				pkg == "net" && strings.HasPrefix(name, "Dial") || pkg == "net" && strings.HasPrefix(name, "Lookup"):
 				for _, a := range n.Args {
-					if internetHost(a) {
+					if internetHost(a, str) {
 						hit("internet", n)
 					}
 				}
 			case pkg == "os" && (name == "WriteFile" || name == "Create" || name == "Mkdir" || name == "MkdirAll") && len(n.Args) > 0,
 				pkg == "os" && name == "OpenFile" && len(n.Args) > 1 && opensToWrite(n.Args[1]):
-				if outsideTemp(n.Args[0], names) && !underUpdate(stack) {
-					v, lit := stringLit(n.Args[0])
+				if outsideTemp(n.Args[0], names, str) && !underUpdate(stack) {
+					v, lit := str(n.Args[0])
 					writes = append(writes, write{n, lit && !filepath.IsAbs(v)})
 				}
 			case pkg == "os" && (name == "Setenv" || name == "Unsetenv"):
@@ -939,6 +1056,11 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 		case *ast.IncDecStmt:
 			if k := productVar(n.X); k != "" {
 				change(k, n)
+			}
+		case *ast.UnaryExpr:
+			// <-time.After(d) and <-time.NewTimer(d).C wait like a sleep, a select case beside another channel is a deadline, not a wait
+			if n.Op == token.ARROW && timerWait(n.X, names) && !inSelect(stack) && !pollOrWork(stack[:len(stack)-1]) {
+				hit("sleep", n)
 			}
 		}
 		return true
@@ -1103,14 +1225,68 @@ func isPkgSpec(obj *ast.Object, specs map[*ast.ValueSpec]bool) bool {
 // portLit finds a literal address with a port that isnt 0, like "127.0.0.1:8080" or ":9443"
 var portLit = regexp.MustCompile(`:([0-9]{2,5})$`)
 
-// fixedPort tells if an address argument is a string literal with a fixed port, port 0 asks the system for a free one
-func fixedPort(e ast.Expr) bool {
-	s, ok := stringLit(e)
+// fixedPort tells if an address argument is a string, a literal or a const or var set to one, with a fixed port, port 0 asks the system for a free one
+func fixedPort(e ast.Expr, str func(ast.Expr) (string, bool)) bool {
+	s, ok := str(e)
 	if !ok {
 		return false
 	}
 	m := portLit.FindStringSubmatch(s)
 	return m != nil && strings.Trim(m[1], "0") != ""
+}
+
+// stringValue gives back the string a literal holds, or a const or var set to one, in the function, its file or its package, strs
+// a variable set from anything else, or set again later, is read by its first value or not at all, the glance follows one step
+func stringValue(e ast.Expr, strs map[string]string) (string, bool) {
+	if v, ok := stringLit(e); ok {
+		return v, true
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	if id.Obj == nil {
+		v, ok := strs[id.Name]
+		return v, ok
+	}
+	switch d := id.Obj.Decl.(type) {
+	case *ast.ValueSpec:
+		for i, n := range d.Names {
+			if n.Name == id.Name && i < len(d.Values) {
+				return stringLit(d.Values[i])
+			}
+		}
+	case *ast.AssignStmt:
+		for i, l := range d.Lhs {
+			if l, ok := l.(*ast.Ident); ok && l.Name == id.Name && i < len(d.Rhs) && len(d.Lhs) == len(d.Rhs) {
+				return stringLit(d.Rhs[i])
+			}
+		}
+	}
+	return "", false
+}
+
+// timerWait tells if a channel is a timer's, time.After(d) or time.NewTimer(d).C, so receiving from it waits out d
+func timerWait(e ast.Expr, names map[string]string) bool {
+	if sel, ok := e.(*ast.SelectorExpr); ok && sel.Sel.Name == "C" {
+		e = sel.X
+	}
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	pkg, name := callName(call, names)
+	return pkg == "time" && (name == "After" || name == "NewTimer")
+}
+
+// inSelect tells if a receive is a select case's own, where a timer is a deadline beside the channel the test waits on
+// the stack ends at the receive, its statement before it, the case before that
+func inSelect(stack []ast.Node) bool {
+	if len(stack) < 3 {
+		return false
+	}
+	cc, ok := stack[len(stack)-3].(*ast.CommClause)
+	return ok && cc.Comm == stack[len(stack)-2]
 }
 
 // stringLit gives back a string literal's value
@@ -1126,9 +1302,9 @@ func stringLit(e ast.Expr) (string, bool) {
 // localHost finds the hosts that never leave the machine or are reserved for examples and tests, RFC 2606 and 6761
 var localHost = regexp.MustCompile(`^(localhost|127\.[0-9.]+|\[::1\]|::1|0\.0\.0\.0|.*\.(invalid|test|example|localhost|local|internal)|(.*\.)?example\.(com|org|net))$`)
 
-// internetHost tells if an argument is a literal URL or host:port naming a host outside the machine
-func internetHost(e ast.Expr) bool {
-	s, ok := stringLit(e)
+// internetHost tells if an argument is a URL or host:port, a literal or a const or var set to one, naming a host outside the machine
+func internetHost(e ast.Expr, str func(ast.Expr) (string, bool)) bool {
+	s, ok := str(e)
 	if !ok {
 		return false
 	}
@@ -1149,20 +1325,20 @@ func internetHost(e ast.Expr) bool {
 	return host != "" && host != "[" && !localHost.MatchString(host)
 }
 
-// outsideTemp tells if a path written to is plainly outside the test's temp folder, a literal path, os.TempDir, or a join that starts with either
-// a path held in a variable is taken as the test's own, the glance can't follow it
-func outsideTemp(e ast.Expr, names map[string]string) bool {
+// outsideTemp tells if a path written to is plainly outside the test's temp folder, a literal path or a const or var set to one, os.TempDir, or a join that starts with either
+// a path a variable gets from anything but a literal, like t.TempDir, is taken as the test's own, the glance doesn't follow it further
+func outsideTemp(e ast.Expr, names map[string]string, str func(ast.Expr) (string, bool)) bool {
 	if call, ok := e.(*ast.CallExpr); ok {
 		pkg, name := callName(call, names)
 		switch {
 		case pkg == "os" && name == "TempDir":
 			return true
 		case pkg == "path/filepath" && name == "Join" && len(call.Args) > 0:
-			return outsideTemp(call.Args[0], names)
+			return outsideTemp(call.Args[0], names, str)
 		}
 		return false
 	}
-	v, ok := stringLit(e)
+	v, ok := str(e)
 	return ok && v != "/dev/null"
 }
 
