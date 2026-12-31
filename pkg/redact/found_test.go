@@ -532,6 +532,36 @@ func TestFoundMarkedBySpans(t *testing.T) {
 	}
 }
 
+// check that a value holding double quotes, like concatenated or quoted list strings, is found inside a longer string with any number of parts
+func TestFoundMarkedQuotedParts(t *testing.T) {
+	key := foundKey(t)
+	for _, n := range []int{2, 6, 7, 8, 13, 40} {
+		for _, sep := range []string{`":"`, `"/`, `"="`, `"@`} {
+			// n parts, each fresh
+			parts := make([]string, n)
+			for i := range parts {
+				parts[i] = "acme-fake-" + strings.ToLower(rand.Text()[:8])
+			}
+			val := strings.Join(parts, sep)
+			m, _ := json.Marshal(map[string]any{"data": map[string]any{"PASSWORD": val, "color": "teal"}})
+			v, err := foundmatrix.Case{Keys: []string{"f:data", "f:PASSWORD"}}.Report(string(m), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, in := range []string{"--password=V", "PW=V", "postgres://admin:V@db/shop", "export PW='V'", "--secret V"} {
+				b, _ := json.Marshal(map[string]any{"data": map[string]any{"ARGS": strings.ReplaceAll(in, "V", val), "color": "teal"}})
+				s := foundmatrix.Snapshot(string(b))
+				if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil {
+					t.Fatal(err)
+				}
+				if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, `{"data":{"ARGS":"SETDRIFT_REDACTED","color":"teal"}}`) {
+					t.Errorf("%d parts joined by %s in %s: kept", n, sep, in)
+				}
+			}
+		}
+	}
+}
+
 // check that a hash match alone never blanks a name, a namespace, a selector or a short label value, the floor still blanks one at the path as written
 func TestFoundHashKeepsIdentity(t *testing.T) {
 	key := foundKey(t)
