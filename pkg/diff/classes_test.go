@@ -450,3 +450,6 @@ func TestIngressGKEAddonUnreadBothSides(t *testing.T) {
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
+
+// TestProbePlanted is a planted failure, the probe PR never merges
+func TestProbePlanted(t *testing.T) { t.Fatal("planted failure") }
