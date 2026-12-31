@@ -1,1 +1,30 @@
-# placeholder
+# packages whose test results ci-test.sh may take from an earlier push's cache, when reuse is on, one package directory a line, sorted
+# built 2026-12-31 in two steps, and rebuilt the same way
+#   1. HERMETIC_CANDIDATES=1 go test -run TestHermeticList -v ./internal/testguard lists every package whose test files dont import
+#      os/exec, net, net/http, syscall, docker, testcontainers, kind, envtest or a kubeconfig client, and dont name an absolute, temp,
+#      home or parent folder, KUBECONFIG or DOCKER_HOST
+#   2. those candidates passed go test -count=1 in a container with no network, no docker socket, no KUBECONFIG and an empty HOME
+# a package that failed step 2 stays off, TestHermeticList fails if a listed package's tests stop passing step 1
+cmd/agent
+internal/imageref
+internal/leakfixture
+internal/memlimit
+internal/redactparity
+internal/version
+pkg/agentconformance
+pkg/diff
+pkg/helmsource
+pkg/hygiene
+pkg/identity
+pkg/inventory
+pkg/lifecycle
+pkg/netpolicy
+pkg/ownership
+pkg/portability
+pkg/resource
+pkg/snapshot
+pkg/snapshot/seal
+pkg/targetprofile
+test/article2/tally
+test/e2e/drift-harness/score
+test/e2e/groundtruth/compare/cmd/gt

@@ -100,14 +100,17 @@ if [ "$everything" = true ]; then
   run=("${all[@]}")
 else
   echo "changed packages: ${changed[*]-none}"
-  # the packages whose tests read the module's source or run programs, go list, git grep, which see every package, run on any change
-  # their test files import one of these
-  readers='os/exec|go/parser|go/build|golang.org/x/tools/go/packages'
-  while read -r p imports; do
-    if grep -qwE "$readers" <<<"$imports"; then
-      run+=("$p")
-    fi
-  done < <(go list -f '{{.ImportPath}}{{range .TestImports}} {{.}}{{end}}{{range .XTestImports}} {{.}}{{end}}' "${all[@]}")
+  # the packages whose tests read Go source their test binary doesnt build, so any change can change their result, run on every change
+  # a test file that runs go or git, or parses or walks folders and names a parent folder, marks its package
+  walks='"go/parser"|"go/build"|"golang\.org/x/tools/go/packages"|filepath\.Walk(Dir)?\('
+  while read -r p dir files; do
+    for f in $files; do
+      if { grep -qE "$walks" "$dir/$f" && grep -qE '"\.\.(/|")' "$dir/$f"; } || grep -qE 'exec\.Command(Context)?\((ctx, )?"(go|git)"' "$dir/$f"; then
+        run+=("$p")
+        break
+      fi
+    done
+  done < <(go list -f '{{.ImportPath}} {{.Dir}}{{range .TestGoFiles}} {{.}}{{end}}{{range .XTestGoFiles}} {{.}}{{end}}' "${all[@]}")
   # every package whose test binary builds a changed package, the test variants of a package go list names "p [q.test]"
   if [ ${#changed[@]} -gt 0 ]; then
     while IFS='|' read -r p deps; do
