@@ -3,6 +3,7 @@
 package redact
 
 import (
+	"maps"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -87,6 +88,14 @@ func TestRunStartsFindTheSame(t *testing.T) {
 		t.Fatal("no locator")
 	}
 	parts := []string{"https://", "HTTP://", "http:\\/\\/", "xhttp://", "_https://", "-http://", "api.acme.io", "/v1/", "bot123456:", "AAH9kq2Lx7Rm4Tz8Wn5Pv3Yb6Jc1Fd0GsQe", "/send", " ", "\"", ",", "h", "ttp", "s", "a", "9"}
+	// a pattern with no run start would find the same span both ways, so the comparison would prove nothing
+	if runStarts[p.what] == nil {
+		t.Fatalf("no run start for %q", p.what)
+	}
+	saved := runStarts
+	t.Cleanup(func() { runStarts = saved })
+	without := maps.Clone(saved)
+	delete(without, p.what)
 	found := 0
 	for i := range 20_000 {
 		var b strings.Builder
@@ -94,10 +103,9 @@ func TestRunStartsFindTheSame(t *testing.T) {
 			b.WriteString(parts[r.IntN(len(parts))])
 		}
 		v := b.String()
-		next := runStarts[p.what]
-		delete(runStarts, p.what)
+		runStarts = without
 		s0, e0, ok0 := locateEach(p, locate, v)
-		runStarts[p.what] = next
+		runStarts = saved
 		s1, e1, ok1 := locateEach(p, locate, v)
 		if s0 != s1 || e0 != e1 || ok0 != ok1 {
 			t.Fatalf("seed %d, run %d: %q found (%d %d %v) before, (%d %d %v) now", seed, i, v, s0, e0, ok0, s1, e1, ok1)
