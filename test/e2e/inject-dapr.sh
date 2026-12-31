@@ -66,7 +66,7 @@ else
 fi
 
 say "creating $name"
-kind create cluster --name "$name" --wait 180s >/dev/null
+e2e_kind_create --name "$name" --wait 180s >/dev/null
 
 say "installing Dapr, chart $dapr_chart_version"
 # the injector injects a Pod only when system:masters, a workload controller or a service account it allows creates it,

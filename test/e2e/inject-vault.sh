@@ -67,7 +67,7 @@ else
 fi
 
 say "creating $name"
-kind create cluster --name "$name" --wait 180s >/dev/null
+e2e_kind_create --name "$name" --wait 180s >/dev/null
 
 say "installing Vault in dev mode with the agent injector, chart $vault_chart_version"
 # failurePolicy Fail so a Pod is never created unmutated while the injector starts

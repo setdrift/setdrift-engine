@@ -1000,6 +1000,56 @@ expect "split remove fails when the volumes cant be read" sh_not split_gone fail
 expect "split remove fails when a volume is left" sh_not split_gone pvc-1
 unset -f kubectl helm
 
+# e2e_kind_create's caps, with a stand-in docker: a 6-CPU, 24 GiB host whose running containers are listed in scratch/ps, one "id cpus memory" a line
+expect "e2e_bytes reads 3g" test "$(e2e_bytes 3g)" = 3221225472
+expect "e2e_bytes reads 2560m" test "$(e2e_bytes 2560m)" = 2684354560
+expect "e2e_bytes reads docker stats' 512MiB" test "$(e2e_bytes 512MiB)" = 536870912
+expect "e2e_bytes reads 1.5GiB" test "$(e2e_bytes 1.5GiB)" = 1610612736
+expect "e2e_bytes refuses a size it cant read" sh_not e2e_bytes 3x
+expect "e2e_nanocpus reads 1.5" test "$(e2e_nanocpus 1.5)" = 1500000000
+docker() {
+  case "$1 ${2:-}" in
+    "info -f") [[ $3 == *NCPU* ]] && echo 6 || echo 25769803776 ;;
+    "ps -q") awk '{print $1}' "$scratch/ps" ;;
+    "inspect -f") shift 2; for id in "$@"; do awk -v id="$id" '$1 == id {print $1, $2, $3}' "$scratch/ps"; done ;;
+    "stats --no-stream") shift 4; for id in "$@"; do echo "1GiB / 24GiB"; done ;;
+    *) return 1 ;;
+  esac
+}
+room() (e2e_kind_defaults; e2e_kind_room "$(e2e_nanocpus "$1")" "$(e2e_bytes "$2")" ${3:-})
+: >"$scratch/ps"
+expect "two capped nodes fit an empty host" room 2.5 5632m
+printf 'a 2500000000 5905580032\n' >"$scratch/ps"
+expect "a second cluster fits beside one" room 2.5 5632m
+printf 'a 2500000000 5905580032\nb 2500000000 5905580032\n' >"$scratch/ps"
+expect "a third cluster waits, the CPUs are held" sh_not room 2.5 5632m
+expect "but it fits the host when empty, so it waits rather than being refused" room 2.5 5632m empty
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do echo "u$i 0 0"; done >"$scratch/ps"
+expect "uncapped containers count at 1.5 times their use, 15 at 1 GiB leave no room" sh_not room 1 1g
+expect "a cluster bigger than the host never fits" sh_not room 8 4g empty
+unset -f docker
+# e2e_kind_capped, every node capped with no swap past the cap
+capped_with() (
+  docker() {
+    case "$1" in
+      ps) printf '%s\n' n1 n2 ;;
+      inspect) [[ ${!#} == n1 ]] && echo "1500000000 3221225472 3221225472" || echo "$CAPS" ;;
+    esac
+  }
+  CAPS=$1 e2e_kind_capped shop
+)
+expect "a cluster with every node capped passes" capped_with "1000000000 2684354560 2684354560"
+expect "a node with no CPU cap fails" sh_not capped_with "0 2684354560 2684354560"
+expect "a node with no memory cap fails" sh_not capped_with "1000000000 0 0"
+expect "a node that can swap past its cap fails" sh_not capped_with "1000000000 2684354560 -1"
+expect "a cluster with no nodes fails" sh_not bash -c "say() { :; }; source '$here/e2e-lib.sh'; docker() { :; }; e2e_kind_capped shop"
+# e2e_kind_create refuses a cluster that can never fit, before any kind call
+expect "e2e_kind_create refuses a cluster no host could hold" sh_not bash -c "say() { :; }; source '$here/e2e-lib.sh'
+  docker() { case \$1 in info) [[ \$3 == *NCPU* ]] && echo 2 || echo 8589934592 ;; esac; }
+  kind() { echo called >'$scratch/kind'; }
+  XDG_CACHE_HOME='$scratch/cache' E2E_KIND_CP_CPUS=4 e2e_kind_create --name shop"
+expect "and never called kind" test ! -e "$scratch/kind"
+
 if ((fails > 0)); then
   say "$fails failed"
   exit 1

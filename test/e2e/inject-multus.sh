@@ -82,7 +82,7 @@ grep -q "$multus_image" "$work/multus-pinned.yml" || {
 }
 
 say "creating $name"
-kind create cluster --name "$name" --wait 180s >/dev/null
+e2e_kind_create --name "$name" --wait 180s >/dev/null
 
 say "installing Multus $multus_version"
 k apply -f "$work/multus-pinned.yml" >/dev/null

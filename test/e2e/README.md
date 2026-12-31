@@ -268,6 +268,16 @@ E2E_RESTORE=1 test/e2e/kind.sh   # then restored onto a second kind cluster and 
 test/e2e/preflight.sh aks        # or gke, eks, all
 ```
 
+Every kind cluster a test makes goes through `e2e_kind_create` in
+[e2e-lib.sh](e2e-lib.sh). It caps each node container's CPU and memory, a
+control plane at 1.5 CPUs and 3 GiB and a worker at 1 CPU and 2.5 GiB, and
+it waits to create a cluster until those caps fit on the Docker host beside
+the caps already there. `E2E_KIND_CP_CPUS`, `E2E_KIND_CP_MEMORY`,
+`E2E_KIND_WORKER_CPUS` and `E2E_KIND_WORKER_MEMORY` change them for a run.
+Each install of the agent chart adds [capped-values.yaml](capped-values.yaml),
+so every SetDrift container's request equals its limit. `caps_test.go` fails
+on a `kind create cluster` or an agent install that skips them.
+
 ## AKS runs
 
 These are the per-run AKS runs, `aks.sh` or `fixture.sh azure --per-run`.

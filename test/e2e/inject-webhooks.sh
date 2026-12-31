@@ -68,7 +68,7 @@ make -C "$root" -s build
 setdrift=$root/bin/setdrift
 
 say "creating $name"
-kind create cluster --name "$name" --wait 180s >/dev/null
+e2e_kind_create --name "$name" --wait 180s >/dev/null
 
 say "installing cert-manager $cert_manager_version"
 helm_in install cert-manager cert-manager --repo https://charts.jetstack.io --version "$cert_manager_version" \

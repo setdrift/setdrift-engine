@@ -71,7 +71,7 @@ else
 fi
 
 say "creating $name"
-kind create cluster --name "$name" --wait 180s >/dev/null
+e2e_kind_create --name "$name" --wait 180s >/dev/null
 
 say "blocking egress from the datadog namespace"
 # the Cluster Agent may reach the API server and anything in the cluster, nothing outside it

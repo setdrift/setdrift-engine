@@ -90,7 +90,7 @@ spec:
     - port: 80
 EOF
 
-kind create cluster --name "$name" --wait 120s
+e2e_kind_create --name "$name" --wait 120s
 
 if [ -n "$helm3" ]; then
   helm_in h3 "$helm3" version --short

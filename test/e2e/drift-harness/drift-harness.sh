@@ -68,10 +68,13 @@ e2e_traps cleanup
 dh_create() {
   if [[ -n ${DH_REUSE:-} ]] && grep -qx "$name" <<<"$(kind get clusters 2>/dev/null)"; then
     kind export kubeconfig --name "$name" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1
+    # a cluster made before e2e_kind_create capped nodes gets its caps now
+    e2e_kind_defaults
+    e2e_kind_cap "$name"
     return 0
   fi
   printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n' >"$work/kind.yaml"
-  kind create cluster --name "$name" --config "$work/kind.yaml" --kubeconfig "$KUBECONFIG" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} --wait 120s
+  e2e_kind_create --name "$name" --config "$work/kind.yaml" --kubeconfig "$KUBECONFIG" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} --wait 120s
 }
 
 # dh_snapshot takes a label and exports the cluster, keeping the export's protobuf snapshot as <label>.pb in the run's folder

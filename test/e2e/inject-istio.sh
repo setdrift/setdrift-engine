@@ -78,7 +78,7 @@ tar xzf "$work/$tarball" -C "$work"
 charts=$work/istio-$istio_version/manifests/charts
 
 say "creating $name"
-kind create cluster --name "$name" --wait 180s >/dev/null
+e2e_kind_create --name "$name" --wait 180s >/dev/null
 
 say "installing Istio $istio_version"
 helm_in install istio-base "$charts/base" -n istio-system --create-namespace --wait --timeout 5m >/dev/null

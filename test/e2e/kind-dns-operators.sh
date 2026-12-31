@@ -99,7 +99,7 @@ mkdir -p "$work/kcc"
 tar xzf "$work/kcc.tgz" -C "$work/kcc"
 
 say "creating $name"
-kind create cluster --name "$name" --wait 180s >/dev/null
+e2e_kind_create --name "$name" --wait 180s >/dev/null
 
 say "installing Config Connector $kcc_version"
 k apply -f "$work/kcc/operator-system/configconnector-operator.yaml" >/dev/null
