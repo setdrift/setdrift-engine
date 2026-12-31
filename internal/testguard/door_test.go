@@ -213,15 +213,38 @@ func TestBouncerBase(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
+	// the repository the test's git calls must land in, the temp folder's own, never the one being tested or pushed
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = filepath.Join(want, ".git")
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=acme", "-c", "user.email=acme@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		var env []string
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "GIT_") {
+				env = append(env, kv)
+			}
+		}
+		cmd.Env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
 	git := func(args ...string) string {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=acme", "-c", "user.email=acme@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-		out, err := cmd.CombinedOutput()
+		// every call but the first init checks git resolves the temp folder's repository, so a stray GIT_DIR or a parent repository can't take a write
+		if args[0] != "init" {
+			got, err := run("rev-parse", "--absolute-git-dir")
+			if g, _ := filepath.EvalSymlinks(got); err != nil || g != want {
+				t.Fatalf("git would run in %q, not the test's own %s: %v", got, want, err)
+			}
+		}
+		out, err := run(args...)
 		if err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
-		return strings.TrimSpace(string(out))
+		return out
 	}
 	list := filepath.Join(dir, "internal", "testguard", bouncerFile)
 	put := func(rows string) {
