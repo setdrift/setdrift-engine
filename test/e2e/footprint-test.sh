@@ -190,12 +190,15 @@ until_ok 180 k -n $ins rollout status deploy/ingest --timeout=5s
 until_ok 60 k get --raw "/api/v1/namespaces/$ins/services/http:ingest:8081/proxy/ca"
 k get --raw "/api/v1/namespaces/$ins/services/http:ingest:8081/proxy/ca" >"$work/ca.pem"
 
+# the role syncer (#524) needs an agent image newer than v0.7.0, so it's off here, as in accesspolicies.sh, until a released image has it;
+# its objects are allowed by name in footprint-budget.yaml either way
 say "installing the chart from this checkout, topology split, the released images by digest"
 helm --kube-context "$context" upgrade --install $release "$root/charts/setdrift-agent" -n $ns \
   --set image.repository="${agent_image%@*}" --set image.digest="${agent_image#*@}" \
   --set topology=split --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
   --set-file ingest.caBundle="$work/ca.pem" --set capture.settle=10s --set capture.interval=2m \
   --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$pod_cidr}" \
+  --set rbac.syncRoles=false \
   --set-file gatekeeper.serviceAccountKeys="$work/keys.json" --wait --timeout 5m >/dev/null
 "$here/footprint.sh" mark after-install --keep "$e2e_keep"
 check "ingest has a snapshot" until_ok 240 more_snapshots 0

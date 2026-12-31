@@ -74,7 +74,8 @@ container.gatekeeper.usage_memory_peak_mib: 160
 images: 3
 images_total_mib: 20
 
-# RBAC: kind 1 ClusterRole, 1 binding, 2 rules naming 31 distinct built-in resources or groups, every one read only
+# RBAC: kind 1 ClusterRole, 1 binding, 19 rules naming 60 distinct built-in resources, every one read only (12-31, after #524 named each resource
+# instead of a group's *; with rbac.syncRoles=false the chart lists what the cluster serves at install, so a newer Kubernetes adds some)
 # a role that a binding to a SetDrift ServiceAccount names counts, a cluster's own like cluster-admin too
 # the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported, one per group, and not budgeted
 # every binding SetDrift's labels, Helm or name mark, or that names a SetDrift ServiceAccount, by kind or as a User, every ServiceAccount of a
@@ -89,8 +90,8 @@ rbac_write_verbs: 0
 cluster_roles: 2
 roles: 1
 bindings: 2
-rbac_rules: 4
-rbac_resources: 40
+rbac_rules: 25
+rbac_resources: 80
 
 # other objects: kind 1 ServiceAccount besides the namespace's default one, which isn't counted, 2 NetworkPolicies (split-steps.sh adds a third
 # of its own), 1 claim of 314 MiB, 1 Secret besides Helm's release history, 2 ConfigMaps, 1 Service

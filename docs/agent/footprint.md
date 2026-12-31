@@ -24,7 +24,7 @@ Measured on kind, a one-node cluster running Kubernetes 1.37 with a few Deployme
 | CPU used | 11m to 19m at peak |
 | Memory used | 66 MiB at peak (collector 59 MiB, gatekeeper 8 MiB), about 59 MiB at the median |
 | Images | 2, 15.9 MiB compressed for arm64 |
-| RBAC | 1 ClusterRole with 2 rules, read only, and 1 ClusterRoleBinding. The rules name 31 built-in resources and groups, plus one group for each CRD group in the cluster |
+| RBAC | 1 ClusterRole with 19 rules, read only, and 1 ClusterRoleBinding. The rules name 60 built-in resources, plus one group for each CRD group in the cluster |
 | ServiceAccounts | 1 |
 | NetworkPolicies | 2 |
 | PersistentVolumeClaims | 1 of 314 MiB, the buffer |
