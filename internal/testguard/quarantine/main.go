@@ -422,7 +422,7 @@ func twice(root string, flags, pkgs []string, runs int, first int64, timeout tim
 		seeds[i] = fmt.Sprint(r.seed)
 	}
 	fmt.Fprintf(w, "## %s\n\n", title)
-	fmt.Fprintf(w, "`go test %s %s` ran %d times, shuffle seeds %s, over %d tests and packages. A difference or failure here doesn't block a merge.\n\n", strings.Join(flags, " "), strings.Join(pkgs, " "), runs, strings.Join(seeds, ", "), len(names))
+	fmt.Fprintf(w, "`go test %s` ran %d times, shuffle seeds %s, over %d tests and packages. A difference or failure here doesn't block a merge.\n\n", strings.Join(slices.Concat(flags, pkgs), " "), runs, strings.Join(seeds, ", "), len(names))
 	for i, r := range all {
 		if r.err != nil {
 			fmt.Fprintf(w, "Run %d ended with %s.\n\n", i+1, redact.ErrorText(r.err))
