@@ -983,9 +983,23 @@ if [[ -n ${FOOTPRINT_TRACE:-} ]]; then
   fi
   fp_trace_dir=$(cd "$(dirname "$FOOTPRINT_TRACE")" 2>/dev/null && pwd -P) || { say "footprint: FOOTPRINT_TRACE's folder $(dirname "$FOOTPRINT_TRACE") doesn't exist"; fp_exit 2; }
   fp_trace_real=$(fp_lower "${fp_trace_dir%/}/$fp_trace_name")
+  # a folder that isn't there yet is compared as written, made absolute, so on a disk that keeps case its other-case twin is refused too
   for fp_up in "$fp_cache" "$fp_keep"; do
-    [[ -n $fp_up && -d $fp_up ]] || continue
-    fp_up_real=$(cd "$fp_up" && pwd -P) || fp_trace_refuse "can't be checked against $fp_up, whose path can't be resolved"
+    [[ -n $fp_up ]] || continue
+    if [[ -d $fp_up ]]; then
+      fp_up_real=$(cd "$fp_up" && pwd -P) || fp_trace_refuse "can't be checked against $fp_up, whose path can't be resolved"
+    else
+      # its nearest folder that is there, resolved as the trace's is, then the rest as written
+      fp_up_rest="" fp_up_base=$fp_up
+      [[ $fp_up_base == /* ]] || fp_up_base=$PWD/$fp_up_base
+      fp_up_base=${fp_up_base%/}
+      while [[ -n $fp_up_base && ! -d $fp_up_base ]]; do
+        fp_up_rest=/${fp_up_base##*/}$fp_up_rest
+        fp_up_base=${fp_up_base%/*}
+      done
+      fp_up_real=$(cd "${fp_up_base:-/}" && pwd -P) || fp_trace_refuse "can't be checked against $fp_up, whose path can't be resolved"
+      fp_up_real=${fp_up_real%/}$fp_up_rest
+    fi
     fp_up_real=$(fp_lower "${fp_up_real%/}")
     case $fp_trace_real in
       "$fp_up_real" | "$fp_up_real"/*) fp_trace_refuse "is inside $fp_up, which a failed run's artifacts upload; put the trace outside it" ;;
