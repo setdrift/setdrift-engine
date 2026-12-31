@@ -109,12 +109,12 @@ The chart makes two ValidatingAdmissionPolicies of its own, each with a binding 
 
 | Policy | Refuses |
 |---|---|
-| `setdrift-agent-tokens` | A token for the agent's ServiceAccount from anyone but the kubelet, like `kubectl create token setdrift-agent`, and a legacy token Secret for it. A clone or snapshot of the claim that holds the agent's signing key. A pod or workload that runs as the agent's ServiceAccount, or mounts or reads that claim, the enrollment Secret or `s3.credentialsSecret`, unless it runs as the chart runs it (see below). A copy made with `kubectl debug --copy-to` too |
+| `setdrift-agent-tokens` | A token for the agent's ServiceAccount from anyone but the kubelet, like `kubectl create token setdrift-agent`, and a legacy token Secret for it. A clone or snapshot of the claim that holds the agent's signing key. A pod or workload that runs as the agent's ServiceAccount, or mounts or reads that claim, the enrollment Secret or `s3.credentialsSecret`, unless it runs as the chart runs it (see below). A copy made with `kubectl debug --copy-to`, and a debug container from anyone outside a break-glass group, too |
 | `setdrift-agent-exec` | `kubectl exec`, `attach`, `port-forward` and `debug` in the agent's pod, and the collector's and the gatekeeper's in the guarded install, from anyone outside a break-glass group. The first three arrive as `CONNECT`, a debug container as an `UPDATE` of `pods/ephemeralcontainers` |
 
-Running as the chart runs it means it's the chart's Deployment, the agent's or the gatekeeper's, or a ReplicaSet or pod made from one, and every container has these.
+Running as the chart runs it means it's the chart's Deployment, the agent's or the gatekeeper's, or a ReplicaSet or pod that Kubernetes' Deployment or ReplicaSet controller made from one. A pod or ReplicaSet you make yourself is refused, even with the agent's image. Every container, init container and debug container has these.
 
-- A SetDrift image repository, with the image's own command.
+- A SetDrift image repository, with the image's own command. No lifecycle hook, and no probe but the chart's own, so nothing runs another command in it. No `hostAliases` or `dnsConfig`.
 - Only the chart's environment and what the clouds' identity webhooks add, for IRSA, EKS Pod Identity and Azure Workload Identity. A variable that says where a token is read from or sent, like `AWS_CONTAINER_CREDENTIALS_FULL_URI` or `AZURE_AUTHORITY_HOST`, has the webhook's own value. So `AWS_ENDPOINT_URL_STS`, `HTTPS_PROXY`, `SSL_CERT_FILE` or `GCE_METADATA_HOST` can't send a token or a snapshot elsewhere. `envFrom` names only `s3.credentialsSecret`.
 - Only arguments the chart renders, each as `--flag=value`. Where a credential goes or is read from, like `--ingest-url`, `--s3-endpoint`, `--gate-address` or `--enrollment-token-file`, is what the chart renders.
 - Only `emptyDir`, ConfigMap, downward API, its own claim and Secrets, and projected tokens for its own audiences (`setdrift-gatekeeper`, `sts.amazonaws.com`, `pods.eks.amazonaws.com` and `api://AzureADTokenExchange`).

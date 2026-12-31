@@ -89,7 +89,7 @@ func TestAccessPolicies(t *testing.T) {
 				// exec, attach and port-forward arrive as CONNECT, a debug container as UPDATE of the subresource
 				"setdrift-agent-exec": {"pods/exec": {"CONNECT"}, "pods/attach": {"CONNECT"}, "pods/portforward": {"CONNECT"}, "pods/ephemeralcontainers": {"UPDATE"}},
 				// a TokenRequest, a legacy token Secret, every object that holds a pod spec, and a copy of the claim
-				"setdrift-agent-tokens": {"serviceaccounts/token": {"CREATE"}, "persistentvolumeclaims": {"CREATE"}, "volumesnapshots": {"CREATE"},
+				"setdrift-agent-tokens": {"serviceaccounts/token": {"CREATE"}, "persistentvolumeclaims": {"CREATE"}, "volumesnapshots": {"CREATE"}, "pods/ephemeralcontainers": {"UPDATE"},
 					"secrets": {"CREATE", "UPDATE"}, "pods": {"CREATE", "UPDATE"},
 					"replicationcontrollers": {"CREATE", "UPDATE"}, "deployments": {"CREATE", "UPDATE"}, "replicasets": {"CREATE", "UPDATE"},
 					"statefulsets": {"CREATE", "UPDATE"}, "daemonsets": {"CREATE", "UPDATE"}, "jobs": {"CREATE", "UPDATE"}, "cronjobs": {"CREATE", "UPDATE"}},
@@ -251,6 +251,8 @@ func TestAccessPoliciesValues(t *testing.T) {
 		{"repos", []string{"registry.acme.example/setdrift/agent", "ghcr.io/setdrift/gatekeeper"}},
 		{"secrets", []string{"setdrift-agent-enrollment", "acme-s3"}},
 		{"claims", []string{"setdrift-agent-buffer"}},
+		{"deployments", []string{"setdrift-agent", "setdrift-agent-gatekeeper"}},
+		{"breakGlass", []string{"setdrift:break-glass"}},
 		{"pinned", []string{"--s3-bucket=acme-snapshots", "--s3-endpoint=https://minio.acme.example", "--gate-address=10.96.0.50:8080",
 			"--gate-canary-address=10.96.0.50:8081", "--enrollment-token-file=/var/run/setdrift-agent/enrollment/key"}},
 		{"audiences", []string{"setdrift-gatekeeper", "sts.amazonaws.com", "pods.eks.amazonaws.com", "api://AzureADTokenExchange"}},

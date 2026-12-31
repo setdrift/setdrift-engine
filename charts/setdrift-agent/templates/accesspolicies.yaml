@@ -79,6 +79,10 @@ spec:
         apiVersions: ["*"]
         operations: [CREATE, UPDATE]
         resources: [secrets, pods, replicationcontrollers]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
       - apiGroups: [apps]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE]
@@ -102,6 +106,19 @@ spec:
     # the workloads, Kind/name, that may run as them; pods and ReplicaSets are named by their controllers
     - name: workloads
       expression: {{ list (printf "Deployment/%s" $name) (printf "Deployment/%s" $gk) | toJson | replace "'" "''" | squote }}
+    # who makes a SetDrift pod and ReplicaSet: the ReplicaSet and Deployment controllers, by their own ServiceAccounts or as the controller manager
+    - name: makers
+      expression: >-
+        {'pods': ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager'],
+         'replicasets': ['system:serviceaccount:kube-system:deployment-controller', 'system:kube-controller-manager']}
+    - name: deployments
+      expression: {{ list $name $gk | toJson | replace "'" "''" | squote }}
+    - name: breakGlass
+      expression: {{ $groups | toJson | replace "'" "''" | squote }}
+    # the commands a probe may run, each exactly as the chart renders it; the chart renders no lifecycle hook
+    - name: probeCommands
+      expression: >-
+        [['/usr/bin/setdrift-gatekeeper', 'status']]
     - name: repos
       expression: {{ $repos | uniq | toJson | replace "'" "''" | squote }}
     - name: flags
@@ -130,6 +147,9 @@ spec:
         ['setdrift-gatekeeper', 'sts.amazonaws.com', 'pods.eks.amazonaws.com', 'api://AzureADTokenExchange']
     - name: resource
       expression: request.resource.resource
+    # the subresource, empty for the resource itself, where the request leaves it out
+    - name: sub
+      expression: "has(request.subResource) ? request.subResource : ''"
     - name: spec
       expression: >-
         variables.resource == 'pods' ? object.spec :
@@ -163,9 +183,36 @@ spec:
     # SetDrift's: it runs as a SetDrift ServiceAccount or reads what only SetDrift may
     - name: setdrift
       expression: variables.account in variables.accounts || variables.reads
+    - name: glass
+      expression: has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in variables.breakGlass)
+    # what's judged: a SetDrift pod spec that's new or changed; a change to a pod's or a workload's metadata alone keeps the spec admitted before,
+    # and a break-glass member's debug container is the exec policy's to judge
+    - name: judged
+      expression: >-
+        variables.setdrift &&
+        !(request.operation == 'UPDATE' && variables.sub == '' && object.spec == oldObject.spec) &&
+        !(variables.sub == 'ephemeralcontainers' && variables.glass)
+    # a pod or ReplicaSet the controllers made from one of the chart's Deployments, by its controller owner
+    - name: madeByChart
+      expression: >-
+        variables.resource in variables.makers && request.userInfo.username in variables.makers[variables.resource] &&
+        has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, has(o.controller) && o.controller &&
+          (variables.resource == 'pods' ?
+            o.kind == 'ReplicaSet' && variables.deployments.exists(d, o.name.matches('^' + d + '-[a-z0-9]{1,10}$')) :
+            o.kind == 'Deployment' && o.name in variables.deployments))
+    # every place a container runs a command: its command, a lifecycle hook and each probe; arguments are judged in badArgs
+    - name: badRuns
+      expression: >-
+        variables.containers.filter(c, has(c.command)).map(c, c.name + ' command') +
+        variables.containers.filter(c, has(c.lifecycle)).map(c, c.name + ' lifecycle') +
+        variables.containers.filter(c, [has(c.livenessProbe) ? c.livenessProbe : null, has(c.readinessProbe) ? c.readinessProbe : null,
+          has(c.startupProbe) ? c.startupProbe : null].exists(p, p != null && !(has(p.exec) && has(p.exec.command) && p.exec.command in variables.probeCommands))
+        ).map(c, c.name + ' probe') +
+        (variables.spec != null && has(variables.spec.hostAliases) ? ['hostAliases'] : []) +
+        (variables.spec != null && has(variables.spec.dnsConfig) ? ['dnsConfig'] : [])
     - name: badContainers
       expression: >-
-        variables.containers.filter(c, has(c.command) || !variables.repos.exists(r, c.image.startsWith(r + ':') || c.image.startsWith(r + '@'))).map(c, c.name + ' ' + c.image)
+        variables.containers.filter(c, !variables.repos.exists(r, c.image.startsWith(r + ':') || c.image.startsWith(r + '@'))).map(c, c.name + ' ' + c.image)
     - name: badEnv
       expression: >-
         variables.containers.map(c, (has(c.env) ? c.env : []).filter(e,
@@ -206,7 +253,7 @@ spec:
   validations:
     # the kubelet asks for the token of each pod it runs, as system:node:<node>, and the node authorizer lets it ask only for its own pods
     - expression: >-
-        !(variables.resource == 'serviceaccounts' && request.subResource == 'token' && request.name in variables.accounts) ||
+        !(variables.resource == 'serviceaccounts' && variables.sub == 'token' && request.name in variables.accounts) ||
         request.userInfo.username.startsWith('system:node:')
       reason: Forbidden
       messageExpression: >-
@@ -220,27 +267,39 @@ spec:
       messageExpression: >-
         object.kind + ' ' + object.metadata.name + ' copies the claim ' + variables.claims.join(', ') + ', which holds the agent\'s signing key'
     - expression: >-
-        !variables.setdrift || variables.resource in ['pods', 'replicasets'] || (object.kind + '/' + object.metadata.name) in variables.workloads
+        !variables.judged || variables.sub == 'ephemeralcontainers' ||
+        (variables.resource in ['pods', 'replicasets'] ? variables.madeByChart : (object.kind + '/' + object.metadata.name) in variables.workloads)
       reason: Forbidden
       messageExpression: >-
-        object.kind + ' ' + object.metadata.name + ' runs as a SetDrift ServiceAccount or reads its claim or Secrets, which only ' + variables.workloads.join(', ') + ' may'
-    - expression: '!variables.setdrift || size(variables.badContainers) == 0'
+        object.kind + ' ' + object.metadata.name + ' runs as a SetDrift ServiceAccount or reads its claim or Secrets, which only ' + variables.workloads.join(', ') +
+        ' may, and the pods and ReplicaSets the controllers make from them; ' + request.userInfo.username + ' made this one'
+    - expression: '!variables.judged || variables.sub != ''ephemeralcontainers'''
       reason: Forbidden
       messageExpression: >-
-        object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so each container runs a SetDrift image (' + variables.repos.join(', ') + ') with its own command; refused: ' +
+        request.userInfo.username + ' can\'t add a debug container to the SetDrift pod ' + object.metadata.name + ', it would run with its credentials; only a member of ' +
+        variables.breakGlass.join(' or ') + ' may, the break-glass path in docs/agent/permissions.md'
+    - expression: '!variables.judged || size(variables.badRuns) == 0'
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so it runs only the image\'s own command and the chart\'s probes, with no lifecycle hook, hostAliases or dnsConfig; refused: ' +
+        variables.badRuns.join(', ')
+    - expression: '!variables.judged || size(variables.badContainers) == 0'
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so each container runs a SetDrift image (' + variables.repos.join(', ') + '); refused: ' +
         variables.badContainers.join(', ') + '. A sidecar injector (a service mesh, an agent) must skip this namespace.' +
         ' After a helm upgrade that changed an image repository, run the same upgrade again: the policy takes the new one a moment after the Deployment is refused'
-    - expression: '!variables.setdrift || size(variables.badEnv) == 0'
+    - expression: '!variables.judged || size(variables.badEnv) == 0'
       reason: Forbidden
       messageExpression: >-
         object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so its environment is the chart\'s and the identity webhooks\', which could otherwise send a token elsewhere; refused: ' +
         variables.badEnv.join(', ')
-    - expression: '!variables.setdrift || size(variables.badArgs) == 0'
+    - expression: '!variables.judged || size(variables.badArgs) == 0'
       reason: Forbidden
       messageExpression: >-
         object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so each argument is one the chart renders, as --flag=value, and where a credential goes is the chart\'s; refused: ' +
         variables.badArgs.join(', ') + '. After a helm upgrade that changed ingest.url, s3.bucket, s3.endpoint, enrollment.tokenKey or gatekeeper.clusterIP, run the same upgrade again'
-    - expression: '!variables.setdrift || size(variables.badVolumes) == 0'
+    - expression: '!variables.judged || size(variables.badVolumes) == 0'
       reason: Forbidden
       messageExpression: >-
         object.kind + ' ' + object.metadata.name + ' is SetDrift\'s, so its volumes are emptyDir, ConfigMap, downward API, its own claim and Secrets, and tokens for its own audiences; refused: ' +
@@ -287,6 +346,7 @@ spec:
         {{- /* a Deployment's pod is <name>-<pod-template-hash>-<5 letters>; past 46 letters Kubernetes cuts the name, so the prefix stands in */}}
         {{ if $i }}|| {{ end }}{{ if le (len $d) 46 }}request.name.matches('^{{ $d }}-[a-z0-9]{1,10}-[a-z0-9]{5}$'){{ else }}request.name.startsWith('{{ $d }}-'){{ end }}
         {{- end }}
+        || (has(request.subResource) && request.subResource == 'ephemeralcontainers' && has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '{{ $name }}')
   variables:
     - name: breakGlass
       expression: {{ $groups | toJson | replace "'" "''" | squote }}
