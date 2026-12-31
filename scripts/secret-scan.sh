@@ -30,21 +30,24 @@ failed=0
 # fail prints the message and marks the scan failed, the remaining checks still run
 fail() { printf 'secret scan: %s\n' "$*" >&2; failed=1; }
 
+# git log -p shows no diff for a merge commit, so what is added while resolving one would be missed
+# --diff-merges=first-parent shows each merge against its first parent, for gitleaks and for check 2
+
 # check 1, gitleaks, --redact keeps any secret it finds out of the log
 # any other mode prints the usage at the top of this file and exits with 2
 case $mode in
 staged) "$gitleaks" git --pre-commit --staged --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in what is staged" ;;
-range) "$gitleaks" git --log-opts="${2:?give a range like origin/main..HEAD}" --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in $2" ;;
+range) "$gitleaks" git --log-opts="--diff-merges=first-parent ${2:?give a range like origin/main..HEAD}" --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in $2" ;;
 # all scans what HEAD can reach, not every branch, so one open branch cant fail the others
-all) "$gitleaks" git --log-opts="--full-history HEAD" --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in the history" ;;
+all) "$gitleaks" git --log-opts="--diff-merges=first-parent --full-history HEAD" --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in the history" ;;
 *) sed -n '2,20p' "$0" >&2; exit 2 ;;
 esac
 
 # what checks 2 and 3 read, the lines being added and the commits
 case $mode in
 staged) added() { git diff --cached --no-color --unified=0 | grep '^+' | grep -v '^+++' || true; }; commits="" ;;
-range) added() { git log -p --no-color --unified=0 "$commits" | grep '^+' | grep -v '^+++' || true; }; commits=$2 ;;
-all) added() { git log -p --no-color --unified=0 HEAD | grep '^+' | grep -v '^+++' || true; }; commits=HEAD ;;
+range) added() { git log -p --diff-merges=first-parent --no-color --unified=0 "$commits" | grep '^+' | grep -v '^+++' || true; }; commits=$2 ;;
+all) added() { git log -p --diff-merges=first-parent --no-color --unified=0 HEAD | grep '^+' | grep -v '^+++' || true; }; commits=HEAD ;;
 esac
 
 # check 2, the denylist, matched without regard to case

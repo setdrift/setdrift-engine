@@ -55,6 +55,8 @@ The most specific answer wins, and nothing is guessed.
 
 A `target` value marked `required: true` stops the translation when a `map` or `objects` entry disagrees with it, naming both, instead of letting the more specific one win.
 
+No answer makes a Service, Ingress or Gateway more public than the source without asking. After every patch, translate reads each one as the target builds it, by every controller there that may serve it. When the source proves one internal, no profile setting makes it public. The target's internal setting is written, or it's left out where that can't be read as internal. Nothing is asked, and a note names the setting refused. Only `accept-public` for that one object in `translate-decisions.yaml` keeps it public. When the source doesn't prove it either way and an `objects` set or an ingress class may make it public, it's the `exposure-override` decision. An `ingress.internalClass` is used only where the target's own controllers read it as internal, like `azure-alb-internal` on AKS, which moves internal Ingresses there instead of leaving them out. An exposure value the target can't read, like a misspelled scheme, stops the translation. [Inputs that stop for a decision](commands/translate.md#inputs-that-stop-for-a-decision) has both.
+
 ## Modes
 
 `--mode` says what translate does with what the profile leaves unsaid.
@@ -62,7 +64,7 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 | Mode | Storage tier | Zone redundancy | Load balancer exposure | NetworkPolicies |
 |---|---|---|---|---|
 | `match`, the default | The same tier, promoted when the source's IOPS are above it | A decision when the target keeps disks in one zone | The same exposure | `require` by default |
-| `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
+| `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public, with nothing asked. Each public one made internal is named in the README | `accept-unenforced` by default |
 | `source-floor` | The same tier or higher, never below the source's IOPS or throughput, or the baseline its disks got where it sets none, otherwise a decision | Redundant on the target where it can be at the source's floor, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
 On GKE the class `target-defaults` writes is `standard-rwo`, the class a new cluster marks default. On AKS it's `managed-csi`, which has the same Standard SSD disks as `default`, the class AKS marks default. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.

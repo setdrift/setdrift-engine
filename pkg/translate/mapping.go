@@ -244,6 +244,12 @@ func (t *translator) applyObjects(objs []*unstructured.Unstructured) {
 		p := &t.r.Patches[t.patchOf(o)]
 		// checking if the translation leaves the object out, if so theres nothing to set or keep on it
 		if p.Delete {
+			// an exposed object the source proves internal, left out to keep it off the internet, isn't stopped for, the entry can't make it public, so its refused with a note
+			// invoking sourceProof, its defined in exposureoverride.go
+			if x, _ := t.sourceProof(o, t.ingressFacts); (isService(o) || isIngress(o) || isGateway(o)) && (x == Internal || x == exposureNone) {
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("objects.%s was refused: the translation leaves it out to keep it off the internet, %s", key, p.Why[len(p.Why)-1]))
+				continue
+			}
 			t.stop("objects.%s: the translation leaves it out, so there is no field to set or keep: %s", key, p.Why[len(p.Why)-1])
 			continue
 		}

@@ -124,6 +124,17 @@ func answer(t *testing.T, cluster string, choose map[string]string) bool {
 // leave-out answers a class named like one the target comes with, and only the asks in knownBuiltinAsks may come up, any other fails the trip
 var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "zone-redundancy/": translate.SingleZone, "builtin-class/": translate.LeaveOut, "storage-floor/": translate.BelowSource}
 
+// exposureFeatures are the decisions that say a load balancer's, Ingress's or Gateway's exposure, every one a trip raises must be in knownExposureAsks
+var exposureFeatures = []string{"exposure/", translate.ExposureOverrideFeature, "ingress-exposure/", translate.TargetAccessFeature, "object/"}
+
+// knownExposureAsks are the exposure decisions each trip is known to raise, by trip and leg, then feature, with what a person answers, empty to take its default, any other ask fails the trip
+// the away side's export names more than one cloud's keys, so it says no platform, nothing proves a load balancer public there, and each is asked, internal by default
+// a person answers public only for one the source had public, checked against the source's own keys, shop-aws-small's internet-facing shop/web, every other takes internal
+var knownExposureAsks = map[string]map[string]string{
+	"shop-aws-small-to-aks back": {"exposure/shop/web": translate.External, translate.ExposureOverrideFeature + "Service/shop/web": translate.AcceptPublic},
+	"shop-aws-small-to-gke back": {"exposure/shop/web": translate.External, translate.ExposureOverrideFeature + "Service/shop/web": translate.AcceptPublic},
+}
+
 // knownBuiltinAsks are the classes named like a target's own that each trip is known to ask about, by trip and leg, then feature, with the exact difference it names, any other trip asking fails
 // premium-rwo comes back to GKE with the WaitForFirstConsumer the away translation wrote, and GKE's docs don't say premium-rwo's binding mode, so its asked, not assumed,
 // storage/gke-builtin-class-fields in test/e2e/groundtruth reads it on the fixture. Through EKS it comes back as io2 at the 6,300 IOPS pd-ssd's shared baseline gives a 10 GiB disk,
@@ -157,6 +168,57 @@ func translated(t *testing.T, trip, root, cluster string, args ...string) {
 	if err != nil {
 		t.Fatalf("translate %v: %v\n%s", args, err, stderr)
 	}
+}
+
+// exposureAsks takes a trip and leg, its export's cluster directory, the objects the trip started from and their platform, and checks the leg's translation raised exactly the exposure decisions knownExposureAsks lists for it
+// it answers those knownExposureAsks gives an answer, each public one only for an object the source's own keys made public, and says whether it answered any
+func exposureAsks(t *testing.T, trip, cluster string, start map[string]map[string]any, home platform.Distribution, m *capability.Map) bool {
+	t.Helper()
+	ds, err := translate.ReadDecisions(translationOf(t, cluster))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := knownExposureAsks[trip]
+	choose := map[string]string{}
+	seen := map[string]bool{}
+	for _, d := range ds {
+		if !slices.ContainsFunc(exposureFeatures, func(p string) bool { return strings.HasPrefix(d.Feature, p) }) {
+			continue
+		}
+		seen[d.Feature] = true
+		a, ok := want[d.Feature]
+		if !ok {
+			t.Errorf("%s: an exposure ask no one expects: %s, %s", trip, d.Feature, d.What)
+			continue
+		}
+		if a == "" || d.Choose == a {
+			continue
+		}
+		// public only for a Service the source's own keys made public, read by the source's own rules
+		if a == translate.External || a == translate.AcceptPublic {
+			parts := strings.Split(d.Feature, "/")
+			ns, name := parts[len(parts)-2], parts[len(parts)-1]
+			o, ok := start["Service/"+ns+"/"+name]
+			ann, _, _ := unstructured.NestedStringMap(o, "metadata", "annotations")
+			if x, _, _ := m.GeneratedExposure(ann, home, capability.Components{}); !ok || x != translate.External {
+				t.Errorf("%s: %s answered %s, but the source's Service/%s/%s isn't public by its own keys (%s)", trip, d.Feature, a, ns, name, x)
+				continue
+			}
+		}
+		choose[d.Feature] = a
+	}
+	for _, f := range sortedKeys(want) {
+		if !seen[f] {
+			t.Errorf("%s: %s wasn't asked", trip, f)
+		}
+	}
+	if len(choose) == 0 {
+		return false
+	}
+	if !answer(t, cluster, choose) {
+		t.Fatalf("%s: nothing to answer of %v", trip, choose)
+	}
+	return true
 }
 
 // unsaid takes the objects a step started from, what it built and its translation directory, and gives back each object it left out that its README doesn't name, and each StorageClass it wrote with the name of a class the target comes with
@@ -306,6 +368,9 @@ func cliRoundTrip(t *testing.T, set, away string) []string {
 	start := builtObjects(t, homeCluster, homeCluster)
 	// translating it away with every default and what a person answers, and building what the other cloud's cluster would hold
 	translated(t, set+"-to-"+away+" away", home, homeCluster, "--to", away)
+	if exposureAsks(t, set+"-to-"+away+" away", homeCluster, nil, "", m) {
+		t.Fatalf("%s-to-%s away: an exposure ask was answered, none is known there", set, away)
+	}
 	there := builtObjects(t, homeCluster, translationOf(t, homeCluster))
 	out := unsaid(t, start, there, translationOf(t, homeCluster), platform.Distribution(away), m)
 	awayRoot := t.TempDir()
@@ -317,6 +382,10 @@ func cliRoundTrip(t *testing.T, set, away string) []string {
 	awayStart := builtObjects(t, awayCluster, awayCluster)
 	// translating it back with the source's target profile
 	translated(t, set+"-to-"+away+" back", awayRoot, awayCluster, "--target-profile", profile)
+	// the person answers only the exposure asks this trip is known to raise, public only for what the source had public, and translates again
+	if exposureAsks(t, set+"-to-"+away+" back", awayCluster, start, platform.Distribution(prof.Target.Platform), m) {
+		translated(t, set+"-to-"+away+" back", awayRoot, awayCluster, "--target-profile", profile)
+	}
 	back := builtObjects(t, awayCluster, translationOf(t, awayCluster))
 	out = append(out, unsaid(t, awayStart, back, translationOf(t, awayCluster), platform.Distribution(prof.Target.Platform), m)...)
 	out = append(out, stated(prof, start, back)...)
