@@ -112,7 +112,7 @@ func likelyCause(d verifyDocument) string {
 			who += " (" + d.Identity + ")"
 		}
 		// invoking refusals to say what was refused and how to fix it, its defined in verify.go
-		return fmt.Sprintf("%s could not check %s, which are not counted: %s.", who, text.Plural(nc, "resource", "resources"), refusals(r.NotChecked, d.Identity))
+		return fmt.Sprintf("%s could not check %s, which are not counted: %s.", who, text.Plural(nc, "resource", "resources"), refusals(r.NotChecked))
 	}
 	// checking each cause in turn, the first that fits is the answer
 	// most of them need at least half of the differences to share the cause
@@ -331,9 +331,12 @@ func notCheckedLines(group []verify.Diff) []string {
 			}
 		}
 		refused := "may not get"
-		// checking if it was patch that was refused, otherwise it was get
-		if d.Refused == verify.RefusedPatch {
+		// checking which was refused, patch, RBAC's escalation check, otherwise get
+		switch d.Refused {
+		case verify.RefusedPatch:
 			refused = "may not patch, for the dry-run"
+		case verify.RefusedEscalate:
+			refused = "would change, granting RBAC permissions these credentials don't hold"
 		}
 		k := key{ns, refused}
 		// checking if this pair is new, if so it takes its place in the order

@@ -578,6 +578,50 @@ func TestNotCheckedAndNamespaces(t *testing.T) {
 	}
 }
 
+// check that RBAC's escalation check on the dry-run is told apart from a refused patch, as the API server words it
+func TestNotCheckedEscalation(t *testing.T) {
+	repo := writeRepo(t, map[string]string{
+		"kustomization.yaml": kustomization("a.yaml", "b.yaml"),
+		"a.yaml":             manifest("ConfigMap", "a"),
+		"b.yaml":             manifest("ConfigMap", "b"),
+	})
+	// the dry-run of a is refused by the escalation check, b's by a plain refused patch
+	escalation := apierrors.NewForbidden(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "roles"}, "a",
+		errors.New(`user "acme" (groups=["system:authenticated"]) is attempting to grant RBAC permissions not currently held`))
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "b", errors.New("cannot patch"))
+	cluster := fakeCluster{
+		live: map[string]*unstructured.Unstructured{"a": cm("a", "k", "v"), "b": cm("b", "k", "v")},
+		errs: map[string]error{"a": escalation, "b": forbidden},
+	}
+	// invoking Verify, its defined in dryrun.go
+	report, err := DryRunVerifier{Cluster: cluster, Mapper: mapper()}.Verify(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]string{}
+	// going through what wasnt checked, keeping what each was refused
+	for _, d := range report.NotChecked {
+		refused[d.Ref] = d.Refused
+		// checking if the escalation one names escalate and bind
+		if d.Refused == RefusedEscalate && (!strings.Contains(d.Paths[0], "escalate") || !strings.Contains(d.Paths[0], "bind")) {
+			t.Errorf("escalation paths = %v", d.Paths)
+		}
+	}
+	// checking if a counts as the escalation check and b as a refused patch
+	if len(refused) != 2 || refused[report.NotChecked[0].Ref] == refused[report.NotChecked[1].Ref] {
+		t.Errorf("refused = %v", refused)
+	}
+	escalates := 0
+	for _, r := range refused {
+		if r == RefusedEscalate {
+			escalates++
+		}
+	}
+	if escalates != 1 {
+		t.Errorf("refused = %v, want one escalate", refused)
+	}
+}
+
 // check that an export listing remote resources is refused before kustomize would clone them
 func TestLocalOnly(t *testing.T) {
 	// each kustomization body, and whether verify must refuse it, remote references in every field that names files, and URLs in fields that never name files

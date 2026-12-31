@@ -1,4 +1,5 @@
 # grants setdrift-verify.yaml's permissions in one namespace, a Role and RoleBinding for setdrift verify -n <namespace>
+# whoever holds it can change any object in that namespace for real, Secrets and Roles included, as RBAC can't limit patch to dry runs
 # applying it to a namespace looks like this
 #
 #   kubectl apply -n <namespace> -f setdrift-verify-namespace.yaml
