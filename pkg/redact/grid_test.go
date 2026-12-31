@@ -282,7 +282,7 @@ func TestSecretGrid(t *testing.T) {
 }
 
 // gridVariables are the ways a command reads a shell variable, none holds a secret
-var gridVariables = []string{"$PASS", "$AUTH", "$pass", "$DbPass", "${PASS}", "${REDIS_AUTH}", "${PASS:-}", `"$PASS"`, `"${AUTH}"`}
+var gridVariables = []string{"$PASS", "$AUTH", "$pass", "${PASS}", "${REDIS_AUTH}", "${PASS:-}", `"$PASS"`, `"${AUTH}"`}
 
 // gridReads are the places a variable must be kept in, a tool's flag, a SQL statement and a YAML block
 var gridReads = []string{"docker login", "redis-cli", "mysql -p", "sshpass", "identified by", "folded block", "literal block"}

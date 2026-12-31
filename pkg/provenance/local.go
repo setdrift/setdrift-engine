@@ -193,8 +193,11 @@ func (r rancherDist) evidence(o *resource.Object) map[string]string {
 		// checking if it names the distribution's own Addon or chart, if so someone changed its object, invoking AddFinding to say so, its defined in pkg/resource/resource.go
 		if claimed {
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-				"was created by %s and changed since by %s, so it is exported to keep the change; a new %s cluster creates its own",
+				"was created by %s and changed since by %s, so the change is exported; a new %s cluster creates its own",
 				r.display(), strings.Join(others, ", "), r.display())
+			o.Edit = &resource.PlatformEdit{Platform: r.name, Changers: others}
+			// invoking markPlatformEdit to note the distribution's writers for normalize, its defined in provenance.go
+			markPlatformEdit(o, r.manager)
 		}
 		return nil
 	}

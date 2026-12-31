@@ -78,8 +78,6 @@ func message(msg string, depth int) string {
 	pairCol := -1
 	// going through each line
 	for _, line := range lines {
-		// invoking lineShapes to replace each credential the shared patterns find in the line whole, like docker login -p x or token x, its defined below
-		line = lineShapes(line)
 		indent := len(line) - len(strings.TrimLeft(line, " \t"))
 		// checking if a key's block is being dropped, if so a line indented under the key, a blank one, or the first line after the key, goes too
 		if dropping >= 0 {
@@ -141,6 +139,11 @@ func message(msg string, depth int) string {
 			line = words(line, depth)
 		}
 		out = append(out, line)
+	}
+	// invoking lineShapes on what each line kept, for a credential the patterns find in it whole, like docker login -p x or token x, its defined below
+	// it runs last, a cut made first would hide from the checks above the rest of a value they read as one, like a URL's password
+	for i := range out {
+		out[i] = lineShapes(out[i])
 	}
 	return strings.Join(out, "\n")
 }

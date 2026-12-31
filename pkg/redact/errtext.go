@@ -437,5 +437,11 @@ func ScrubHiding(err error, hide func(string) string) string {
 	return errorUUIDs(errorPayloads(rawText(err), errclass.ReplaceKept(err, outside, func(s string) string { return keptWords(hide(s)) })))
 }
 
+// Hides tells if hide changes an error's own text, which Scrub may have changed already, the text is only compared, never given back
+func Hides(err error, hide func(string) string) bool {
+	raw := rawText(err)
+	return hide(raw) != raw
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
