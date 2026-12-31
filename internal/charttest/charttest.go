@@ -12,6 +12,8 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/yaml"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // Case is one set of chart values to render with
@@ -60,7 +62,7 @@ func Args(t *testing.T, c Case, container string) [][]string {
 	chart := filepath.Join(filepath.Dir(file), "..", "..", "charts", "setdrift-agent")
 	out, err := exec.Command("helm", append([]string{"template", "setdrift-agent", chart, "--namespace", "setdrift"}, c.Set...)...).CombinedOutput()
 	if err != nil {
-		t.Fatalf("%s: helm template: %v\n%s", c.Name, err, out)
+		t.Fatalf("%s: helm template: %s\n%s", c.Name, redact.Scrub(err), out)
 	}
 	var args [][]string
 	// going through the rendered documents for the Deployments
