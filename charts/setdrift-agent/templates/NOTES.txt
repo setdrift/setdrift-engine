@@ -8,6 +8,19 @@ After you install new CRDs, run helm upgrade for this release so the agent can r
 Until then each snapshot names every group the agent can't read, with the command that grants them, as an UNREAD_GROUPS finding, and the agent logs it as "not read".
 
 The agent never reads Secrets and has no permission on them. It checks its own permissions on start and before every snapshot, and stops with a message naming the binding to remove if it can read Secrets or reach them another way.
+{{- if include "setdrift-agent.accessPolicies" . }}
+
+The admission policies {{ include "setdrift-agent.name" . }}-tokens and {{ include "setdrift-agent.name" . }}-exec let no one but the kubelet get a token for the agent's ServiceAccount,
+and refuse exec, attach, port-forward and debug containers in its pods except for {{ dig "breakGlassGroups" (list "setdrift:break-glass") (.Values.accessPolicies | default dict) | join " or " }}.
+{{- else if dig "enabled" true (.Values.accessPolicies | default dict) }}
+
+This cluster runs Kubernetes {{ .Capabilities.KubeVersion.Version }}, older than 1.30, so the chart installed without its admission policies.
+Anyone who can create a token for the agent's ServiceAccount, run a pod as it, or exec into its pod can act as the agent. Upgrade the cluster, then the chart, to get them.
+{{- else }}
+
+accessPolicies.enabled is false, so the chart installed without its admission policies.
+Anyone who can create a token for the agent's ServiceAccount, run a pod as it, or exec into its pod can act as the agent.
+{{- end }}
 {{- if eq (include "setdrift-agent.topology" .) "split" }}
 
 This is the guarded install, so the agent runs as two pods. The collector ({{ include "setdrift-agent.name" . }}) reads the cluster and can reach only the API server and the gatekeeper.

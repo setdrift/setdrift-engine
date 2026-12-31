@@ -184,8 +184,13 @@ func embeddedSecrets(o *resource.Object, b *budget, lb *labelBudget) ([]embedded
 		judgeOnly(o.Object, b, redact)
 	}
 	// checking if its in a group meant to hold references or ciphertext, if so only what is unmistakably a credential is replaced, invoking unmistakable, its defined below
+	// its annotations are judged as any kind's are, after, since what a group holds describes its own fields, not what is written on the object
 	if skipGroups[group] {
 		o.Object, _ = unmistakable(o.Object, "", redact).(map[string]any)
+		// invoking redactAnnotations, its defined below
+		if meta, ok := o.Object["metadata"]; ok {
+			redactAnnotations(meta, b, redact, dropLink(o))
+		}
 		return found, expandForms{}
 	}
 	refs := referenceKeys[group]

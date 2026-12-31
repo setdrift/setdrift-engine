@@ -47,6 +47,9 @@ const (
 	RefusedGet = "get"
 	// RefusedPatch means they may get it but not patch it, which the dry-run needs
 	RefusedPatch = "patch"
+	// RefusedEscalate means they may patch it, but the dry-run would change a Role, ClusterRole or binding to grant what they dont hold
+	// Kubernetes refuses that even in a dry run, without escalate or bind, so the resource differs in a way these credentials cant check
+	RefusedEscalate = "escalate"
 )
 
 // Diff is a resource that wouldnt come out of the export unchanged
@@ -56,7 +59,7 @@ type Diff struct {
 	Ref string `json:"ref"`
 	// Kind is the cause of the difference
 	Kind Kind `json:"kind"`
-	// Refused is what the credentials were refused, RefusedGet or RefusedPatch, for KindNotChecked
+	// Refused is what the credentials were refused, RefusedGet, RefusedPatch or RefusedEscalate, for KindNotChecked
 	Refused string `json:"refused,omitempty"`
 	// Paths are the first fields that differ, or what went wrong
 	Paths []string `json:"paths,omitempty"`

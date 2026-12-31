@@ -1,0 +1,12 @@
+# Written by setdrift export and read by setdrift verify: the cluster this
+# export came from. Not a Kubernetes manifest.
+cluster: shop
+exportedAt: "2026-12-31T05:22:29Z"
+kubeSystemUID: c03212e9-105c-4593-a4c3-38af79791da3
+kubernetesVersion: v1.37.0
+movedSecrets: []
+networkPolicy: kindnet
+platformDir: platform/local/kind
+setdriftVersion: v0.7.1-0.20261231050737-ec25208fbebf
+snapshot: 2026-12-31T052229Z-shop-303-cc1f.pb
+snapshotId: cc1f902ae37a6a9c14674eb663e506c9

@@ -118,12 +118,14 @@ func TestAppRoutingDefaultController(t *testing.T) {
 // each other NginxIngressController's IngressClass has controller approuting.kubernetes.azure.com/<its name>
 // https://learn.microsoft.com/azure/aks/create-nginx-ingress-private-controller read 2026-12-29
 // https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L531
-// Azure's cloud provider makes a Service internal only for azure-load-balancer-internal exactly "true", so "True" is public
+// Azure's cloud provider makes a Service internal only for azure-load-balancer-internal exactly "true" and public for "false", so any other value, like "True", is a decision
+// "True" gets a public frontend whose security group lets no Internet client in, and "ture" a reachable one
 // https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L4327-L4333
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L180-L202
 func TestAppRoutingCustomController(t *testing.T) {
 	cls := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: nginx-internal}, spec: {controller: approuting.kubernetes.azure.com/nginx-internal}}`
 	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {ingressClassName: nginx-internal, rules: [{host: shop.acme.com}]}}`
-	for _, c := range []struct{ value, want string }{{"true", "internal"}, {"True", "external"}, {"false", "external"}} {
+	for _, c := range []struct{ value, want string }{{"true", "internal"}, {"True", ""}, {"TRUE", ""}, {" true", ""}, {"ture", ""}, {"", ""}, {"false", "external"}} {
 		nic := `{apiVersion: approuting.kubernetes.azure.com/v1alpha1, kind: NginxIngressController, metadata: {name: nginx-internal}, spec: {ingressClassName: nginx-internal, controllerNamePrefix: nginx-internal, loadBalancerAnnotations: {service.beta.kubernetes.io/azure-load-balancer-internal: "` + c.value + `"}}}`
 		r := translateIngress(t, platform.AKS, platform.EKS, nil, cls, nic, ing)
 		if got := written(t, r, "web"); got != c.want {

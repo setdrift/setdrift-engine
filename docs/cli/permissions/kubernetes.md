@@ -64,14 +64,89 @@ Reading only some namespaces, with `-n` or because that is all you can read, lea
 
 `diff` of two snapshots or directories, `export --from-dir`, `snapshot json`, `helm-postrender` and `completion` make no Kubernetes requests and need no permissions.
 
-## Built-in roles
+## Choosing a role
 
-- **`view`** covers `export` and `diff` except Secrets and RBAC objects (Roles, RoleBindings, ClusterRoles, ClusterRoleBindings), which it does not allow, so those are skipped and named, and Helm releases' chart versions are not read.
-- **`edit`** covers `verify` except RBAC objects, which only `admin` may patch.
+RBAC can't tell a dry run from a real write, and it can't grant read on everything but Secrets. So each option below trades what SetDrift sees against what its holder could do. They're listed from least to most access.
+
+### For `export` and `diff`
+
+The CLI lists every type the cluster serves, apart from the runtime types above. So the role decides what goes in the export. A type the role doesn't cover is skipped and named in the summary.
+
+| Option | What it grants | What the export misses |
+|---|---|---|
+| The built-in `view` ClusterRole alone | Read on most namespaced objects. No Secrets, no RBAC objects, no cluster-scoped types except Namespaces, no Nodes, and custom resources only where an operator adds them to `view` with the `rbac.authorization.k8s.io/aggregate-to-view` label | Secrets, RBAC objects, StorageClasses, PersistentVolumes, CRDs, IngressClasses, PriorityClasses, webhook configurations and most custom resources. Without Nodes, the platform is identified from less evidence, so `translate` may fall back to the files alone |
+| `view` plus `setdrift-export-cluster` below | The above, plus read on the built-in types SetDrift exports that `view` leaves out. That's the cluster-scoped ones, Nodes, RBAC objects, PodTemplates, and DRA device classes. Still no Secrets | Secrets, custom resources in groups you don't add, and built-in types newer than this page |
+| [setdrift-export.yaml](#templates) | `get` and `list` on every type, cluster-wide. This includes every Secret's values, which the CLI drops in memory as it reads them | Nothing it can list |
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: setdrift-export-cluster
+rules:
+- apiGroups: [""]
+  resources: ["nodes", "persistentvolumes", "podtemplates"]
+  verbs: ["get", "list"]
+- apiGroups: ["storage.k8s.io"]
+  resources: ["storageclasses", "csidrivers", "volumeattributesclasses"]
+  verbs: ["get", "list"]
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  verbs: ["get", "list"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingressclasses", "servicecidrs"]
+  verbs: ["get", "list"]
+- apiGroups: ["scheduling.k8s.io"]
+  resources: ["priorityclasses"]
+  verbs: ["get", "list"]
+- apiGroups: ["node.k8s.io"]
+  resources: ["runtimeclasses"]
+  verbs: ["get", "list"]
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations", "validatingadmissionpolicies", "validatingadmissionpolicybindings", "mutatingadmissionpolicies", "mutatingadmissionpolicybindings"]
+  verbs: ["get", "list"]
+- apiGroups: ["flowcontrol.apiserver.k8s.io"]
+  resources: ["flowschemas", "prioritylevelconfigurations"]
+  verbs: ["get", "list"]
+- apiGroups: ["resource.k8s.io"]
+  resources: ["deviceclasses", "resourceclaims", "resourceclaimtemplates"]
+  verbs: ["get", "list"]
+- apiGroups: ["certificates.k8s.io"]
+  resources: ["clustertrustbundles"]
+  verbs: ["get", "list"]
+- apiGroups: ["apiregistration.k8s.io"]
+  resources: ["apiservices"]
+  verbs: ["get", "list"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+  verbs: ["get", "list"]
+# add a rule like this for each custom resource group you want exported
+# - apiGroups: ["cert-manager.io"]
+#   resources: ["*"]
+#   verbs: ["get", "list"]
+```
+
+Bind it with a ClusterRoleBinding beside one for `view`. Helm releases' chart versions are read from Helm's release Secrets, so without Secrets, objects still show as Helm-managed by their labels, but the versions aren't read.
+
+### For `verify`
+
+`verify` needs `patch` on each type the export holds, for the server-side apply with `dryRun=All`. The API server discards a dry run, but it checks `patch` as it would for a real apply. Only SetDrift's own code keeps the request a dry run. So whoever holds the role can change those objects for real, with `kubectl` or anything else.
+
+| Option | What it grants | What `verify` can't check |
+|---|---|---|
+| A Role in one namespace, with `get`, `list` and `patch` only on the types that namespace's export holds, bound only while `verify` runs | Writes to those types in that namespace, for as long as the binding exists. If the types include Secrets, it can overwrite them | Cluster-scoped types, and other namespaces. Without `kube-system`, NetworkPolicy enforcement can't be read either (see [Templates](#templates)) |
+| [setdrift-verify-namespace.yaml](#templates) | Writes to every type in that namespace, Secrets and Roles included | The same |
+| [setdrift-verify.yaml](#templates) | Writes to every object in the cluster. That includes webhook configurations, `kube-system` workloads, every Secret and RBAC objects, which is close to `cluster-admin` | Nothing it can patch |
+
+The least access is the first option, bound for the run and deleted after. The types an export holds are the folder names under `clusters/<cluster>/namespaces/<namespace>/`, like `deployment.apps` or `configmap`. A Role's rules name them by group and plural resource instead, so `deployment.apps` is `apiGroups: ["apps"]` with `resources: ["deployments"]`, and `configmap` is `apiGroups: [""]` with `resources: ["configmaps"]`. `kubectl api-resources` lists each kind's resource name. Use the cluster-wide role only where you'd give the same person `cluster-admin`, like a new cluster no one serves traffic from yet, and remove the binding when the run is done.
+
+The built-in roles don't fit `verify`. `edit` lets its holder read Secrets and run Pods as any ServiceAccount in the namespace (Kubernetes' own [user-facing roles](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#user-facing-roles) say so), and it can't patch cluster-scoped types or RBAC objects. `admin` patches Roles and RoleBindings in its namespace, but not ClusterRoles, ClusterRoleBindings or other cluster-scoped types.
+
+Kubernetes also refuses a change to a Role or ClusterRole that grants more than you already hold, unless you have the `escalate` verb, and the same goes for bindings and `bind`. The check runs even on a dry run, but only when the object would change. So with a `verify` role of only `get`, `list` and `patch`, a Role or binding that already matches the export passes. One that would change is reported as differing in a way this role can't check, and counted as not checked. To check it, add `escalate` on `roles` and `clusterroles` and `bind` on them, or use credentials that hold what it grants.
 
 ## A role with exactly these
 
-For `export` and `diff`, cluster-wide, Secrets included (their values are dropped as soon as they are read).
+For `export` and `diff`, cluster-wide, Secrets included. The CLI drops each value in memory as it reads it, but the role itself lets its holder read every Secret's value.
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -84,7 +159,7 @@ rules:
   verbs: ["get", "list"]
 ```
 
-For `verify`, add `patch` on what the export holds. The dry-run is discarded, but the API server checks `patch` as it would for a real apply.
+For `verify`, add `patch`. As [For `verify`](#for-verify) says, this lets its holder change any object in the cluster.
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -105,10 +180,10 @@ Ready to apply, each a role and a binding to the group of the same name (`setdri
 
 | Template | Grants | For |
 |---|---|---|
-| [setdrift-export.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/kubernetes/setdrift-export.yaml) | `get`, `list` on everything, cluster-wide | `export`, `diff` |
-| [setdrift-verify.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/kubernetes/setdrift-verify.yaml) | `get`, `list`, `patch` on everything, cluster-wide | `verify` (and `export`, `diff`) |
+| [setdrift-export.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/kubernetes/setdrift-export.yaml) | `get`, `list` on everything, cluster-wide, every Secret's values included | `export`, `diff` |
+| [setdrift-verify.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/kubernetes/setdrift-verify.yaml) | `get`, `list`, `patch` on everything, cluster-wide, so its holder can change any object for real | `verify` (and `export`, `diff`) |
 | [setdrift-export-namespace.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/kubernetes/setdrift-export-namespace.yaml) | the same as `setdrift-export`, in one namespace | `export -n`, `diff -n` |
-| [setdrift-verify-namespace.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/kubernetes/setdrift-verify-namespace.yaml) | the same as `setdrift-verify`, in one namespace | `verify -n`. It can't read `kube-system`, so for an export whose source enforced NetworkPolicies, `verify` can't confirm this cluster enforces them and fails, unless you pass `--accept-unenforced-network-policies` once you know it does |
+| [setdrift-verify-namespace.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/kubernetes/setdrift-verify-namespace.yaml) | the same as `setdrift-verify`, in one namespace, Secrets and Roles included | `verify -n`. It can't read `kube-system`, so for an export whose source enforced NetworkPolicies, `verify` can't confirm this cluster enforces them and fails, unless you pass `--accept-unenforced-network-policies` once you know it does |
 
 ```sh
 kubectl apply -f https://raw.githubusercontent.com/setdrift/setdrift-engine/main/deploy/permissions/kubernetes/setdrift-export.yaml

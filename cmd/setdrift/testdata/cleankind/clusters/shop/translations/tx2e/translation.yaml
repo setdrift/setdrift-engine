@@ -1,0 +1,16 @@
+code: tx2e
+from: ""
+id: 7458c1fd
+mode: match
+ranges:
+  choice: keep
+  services: 10.96.0.0/16
+  sourceNodes:
+  - 172.18.0.8/32
+  sourcePods:
+  - 10.244.0.0/16
+  sourceServices:
+  - 10.96.0.0/16
+setdriftVersion: v0.7.1-0.20261231050737-ec25208fbebf
+to: eks
+translatedAt: "2026-12-31T05:22:29Z"

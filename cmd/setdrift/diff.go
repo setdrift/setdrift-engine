@@ -22,6 +22,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
@@ -103,7 +104,9 @@ is shown apart and not counted as a difference (--exit-code too): an ECR
 image in each region, an ARN, a hostname with the cluster's name in it.
 So 111111111111.dkr.ecr.us-east-1.amazonaws.com/app:v1.4.2 and
 222222222222.dkr.ecr.us-west-2.amazonaws.com/app:v1.4.2 match, while a
-different image tag or digest, app:v1.4.3, always counts. The region
+different image tag or digest, app:v1.4.3, always counts. Images compare
+by the reference in the spec, not the digest each node pulled, so one tag
+pushed twice with different contents still matches. The region
 comes from the cluster's nodes on any platform, the account from EKS. A
 snapshot without them, like one from export --from-dir, reads the account
 and region its ECR image hosts name, if every host names the same ones
@@ -555,6 +558,10 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		if err != nil {
 			return nil, false, fmt.Errorf("%s: %w", sd.path, err)
 		}
+		// invoking redactFile so the directory's objects are judged as a snapshot file's are, an older export's files can hold what its version kept, its defined in internal/untrusted/untrusted.go
+		if err := untrusted.Snapshot(cmd.Context(), s); err != nil {
+			return nil, false, fmt.Errorf("%s: %w", sd.path, err)
+		}
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), false, nil
 	case sd.path != "":
@@ -573,6 +580,11 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		if err := checkSignature(cmd.ErrOrStderr(), sd.path, raw, s); err != nil {
 			return nil, false, err
 		}
+		// invoking redactFile to put every value in it through the redactor, as an older version or anyone may have written it, its defined in internal/untrusted/untrusted.go
+		// its after the signature check, which reads the file as it was written
+		if err := untrusted.Snapshot(cmd.Context(), s); err != nil {
+			return nil, false, fmt.Errorf("%s: %w", sd.path, err)
+		}
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), true, nil
 	}
@@ -587,6 +599,10 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 	// invoking capture to read the cluster into a snapshot the way export does, its defined in export.go
 	s, err := capture(cmd.Context(), src, captureSettings{}, now().UTC())
 	if err != nil {
+		return nil, false, fmt.Errorf("context %s: %w", sd.context, err)
+	}
+	// invoking redactFile so the cluster's objects are judged as a snapshot file's are, both sides alike, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Snapshot(cmd.Context(), s); err != nil {
 		return nil, false, fmt.Errorf("context %s: %w", sd.context, err)
 	}
 	return s, false, nil

@@ -265,5 +265,16 @@ func TestVerifierAWSAuthNodeRoleARNs(t *testing.T) {
 	}
 }
 
+// check that refusals tells a refused patch, RBAC's escalation check and a refused get apart, each with its own fix
+func TestRefusals(t *testing.T) {
+	got := refusals([]verify.Diff{{Refused: verify.RefusedPatch}, {Refused: verify.RefusedEscalate}, {Refused: verify.RefusedGet}})
+	// checking if each part is there with its fix
+	for _, want := range []string{"1 resource may be read but not patched", "1 Role or binding would change", "escalate on roles and clusterroles", "may not be read at all"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("refusals = %q, want %q in it", got, want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

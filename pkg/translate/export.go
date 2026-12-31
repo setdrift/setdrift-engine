@@ -3,12 +3,14 @@
 package translate
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/untrusted"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -95,6 +97,10 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	if err != nil {
 		return nil, nil, err
 	}
+	// invoking untrusted.Objects to put each object through the redactor, an older version's export can hold a value it kept, so none reaches a note, a decision or the overlay, its defined in internal/untrusted/untrusted.go
+	if err := untrusted.Objects(context.Background(), objs); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", root, err)
+	}
 	earlier := opts.Earlier
 	// checking if earlier choices were given, if not the export's own decisions file carries them over, its defined in write.go
 	if earlier == nil {
@@ -105,6 +111,12 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	// checking if the snapshot was given, if not its the one the export took, its defined in exportsource.go
 	if snap == nil {
 		snap = exportSnapshot(root, info)
+		// invoking untrusted.Snapshot for the snapshot file too, its defined in internal/untrusted/untrusted.go
+		if snap != nil {
+			if err := untrusted.Snapshot(context.Background(), snap); err != nil {
+				return nil, nil, fmt.Errorf("%s: the export's snapshot: %w", root, err)
+			}
+		}
 	}
 	in.Shape = ShapeOf(snap)
 	// invoking exportSource to gather what the export recorded about its source, its defined in exportsource.go

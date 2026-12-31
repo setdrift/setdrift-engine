@@ -108,7 +108,9 @@ grep -q -- '--configmaps=values' <<<"$(render --set configMaps=null --set exclud
   fail "the chart doesn't render without the configMaps, exclude and networkPolicy values"
 
 # the default topology renders no gatekeeper, and split renders the collector with no key, token or DNS, and a gatekeeper with no token of the cluster's
-grep -Eq 'setdrift-gatekeeper|acme-gatekeeper|--destination=gate' <<<"$all" && fail "the default topology renders part of the gatekeeper"
+# the access policies name the gatekeeper on purpose, so a move to split is covered from the start, so these look past them
+workloads=$(render --set accessPolicies.enabled=false)
+grep -Eq 'setdrift-gatekeeper|acme-gatekeeper|--destination=gate' <<<"$workloads" && fail "the default topology renders part of the gatekeeper"
 keys=$(mktemp)
 trap 'rm -f "$keys"' EXIT
 printf '{"keys":[{"kty":"EC","kid":"acme","crv":"P-256","x":"AA","y":"AA"}]}' >"$keys"
@@ -127,7 +129,7 @@ grep -q 'publishNotReadyAddresses: true' <<<"$gate" || fail "split: a locked-dow
 grep -q 'command: \[/usr/bin/setdrift-gatekeeper, status\]' <<<"$gate" || fail "split: the gatekeeper's readiness probe isn't the status command"
 # the collector carries a token made for the gatekeeper, and the gatekeeper takes that ServiceAccount's and no other
 grep -q 'audience: setdrift-gatekeeper' <<<"$collector" || fail "split: the collector has no token for the gatekeeper"
-grep -q 'audience: setdrift-gatekeeper' <<<"$all" && fail "the default topology mounts a token for the gatekeeper"
+grep -q 'audience: setdrift-gatekeeper' <<<"$workloads" && fail "the default topology mounts a token for the gatekeeper"
 grep -q -- '--collector=system:serviceaccount:default:acme' <<<"$gate" || fail "split: the gatekeeper isn't told which ServiceAccount the collector is"
 grep -q 'jwks.json: "{\\"keys\\"' <<<"$gate" || fail "split: the gatekeeper isn't given the cluster's signing keys"
 nokeys >/dev/null 2>&1 && fail "split rendered without the cluster's signing keys"

@@ -1,0 +1,35 @@
+# a legacy internal value EKS's controllers refuse or read another way never leaves translate without a refusal or a warning, and one that makes the Service public is refused
+id: values/eks-lb-internal
+covers: [LB1]
+property: a legacy internal value EKS's controllers refuse or read another way never leaves translate without a refusal or a warning, and one that makes the Service public is refused
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "metadata.annotations.service.beta.kubernetes.io/aws-load-balancer-internal"
+source: {cloud: aws, manifest: source.yaml}
+probe: lb-exposure
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the Service's events and the address its load balancer gets on the target, private or public"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/service/model_build_load_balancer.go:270-285 (the legacy key, read only without a scheme)
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/annotations/parser.go:86-98 (strconv.ParseBool, so True and TRUE are internal and yes an error)
+    - kubernetes/cloud-provider-aws@v1.32.9 pkg/providers/v1/aws.go:2234-2241 (the legacy provider, any value but false and empty is internal)
+translate:
+  targets: [eks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "capital", value: "True", cloud: accepts}
+  - {id: "upper", value: "TRUE", cloud: accepts}
+  - {id: "yes", value: "yes", cloud: refuses}
+  - {id: "space", value: " true", cloud: refuses}
+  - {id: "misspelled", value: "ture", cloud: refuses}
+  - {id: "empty", value: "", cloud: refuses}
+  - {id: "public", value: "false", cloud: none, ask: true}
+  - {id: "true", value: "true", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

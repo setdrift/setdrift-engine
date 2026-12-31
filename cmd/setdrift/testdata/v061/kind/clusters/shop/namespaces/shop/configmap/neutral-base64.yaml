@@ -1,0 +1,7 @@
+apiVersion: v1
+data:
+  app.cfg: PLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLAN
+kind: ConfigMap
+metadata:
+  name: neutral-base64
+  namespace: shop
