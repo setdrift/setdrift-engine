@@ -123,7 +123,12 @@ else
       done
     done < <(go list -test -f '{{.ImportPath}}|{{join .Deps " "}}' "${all[@]}" | grep '\.test|')
   fi
-  mapfile -t run < <(printf '%s\n' ${run[@]+"${run[@]}"} | sort -u)
+  # each package once, and none when nothing was picked
+  uniq=()
+  while read -r p; do
+    if [ -n "$p" ]; then uniq+=("$p"); fi
+  done < <(printf '%s\n' ${run[@]+"${run[@]}"} | sort -u)
+  run=(${uniq[@]+"${uniq[@]}"})
 fi
 picked=${#run[@]}
 if [ "$picked" -eq 0 ]; then
