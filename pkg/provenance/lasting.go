@@ -63,7 +63,7 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 		o.Edit = nil
 		if live && p.GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM {
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditUnknown,
-				"is %s's, but its managedFields were cleared, so who changed it since it was created isn't known and none of it is exported. "+
+				"is %s's, but has no managedFields, so who changed it since it was created isn't known and none of it is exported. "+
 					"If you changed it, set the change by hand in the new cluster", distName(platform.Distribution(e.Platform)))
 		}
 		return p
@@ -212,7 +212,7 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 
 // manifestFields takes o and, when its an add-on manager's Reconcile object, gives back the leaves of the fields its last-applied-configuration names, and the maps that lead to them, otherwise empty sets
 // the add-on manager applies its manifest with kubectl apply, which puts back the fields it names and leaves the rest, see https://github.com/kubernetes/kubernetes/blob/master/cluster/addons/addon-manager/README.md
-// the manifest is read with a deduced schema, its maps by key and its lists whole, so a change inside a list it names counts as put back
+// the manifest is read with a deduced schema, its maps by key and its lists whole, so a list is one leaf, and inManifest takes only a leaf itself, never a field inside one
 func manifestFields(o *resource.Object) (leaves, nodes *fieldpath.Set) {
 	leaves, nodes = fieldpath.NewSet(), fieldpath.NewSet()
 	// checking if its not a Reconcile object, if so no field is the manifest's
@@ -250,21 +250,16 @@ func manifestFields(o *resource.Object) (leaves, nodes *fieldpath.Set) {
 	return leaves, nodes
 }
 
-// inManifest tells if every field of s, the fields a changer owns that the platform's apply doesnt, is one manifestFields gives back, or inside one of its leaves, or a map leading to one
+// inManifest tells if every field of s, the fields a changer owns that the platform's apply doesnt, is one of the leaves manifestFields gives back, or a map leading to one
+// a field inside a list leaf isnt, kubectl apply's three-way strategic merge keeps an item of a keyed list the manifest doesnt name, like a user's env var, and a field of an item it doesnt name, like args,
+// so its judged by the time rules, a field the add-on manager does put back moves to its own entry on its next apply, a minute later, and never lasts EditWindow (kind 1.37, 2026-12-31)
 func inManifest(s, leaves, nodes *fieldpath.Set) bool {
 	in := true
-	// going over its fields for one outside the manifest
+	// going over its fields for one that isnt the manifest's leaf or a map leading to one
 	s.Iterate(func(p fieldpath.Path) {
-		if nodes.Has(p) {
-			return
+		if !nodes.Has(p) && !leaves.Has(p) {
+			in = false
 		}
-		// checking if it or a map holding it is one of the manifest's leaves
-		for i := len(p); i > 0; i-- {
-			if leaves.Has(p[:i]) {
-				return
-			}
-		}
-		in = false
 	})
 	return in
 }

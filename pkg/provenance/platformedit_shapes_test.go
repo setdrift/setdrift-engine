@@ -163,6 +163,30 @@ func TestMarkerApplyShapes(t *testing.T) {
 	}
 }
 
+// check that AKS's own Flux writing its add-on again, as on an upgrade, is AKS's with no finding, its labels name AKS's control plane,
+// and that a Flux you run, whose labels name a namespace of the cluster, or a kubectl apply, writing an object with AKS's label is still asked about
+// the shape setdrift-fixture's workload identity webhook has, helm-controller writing it with AKS's label (AKS 1.37, 2026-12-29)
+func TestAKSFluxRewrite(t *testing.T) {
+	aks := LabelClassifier{Platform: confidentlyOn(platform.AKS)}
+	fields := `{"f:metadata":{"f:labels":{".":{},"f:helm.toolkit.fluxcd.io/namespace":{},"f:kubernetes.azure.com/managedby":{}}},"f:webhooks":{".":{},"k:{\"name\":\"mutation.azure-workload-identity.io\"}":{".":{},"f:name":{}}}}`
+	for _, tc := range []struct {
+		ns, manager string
+		asked       bool
+	}{
+		{"6b29709c4fd5d7000100ec03", "helm-controller", false},
+		{"flux-system", "helm-controller", true},
+		// someone's kubectl apply of AKS's Flux object is still asked about
+		{"6b29709c4fd5d7000100ec03", "kubectl-client-side-apply", true},
+	} {
+		o := obj("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration", "", "azure-wi-webhook-mutating-webhook-configuration",
+			map[string]string{aksManagedByLabel: "aks", fluxHelmNS: tc.ns}, at(tc.manager, 7*24*time.Hour, fields))
+		p := process(t, aks, o, created.Add(8*24*time.Hour))
+		if tc.asked != slices.Contains(codes(o), PlatformEditUnknown) || !tc.asked && (p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM || len(o.Findings) != 0) {
+			t.Errorf("%s writing it again, Flux namespace %s: %v findings %v, want asked about %v", tc.manager, tc.ns, p.GetSource(), codes(o), tc.asked)
+		}
+	}
+}
+
 // check that an object a label rule claims with its managedFields cleared is asked about on a live capture, and stays the platform's with no finding from a directory
 func TestClearedManagedFields(t *testing.T) {
 	aks := LabelClassifier{Platform: confidentlyOn(platform.AKS)}

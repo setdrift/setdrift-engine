@@ -1130,6 +1130,10 @@ func changedBy(o *resource.Object, dist platform.Distribution, own func(string) 
 		return true
 	}
 	creator, others := createdBy(o, anyManager, own)
+	// checking if its a Reconcile object the write times dont tell the change of, if so invoking reconcileChanges for who changed it by what they write, its defined below
+	if reconcile && (creator == "" || len(others) == 0) {
+		creator, others = reconcileChanges(o, own)
+	}
 	// checking if the creator is known and someone else wrote it since
 	if creator != "" && len(others) > 0 {
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
@@ -1142,7 +1146,9 @@ func changedBy(o *resource.Object, dist platform.Distribution, own func(string) 
 	// checking if its not a Reconcile object, the add-on manager applies those again, and a writer setting the platform's labels wrote its content after it was created
 	// invoking platformManagers for the platform's own field managers, its write is the platform's, its defined below
 	ours := platformManagers(dist, o.GetNamespace())
-	if m := markerRewrite(o, func(m string) bool { return own(m) || ours[m] }); !reconcile && m != "" {
+	// on AKS, invoking aksFluxEvidence, AKS's own Flux, whose labels name AKS's control plane, writing it again is AKS upgrading it, its defined above
+	flux := dist == platform.AKS && aksFluxEvidence(o) != nil
+	if m := markerRewrite(o, func(m string) bool { return own(m) || ours[m] || flux && aksFluxManager(m) }); !reconcile && m != "" {
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditUnknown,
 			"is %s's, and was written again since it was created by %s, setting the platform's own labels; the platform applying it again, as on an upgrade, "+
 				"and someone applying its manifest again look the same, so the change isn't kept. If you changed it, make the change with kubectl edit and export again, or set it by hand in the new cluster",
@@ -1151,6 +1157,38 @@ func changedBy(o *resource.Object, dist platform.Distribution, own func(string) 
 		return true
 	}
 	return false
+}
+
+// reconcileChanges takes o, an add-on manager's Reconcile object, and who counts as the platform's own, and gives back the writer that sets the platform's own labels and the others who wrote o, or "" and none
+// the add-on manager applies the manifest again whenever a field it names drifts, and on an upgrade, which moves its write time past an older change someone made,
+// so createdBy no longer finds the creator by time, the writer that sets the platform's labels is the add-on manager, whenever it wrote, and every other writer changed it
+// holdRecentEdit then judges each change, a field the manifest names goes back on the next apply, a list item or field it doesnt name lasts (kind 1.37, 2026-12-31)
+func reconcileChanges(o *resource.Object, own func(string) bool) (string, []string) {
+	ws := writes(o)
+	var creator string
+	marker := map[string]bool{}
+	// going over the writes for the ones that set the platform's labels, invoking ownsMarkerKeys, its defined above
+	for _, m := range ws {
+		if ownsMarkerKeys(m) {
+			marker[m.Manager] = true
+			if creator == "" {
+				creator = m.Manager
+			}
+		}
+	}
+	// checking if no writer sets the platform's labels, if so the add-on manager's write isnt known
+	if creator == "" {
+		return "", nil
+	}
+	var others []string
+	// going over the other writers, leaving out the platform's, its own and, invoking IsSystemManager, Kubernetes' and the clouds' own components, its defined in owner.go
+	for _, m := range ws {
+		if marker[m.Manager] || own(m.Manager) || IsSystemManager(m.Manager) || slices.Contains(others, m.Manager) {
+			continue
+		}
+		others = append(others, m.Manager)
+	}
+	return creator, others
 }
 
 // platformManagers gives back the field managers of the platform's own components, EKS's, AKS's, or GKE's with those of namespace ns, or none
