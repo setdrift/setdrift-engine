@@ -312,3 +312,13 @@ a collector pinned by image.digest alone has no version to compare and passes */
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/* "true" when the chart makes its tokens and exec admission policies: accessPolicies.enabled, on unless set false, on Kubernetes 1.30 or later, where ValidatingAdmissionPolicy is v1;
+read with defaults, so an upgrade with --reuse-values from a chart without accessPolicies still makes them */}}
+{{- define "setdrift-agent.accessPolicies" -}}
+{{- $on := dig "enabled" true (.Values.accessPolicies | default dict) }}
+{{- if not (kindIs "bool" $on) }}
+{{- fail "accessPolicies.enabled must be true or false" }}
+{{- end }}
+{{- if and $on (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}true{{ end -}}
+{{- end -}}

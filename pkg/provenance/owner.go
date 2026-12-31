@@ -80,20 +80,28 @@ var clusterControllers = map[string]bool{"cloud-controller-manager": true, "kube
 
 // aksControllers are field managers of controllers AKS runs that write to objects of AKS's own, seen on AKS 1.36 (azure-fixture)
 // theyre not in aksManagers, so the classifier doesnt take an object they wrote for AKS's, only their writes count as the cluster's
-// cilium-operator-generic is the operator of AKS's Cilium network, overlaymgr and requestcontroller are Azure CNI overlay's, pod_nanny resizes AKS's add-ons
-var aksControllers = map[string]bool{"cilium-operator-generic": true, "overlaymgr": true, "requestcontroller": true, "pod_nanny": true}
+// cilium-operator-generic is the operator of AKS's Cilium network, overlaymgr and requestcontroller are Azure CNI overlay's
+var aksControllers = map[string]bool{"cilium-operator-generic": true, "overlaymgr": true, "requestcontroller": true}
+
+// addonScalers are the field managers of the autoscalers and nannies that run in the cluster beside an add-on and resize it, on any cloud, a client-go client writes with its binary's name
+// their writes follow from the cluster's size, like replicas or a container's resources, so theyre the cluster's, never a hand edit of the add-on:
+// cpvpa, the cluster proportional vertical autoscaler, sets calico-node's and calico-typha's resources on GKE with Calico network policy (https://github.com/kubernetes-sigs/cluster-proportional-vertical-autoscaler),
+// cluster-proportional-autoscaler sets the replicas of CoreDNS or kube-dns, konnectivity-agent and calico-typha (https://github.com/kubernetes-sigs/cluster-proportional-autoscaler),
+// pod_nanny, the addon-resizer's binary, sets metrics-server's resources on AKS and GKE, addon-resizer is its image's name (https://github.com/kubernetes/autoscaler/tree/master/addon-resizer)
+// pod_nanny was seen on AKS 1.36 (azure-fixture), cluster-proportional-autoscaler on AKS 1.36 and GKE (v0.3.0), cpvpa and addon-resizer are assumed from the projects' binaries, not captured
+var addonScalers = map[string]bool{"cpvpa": true, "cluster-proportional-vertical-autoscaler": true, "cluster-proportional-autoscaler": true, "pod_nanny": true, "addon-resizer": true}
 
 // karpenterManagers are the field managers Karpenter writes with, kept in step with defaultControllerManagers in pkg/normalize/managedfields.go, see pkg/normalize/karpenter.go for where each name comes from
 // its writes on a NodePool or node class someone else defined are its hashes, finalizer and status, they dont say who manages the object or count as a hand edit
 // an object only Karpenter wrote, like a NodeClaim, still has no writer of the user's, so nothing is inferred from it
 var karpenterManagers = map[string]bool{"karpenter": true, "karpenter-aks": true}
 
-// IsSystemManager takes a field manager's name and tells if its Kubernetes' own component, one EKS, AKS or GKE runs in the cluster, or Karpenter
+// IsSystemManager takes a field manager's name and tells if its Kubernetes' own component, one EKS, AKS or GKE runs in the cluster, an add-on's autoscaler, or Karpenter
 // their writes follow from what the cluster does, like a controller filling in a default or an autoscaler writing its status, rather than from a person
 // GKE's namespace-only managers, like Managed Prometheus's operator, arent included, operator is too common a name to trust anywhere else
 // AKS's add-on manager isnt either, it writes with kubectl's managers, so its objects are told by the labels it puts on them, see addonEvidence in provenance.go
 func IsSystemManager(manager string) bool {
-	return coreManagers[manager] || clusterControllers[manager] || eksManagers[manager] || aksManagers[manager] || aksControllers[manager] ||
+	return coreManagers[manager] || clusterControllers[manager] || addonScalers[manager] || eksManagers[manager] || aksManagers[manager] || aksControllers[manager] ||
 		gkeManagers[manager] || karpenterManagers[manager]
 }
 

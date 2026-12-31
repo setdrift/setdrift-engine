@@ -1,7 +1,9 @@
 #!/bin/sh
 # installs the setdrift cli from the latest GitHub release, or the release SETDRIFT_VERSION names
-# run it with curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/main/scripts/install.sh | sh
+# run it with curl -fsSL https://setdrift.io/install.sh | sh
 # it downloads the archive for this OS and CPU and checks it against the release's checksums.txt
+# then, when gh is installed and signed in, it checks GitHub's attestation that the release workflow built the archive from the release's tag
+# SETDRIFT_REQUIRE_ATTESTATION=1 (any value but empty, 0 or false, in any case) makes an unchecked attestation stop the install instead of skipping that check
 # then it installs the binary to SETDRIFT_INSTALL_DIR, else /usr/local/bin when writable, else ~/.local/bin
 # it runs on macOS and Linux, on Windows scripts/install.ps1 installs from PowerShell
 set -eu
@@ -21,7 +23,7 @@ case $(uname -s) in
   Darwin) os=darwin ;;
   Linux) os=linux ;;
   MINGW* | MSYS* | CYGWIN*)
-    fail "on Windows, install from PowerShell: irm https://raw.githubusercontent.com/$repo/main/scripts/install.ps1 | iex" ;;
+    fail "on Windows, install from PowerShell: irm https://setdrift.io/install.ps1 | iex" ;;
   *) fail "unsupported OS $(uname -s): download a release from https://github.com/$repo/releases" ;;
 esac
 # checking which CPU this is, amd64 and arm64 have an archive
@@ -67,6 +69,33 @@ else
 fi
 # checking if the archive matches its checksum, if not the install stops
 [ "$got" = "$want" ] || fail "checksum mismatch for $archive: got $got, want $want"
+
+# reading SETDRIFT_REQUIRE_ATTESTATION, unset, empty, 0 or false in any case leave the check optional, any other value requires it
+case $(printf %s "${SETDRIFT_REQUIRE_ATTESTATION:-}" | tr '[:upper:]' '[:lower:]') in
+  "" | 0 | false) require= ;;
+  *) require=1 ;;
+esac
+# the checksum shows the download is whole, the attestation shows where it came from
+# checking if gh can check the attestation, if not skip says why, every gh call reads nothing from the terminal
+skip=
+if ! command -v gh >/dev/null 2>&1; then
+  skip="gh isn't installed"
+elif ! gh auth status --hostname github.com </dev/null >/dev/null 2>&1; then
+  skip="gh isn't signed in to github.com or can't reach it (gh auth status fails, gh auth login signs in)"
+elif ! gh attestation verify --help </dev/null 2>/dev/null | grep -q -- --source-ref; then
+  skip="this gh is too old to check the tag an archive was built from (upgrade gh)"
+fi
+# checking if gh can check it, if so the archive's attestation must name the release workflow and this version's tag
+if [ -z "$skip" ]; then
+  gh attestation verify "$tmp/$archive" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/release.yaml" --source-ref "refs/tags/$version" </dev/null >/dev/null ||
+    fail "attestation check failed for $archive. GitHub doesn't attest that SetDrift's release workflow built it from $version"
+  say "Checked the attestation. SetDrift's release workflow built $archive from $version"
+elif [ -n "$require" ]; then
+  fail "SETDRIFT_REQUIRE_ATTESTATION is set, and the attestation can't be checked, as $skip"
+else
+  say "Attestation not checked, as $skip. Set SETDRIFT_REQUIRE_ATTESTATION=1 to require the check"
+fi
 
 # taking only the setdrift binary out of the archive
 tar -xzf "$tmp/$archive" -C "$tmp" setdrift

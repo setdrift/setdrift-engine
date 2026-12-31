@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/version"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	metadatafake "k8s.io/client-go/metadata/fake"
@@ -177,6 +179,44 @@ func TestMetadataOnlyHydrateByGet(t *testing.T) {
 	}
 	assertEqual(t, lists, []string{"deployments"})
 	assertEqual(t, gets, []string{"pods", "pods"})
+}
+
+// clockedDiscovery is discovery that tells the API server's time, as internal/discover's client does from the Date header, its version reads count
+type clockedDiscovery struct {
+	*fakediscovery.FakeDiscovery
+	reads int
+}
+
+// ServerVersionWithContext counts the read and gives back the fake's version
+func (d *clockedDiscovery) ServerVersionWithContext(ctx context.Context) (*version.Info, error) {
+	d.reads++
+	return d.FakeDiscovery.ServerVersion()
+}
+
+// ServerTime gives back a time one second later per version read, so the time read last is known
+func (d *clockedDiscovery) ServerTime() (time.Time, bool) {
+	return time.Date(2026, 12, 25, 14, 0, d.reads, 0, time.UTC), true
+}
+
+// check that a capture from a cluster says so, and takes the API server's time from a read after the lists, an upper bound for every write time read
+func TestServerTimeAfterLists(t *testing.T) {
+	c, _ := newCollector(t)
+	res, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Live || !res.ServerTime.IsZero() {
+		t.Errorf("fake discovery: live %v server time %v, want live with no time", res.Live, res.ServerTime)
+	}
+	d := &clockedDiscovery{FakeDiscovery: c.Discovery.(*fakediscovery.FakeDiscovery)}
+	c.Discovery = d
+	res, err = c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.reads < 2 || !res.ServerTime.Equal(time.Date(2026, 12, 25, 14, 0, d.reads, 0, time.UTC)) {
+		t.Errorf("server time %v after %d reads, want the last read's", res.ServerTime, d.reads)
+	}
 }
 
 // check that Redact sees each object listed in full as its page arrives, and never a stub filled in later, which the redact stage handles

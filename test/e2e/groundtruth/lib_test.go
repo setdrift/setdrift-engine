@@ -23,7 +23,7 @@ case "$*" in
   *"get ns -l"*) if [[ -n ${NS_ONLY_RUN:-} ]]; then echo "sd-gt-abcd1234-lb-x"; else echo "sd-gt-abcd1234-lb-x default"; fi ;;
   *"--ignore-not-found -o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
   *"get services,ingresses"*) [[ -n ${RECORD_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }; echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
-  *"get configmap"*) echo "configmap/shop" ;;
+  *"get configmap"*) echo '{"items":[{"metadata":{"name":"shop","finalizers":["service.k8s.aws/resources"]}},{"metadata":{"name":"kube-root-ca.crt"}}]}' ;;
 esac
 exit 0
 `
@@ -113,7 +113,7 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	}
 	log := filepath.Join(dir, "fake.log")
 	src := "set -uo pipefail\nsource " + abs("../e2e-lib.sh") + "\n"
-	for _, f := range []string{"kube.sh", "probe-aws.sh", "probe-azure.sh", "probe-gcp.sh", "sweep.sh", "findings.sh"} {
+	for _, f := range []string{"kube.sh", "probe-aws.sh", "probe-azure.sh", "probe-gcp.sh", "sweep.sh", "findings.sh", "capture.sh"} {
 		src += "source " + abs("lib/"+f) + "\n"
 	}
 	src += "gt=" + gtBin + " gt_run=abcd1234 gt_work=" + work + "\n" + body + "\n"
@@ -186,6 +186,10 @@ func TestCleanupDeletesOnlyTheRun(t *testing.T) {
 	}
 	if !strings.Contains(log, "delete ns sd-gt-abcd1234-lb-x") || strings.Contains(log, "delete ns default") {
 		t.Errorf("deleted the wrong namespaces:\n%s", log)
+	}
+	// only a ConfigMap holding a finalizer is patched, kube-root-ca.crt, which has none, is left alone
+	if !strings.Contains(log, "patch configmap/shop") || strings.Contains(log, "kube-root-ca.crt") {
+		t.Errorf("patched the wrong ConfigMaps:\n%s", log)
 	}
 	if !strings.Contains(out, "uid 5f6e7d8c-1111-4111-8111-00000000000b") || !strings.Contains(out, "ip 10.224.0.7") || !strings.Contains(out, "name url-map k8s2-um-shop") {
 		t.Errorf("the record misses the Service's uid or address or the Ingress's url map:\n%s", out)

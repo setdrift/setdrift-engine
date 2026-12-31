@@ -60,6 +60,12 @@ type Lists interface {
 // a deduced schema leaves every entry's list bare and a typed one names items, so a bare list owns nothing when o holds none, or when another entry names an item in it, its a leftover "." then
 // an entry that records no fields, or that can't be read, isn't known to own nothing, a snapshot may not keep them
 func OwnsNothing(e metav1.ManagedFieldsEntry, o Lists) bool {
+	// checking if it records fields, none of them metadata, if so it owns something, known without parsing them, the provenance stage reads every entry of every object many times
+	if e.FieldsV1 != nil {
+		if raw := bytes.TrimSpace(e.FieldsV1.GetRawBytes()); len(raw) > 0 && !bytes.Equal(raw, []byte("{}")) && !bytes.Contains(raw, []byte(`"f:metadata"`)) {
+			return false
+		}
+	}
 	// invoking FieldSet to read the fields it owns, its defined above
 	s, err := FieldSet(e)
 	// checking if it records no fields or can't be read, if so what it owns isn't known
@@ -71,18 +77,26 @@ func OwnsNothing(e metav1.ManagedFieldsEntry, o Lists) bool {
 
 // SetOwnsNothing tells if the field set s of object o owns nothing, the same way OwnsNothing does for an entry
 func SetOwnsNothing(s *fieldpath.Set, o Lists) bool {
-	// invoking namedLists for the metadata lists an entry of o names an item in, its defined below
-	named := namedLists(o)
-	// the metadata lists a bare entry owns nothing in, those o holds none of or whose items are named
-	empty := map[string]bool{
-		"finalizers":      len(o.GetFinalizers()) == 0 || named["finalizers"],
-		"ownerReferences": len(o.GetOwnerReferences()) == 0 || named["ownerReferences"],
+	// named holds the metadata lists an entry of o names an item in, read by invoking namedLists only when a bare list is found, its defined below, it reads every entry
+	var named map[string]bool
+	// empty tells if a bare list is one a bare entry owns nothing in, o holds none of it or another entry names its items
+	empty := func(list string) bool {
+		if named == nil {
+			named = namedLists(o)
+		}
+		switch list {
+		case "finalizers":
+			return len(o.GetFinalizers()) == 0 || named[list]
+		case "ownerReferences":
+			return len(o.GetOwnerReferences()) == 0 || named[list]
+		}
+		return false
 	}
 	nothing := true
 	// going over the fields it owns, its leaves, for one that isnt a bare metadata map or a bare list it owns nothing in
 	s.Leaves().Iterate(func(p fieldpath.Path) {
 		// checking if its anything but one of those with no key under it, if so its taken as a value
-		if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] && !empty[*p[1].FieldName] {
+		if !nothing || len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] && !empty(*p[1].FieldName) {
 			nothing = false
 		}
 	})

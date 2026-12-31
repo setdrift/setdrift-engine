@@ -1,0 +1,13 @@
+{
+  "cloud": {
+    "provider": "local"
+  },
+  "network": {},
+  "dns": {},
+  "evidence": [
+    {
+      "value": "cloud local",
+      "source": "the platform classification"
+    }
+  ]
+}

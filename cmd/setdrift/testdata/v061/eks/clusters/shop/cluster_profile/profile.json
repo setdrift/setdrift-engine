@@ -1,0 +1,32 @@
+{
+  "cloud": {
+    "provider": "aws",
+    "region": "us-east-1",
+    "zones": [
+      "us-east-1a"
+    ]
+  },
+  "network": {},
+  "dns": {},
+  "storage_classes": [
+    {
+      "name": "fast",
+      "provisioner": "ebs.csi.aws.com",
+      "parameters": {
+        "acme.io/settings": "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"
+      },
+      "reclaim_policy": "Delete",
+      "volume_binding_mode": "WaitForFirstConsumer"
+    }
+  ],
+  "evidence": [
+    {
+      "value": "cloud aws",
+      "source": "the platform classification"
+    },
+    {
+      "value": "region us-east-1",
+      "source": "the platform classification"
+    }
+  ]
+}

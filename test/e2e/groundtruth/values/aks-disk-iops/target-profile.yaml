@@ -1,0 +1,14 @@
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata: {name: acme}
+target:
+  platform: aks
+objects:
+  StorageClass/fast:
+    set:
+      parameters.skuName: PremiumV2_LRS
+      parameters.cachingMode: None
+      parameters.DiskIOPSReadWrite: __VALUE__
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
