@@ -327,10 +327,10 @@ func TestEveryWaitFitsItsDeadline(t *testing.T) {
 	if s.seen < 100 {
 		t.Errorf("only %d waits found in the scripts", s.seen)
 	}
-	lib := read(t, "e2e-lib.sh")
+	lib := libText(t)
 	for _, d := range []string{"${e2e_cli_limit:-" + strconv.Itoa(timedDefault) + "}", "${E2E_KUBE_DEADLINE:-" + strconv.Itoa(kubeFloor) + "}"} {
 		if !strings.Contains(lib, d) {
-			t.Errorf("e2e-lib.sh no longer has %s, update the bounds here", d)
+			t.Errorf("e2e-lib.sh and its parts no longer have %s, update the bounds here", d)
 		}
 	}
 }
