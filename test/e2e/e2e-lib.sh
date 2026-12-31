@@ -359,17 +359,31 @@ e2e_kind_slot_held() {
 }
 
 # e2e_kind_mutex takes the short lock every slot change holds, and takes over one whose run has ended
+# a takeover holds .mutex.takeover, made by one e2e_mkdir_once, and reads the holder again under it, so of two takers of a stale lock
+# only one moves it away and makes the new one; a .takeover left by a taker that died is renamed away by one taker, then retried
 e2e_kind_mutex() {
-  local m=$e2e_kind_slots_dir/.mutex holder
+  local m=$e2e_kind_slots_dir/.mutex t holder
+  t=$m.takeover
   mkdir -p "$e2e_kind_slots_dir"
   if e2e_mkdir_once "$m"; then e2e_lock_pid "$m"; return 0; fi
   holder=$(e2e_lock_holder "$m")
-  if ! e2e_lock_alive "$holder"; then
-    # an ended run left it, possibly with no pid yet: renamed away first, so two takers never both remove a live one
-    mv "$m" "$m.stale.$$" 2>/dev/null && rm -rf "$m.stale.$$"
-    e2e_mkdir_once "$m" && { e2e_lock_pid "$m"; return 0; }
+  e2e_lock_alive "$holder" && return 1
+  # E2E_KIND_MUTEX_PAUSE holds the window between reading the holder dead and taking over open, for the race test
+  [[ -z ${E2E_KIND_MUTEX_PAUSE:-} ]] || sleep "$E2E_KIND_MUTEX_PAUSE"
+  if ! e2e_mkdir_once "$t"; then
+    holder=$(e2e_lock_holder "$t")
+    if ! e2e_lock_alive "$holder" && mv "$t" "$t.stale.$$" 2>/dev/null; then rm -rf "$t.stale.$$"; fi
+    return 1
   fi
-  return 1
+  e2e_lock_pid "$t"
+  # another taker may have finished a takeover first
+  holder=$(e2e_lock_holder "$m")
+  if e2e_lock_alive "$holder"; then rm -rf "$t"; return 1; fi
+  if mv "$m" "$m.stale.$$" 2>/dev/null; then rm -rf "$m.stale.$$"; fi
+  if ! e2e_mkdir_once "$m"; then rm -rf "$t"; return 1; fi
+  # the pid goes in before the takeover folder goes, so no reader finds the new lock without either
+  e2e_lock_pid "$m"
+  rm -rf "$t"
 }
 e2e_kind_unmutex() { [[ $(cat "$e2e_kind_slots_dir/.mutex/pid" 2>/dev/null) == "$$" ]] && rm -rf "$e2e_kind_slots_dir/.mutex"; return 0; }
 

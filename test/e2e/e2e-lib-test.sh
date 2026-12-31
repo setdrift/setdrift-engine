@@ -1043,6 +1043,44 @@ expect "a cluster that needs more slots than the host has is refused at once" sh
 # a mutex an ended run left behind, with no pid, older than the grace, is taken over
 rm -rf "$scratch/slots" && mkdir -p "$scratch/slots/setdrift-e2e/locks/kind-slots/.mutex" && touch -t 202001010000 "$scratch/slots/setdrift-e2e/locks/kind-slots/.mutex"
 expect "a stale mutex doesnt block the next run" slots "E2E_KIND_ROOM_SECONDS=0 e2e_kind_create --name shop"
+# two takers of a stale mutex at once: only one wins, every round
+cat >"$scratch/mutex-taker.sh" <<SCRIPT
+say() { :; }
+source "$here/e2e-lib.sh"
+export XDG_CACHE_HOME=$scratch/race-slots
+e2e_kind_defaults
+e2e_kind_mutex || exit 1
+echo won >"$scratch/mutex-won.\$\$"
+sleep 2
+SCRIPT
+mutex_race() {
+  local d=$scratch/race-slots/setdrift-e2e/locks/kind-slots/.mutex a b r
+  for r in 1 2 3; do
+    rm -rf "$scratch/race-slots" "$scratch"/mutex-won.*
+    mkdir -p "$d"
+    bash -c 'echo $$' >"$d/pid"
+    # the first takes over at once, the second only after, still sure the holder is dead
+    E2E_KIND_MUTEX_PAUSE=0.1 bash "$scratch/mutex-taker.sh" &
+    a=$!
+    E2E_KIND_MUTEX_PAUSE=1 bash "$scratch/mutex-taker.sh" &
+    b=$!
+    wait "$a" "$b" 2>/dev/null || true
+    [[ $(find "$scratch" -maxdepth 1 -name 'mutex-won.*' | wc -l) -eq 1 ]] || return 1
+  done
+}
+expect "two takers of a stale mutex: exactly one wins, in 3 rounds, the second reading the holder dead before the first took over" mutex_race
+# a .takeover a dead taker left is cleared, and the next try takes the lock
+stale_takeover() {
+  local d=$scratch/race-slots/setdrift-e2e/locks/kind-slots/.mutex
+  rm -rf "$scratch/race-slots" "$scratch"/mutex-won.*
+  mkdir -p "$d" "$d.takeover"
+  bash -c 'echo $$' >"$d/pid"
+  bash -c 'echo $$' >"$d.takeover/pid"
+  bash "$scratch/mutex-taker.sh" || true
+  bash "$scratch/mutex-taker.sh" && [[ -n $(find "$scratch" -maxdepth 1 -name 'mutex-won.*') ]]
+}
+expect "a takeover folder a dead taker left doesnt block the lock" stale_takeover
+
 # a one-node cluster gets the whole slot, a two-node one splits it
 printf 'kind: Cluster\nnodes:\n- role: control-plane\n- role: worker\n' >"$scratch/two.yaml"
 expect "two nodes, one slot" slots "e2e_kind_defaults; test \$e2e_kind_cp_cpus = 1 -a \$e2e_kind_worker_memory = 2.75g"
