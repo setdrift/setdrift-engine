@@ -68,11 +68,146 @@ func drawnAtRandom(seg string) bool {
 	if !ok || ascending(seg) || repeating(seg) || entropy(seg) < minDrawnEntropy {
 		return false
 	}
+	// invoking camelName and namedWithID to keep words in camel case and a name with a generated id in it, theyre defined below
+	if camelName(seg) || namedWithID(seg) {
+		return false
+	}
 	gap := float64(minWordGap)
 	if strings.Trim(seg, "abcdefghijklmnopqrstuvwxyz") == "" {
 		gap = minLetterGap
 	}
 	return wordBits(seg)-random >= gap
+}
+
+// nameKey tells if a key holds the name of a Kubernetes object, its own or one it refers to, name, as in metadata.name, configMapRef.name or configMap.name, or a key ending in Name, like secretName, claimName or serviceAccountName
+// a restore needs those names as written, so the drawn rule never hides one, the mix of characters still does as on main
+func nameKey(k string) bool {
+	return k == "name" || len(k) > len("Name") && strings.HasSuffix(k, "Name")
+}
+
+// drawnOnly tells if why, judge's verdict on s, is the drawn rule's alone, a random-looking value whole that the mix of characters and the short token check dont take for one
+// any other verdict, a pattern, a decoded secret or a token inside the value, stands
+func drawnOnly(s, why string) bool {
+	// invoking shortToken, randomLooking and mixedRandomLooking, theyre defined in entropy.go
+	return why == "a random-looking value" && !shortToken(s) && randomLooking(s) && !mixedRandomLooking(s)
+}
+
+// generatedSuffix matches the id Kubernetes and its tools add to a name, 5 to 10 of the consonants and digits of k8s.io/apimachinery's rand.SafeEncodeString,
+// as generateName, a pod template hash, kustomize's configMapGenerator and Helm do, like the bk7h9gf5cm of myApp-envConfig-bk7h9gf5cm
+var generatedSuffix = regexp.MustCompile(`^[bcdfghjklmnpqrstvwxz2456789]{5,10}$`)
+
+// namedWithID tells if a run joined by dashes, underscores or slashes is a name with a generated id as one or more of its pieces, a hex id like a cloud's, digits, or generatedSuffix with a digit,
+// and the rest of it reads as words, k8s-azure-lb_allow_IPv4_<hex> or grafanaDashboards-k4t9h2m7bc, a name a person or a cloud gave an object
+// a random base64url token holds a piece like that about 1 in 2,000 times, and the rest of it reads as random, so its still judged
+func namedWithID(seg string) bool {
+	if !strings.ContainsAny(seg, "-_/") {
+		return false
+	}
+	var rest []string
+	ids := 0
+	// going through the pieces, an id is left out of the rest
+	for _, p := range strings.FieldsFunc(seg, func(r rune) bool { return r == '-' || r == '_' || r == '/' }) {
+		switch {
+		case len(p) >= 8 && strings.Trim(p, "0123456789abcdef") == "" && strings.ContainsAny(p, "0123456789"),
+			len(p) >= 8 && strings.Trim(p, "0123456789ABCDEF") == "" && strings.ContainsAny(p, "0123456789"),
+			strings.Trim(p, "0123456789") == "",
+			generatedSuffix.MatchString(p) && strings.ContainsAny(p, "0123456789"):
+			ids++
+		default:
+			rest = append(rest, p)
+		}
+	}
+	if ids == 0 {
+		return false
+	}
+	if len(rest) == 0 {
+		return true
+	}
+	// invoking wordGap, its defined below
+	return wordGap(strings.Join(rest, "-")) < minWordGap
+}
+
+// wordGap is how many bits more the word model needs for a run than a random draw from its alphabet, or a large gap for a run with a character no token alphabet has
+func wordGap(seg string) float64 {
+	random, ok := alphabetBits(seg)
+	if !ok {
+		return math.Inf(1)
+	}
+	// invoking camelName, its defined below
+	if camelName(seg) {
+		return 0
+	}
+	return wordBits(seg) - random
+}
+
+// the limits a run must pass to be words in camel case, measured in drawn_test.go
+const (
+	// maxCamelGap is the most bits more than a random draw the word model may need for a camel name's words, its acronyms left out, a name reads as well as a draw or better, AmazonWorkerNodePolicy needs about 10 less
+	// a random token in both cases of 22 letters needs about 50 more, and its words are one or two letters
+	maxCamelGap = 0
+	// maxAcronym is the longest run of capitals counted as one acronym, like EUVMSS or HTTPS, a longer run is likelier drawn
+	maxAcronym = 6
+	// minCamelWord is the fewest letters a word of camel case has on average, a random token in both cases changes case about every second letter
+	minCamelWord = 3
+)
+
+// camelName tells if a run of letters and digits is words in camel or Pascal case with acronyms in capitals, like prodEUVMSSFlexNodePoolXLarge, three words or more,
+// the words read as words to the word model with the acronyms left out, acronyms are at most maxAcronym long and a third of the letters, and numbers are short, like the 4 of IPv4
+// the word model costs an acronym by its letter pairs as if it were a word, EUVMSS costs 21 bits more than a draw, so a name with one isnt kept by the gap alone
+func camelName(seg string) bool {
+	if !strings.ContainsAny(seg, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") || !strings.ContainsAny(seg, "abcdefghijklmnopqrstuvwxyz") {
+		return false
+	}
+	var spelled strings.Builder
+	words, acronym, letters := 0, 0, 0
+	// going through the run a word, an acronym or a number at a time
+	for i := 0; i < len(seg); {
+		j := i
+		switch c := seg[i]; {
+		case '0' <= c && c <= '9':
+			// a number of up to 4 digits isnt a word
+			for j < len(seg) && '0' <= seg[j] && seg[j] <= '9' {
+				j++
+			}
+			if j-i > 4 {
+				return false
+			}
+		case 'A' <= c && c <= 'Z':
+			for j < len(seg) && 'A' <= seg[j] && seg[j] <= 'Z' {
+				j++
+			}
+			// a run of capitals before a lower-case letter gives its last capital to the word that follows, the X of XLarge is an acronym and Large a word
+			if j < len(seg) && 'a' <= seg[j] && seg[j] <= 'z' {
+				j--
+			}
+			if j-i > maxAcronym {
+				return false
+			}
+			if j > i {
+				acronym, letters, words = acronym+j-i, letters+j-i, words+1
+				break
+			}
+			// a capital and the lower-case letters after it, a word
+			for j++; j < len(seg) && 'a' <= seg[j] && seg[j] <= 'z'; j++ {
+			}
+			spelled.WriteString(seg[i:j])
+			letters, words = letters+j-i, words+1
+		case 'a' <= c && c <= 'z':
+			for j < len(seg) && 'a' <= seg[j] && seg[j] <= 'z' {
+				j++
+			}
+			spelled.WriteString(seg[i:j])
+			letters, words = letters+j-i, words+1
+		default:
+			return false
+		}
+		i = j
+	}
+	if words < 3 || acronym*3 > letters || letters < minCamelWord*words || spelled.Len() == 0 {
+		return false
+	}
+	random, _ := alphabetBits(spelled.String())
+	return wordBits(spelled.String())-random <= maxCamelGap
 }
 
 // derBase64 tells if a run starts as the base64 of DER does, MII or MIG, a sequence of a certificate or a key, which the public and key checks judge, a random base64 draw starts so about 1 in 130,000 times

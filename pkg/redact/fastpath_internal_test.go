@@ -20,7 +20,7 @@ func slowRandomLookingIn(ps *patternSet, v string) bool {
 	if multiaddr.MatchString(v) || (hostPath.MatchString(v) && placeParts(strings.Split(v, "/")[1:])) {
 		return false
 	}
-	if text, _, ok := decodedText(v); ok && mostlyASCII(text) {
+	if text, _, ok := decodedText(v); ok && readsAsText(text) || utf16Text(v) {
 		return false
 	}
 	switch public, broken := publicBase64(v); {

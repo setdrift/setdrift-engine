@@ -76,8 +76,9 @@ func randomLookingBy(ps *patternSet, v string, drawn bool) bool {
 		return false
 	}
 	// invoking decodedText to check if its base64, base32 or hex of readable text, like a certificate or a config file, if so the text is judged by the patterns instead, its defined in decode.go
-	// text mostly beyond ASCII is what random bytes decode to by chance, about 1 in 60,000 base64 tokens of 16 bytes, so its judged as a token, invoking mostlyASCII, its defined below
-	if text, _, ok := decodedText(v); ok && mostlyASCII(text) {
+	// bytes that decode as text by chance, about 1 in 60,000 base64 tokens of 16 bytes, are mostly beyond ASCII in a mix of scripts, so theyre judged as a token, text in one script, like Russian or Chinese, isnt
+	// invoking readsAsText and utf16Text, theyre defined in text.go
+	if text, _, ok := decodedText(v); ok && readsAsText(text) || utf16Text(v) {
 		return false
 	}
 	// invoking publicBase64 to check if its base64 of a certificate, a public key or an SSH key with no lines around it, if so its public, its defined in public.go
@@ -120,18 +121,6 @@ func randomLookingBy(ps *patternSet, v string, drawn bool) bool {
 	// invoking drawnAtRandom to check if the run reads as drawn at random rather than spelled from words, whichever characters it happens to hold, its defined in drawn.go
 	// a random token lacks a digit, a case or a symbol by chance, or is made of one case and digits, as base32 is, which the checks above need
 	return drawn && drawnAtRandom(seg)
-}
-
-// mostlyASCII tells if three quarters of text's bytes or more are ASCII, as text people write in a config is, random bytes that decode as UTF-8 by chance are mostly beyond it
-func mostlyASCII(text string) bool {
-	n := 0
-	// counting the ASCII bytes
-	for i := 0; i < len(text); i++ {
-		if text[i] < 0x80 {
-			n++
-		}
-	}
-	return n*4 >= len(text)*3
 }
 
 // mayBeRandom tells in one pass over the bytes if v could be random-looking, minRandomLength or longer with a run of minLongSegment between dots, colons, tildes or equals signs that holds a digit,

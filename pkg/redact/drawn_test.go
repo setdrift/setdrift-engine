@@ -7,6 +7,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"math/rand/v2"
+	"strings"
 	"testing"
 )
 
@@ -117,6 +118,104 @@ func TestDrawnWordsKept(t *testing.T) {
 	// a ULID after a prefix, which the mix of characters can still take for a token, isnt taken for a draw
 	if drawnAtRandom("req_" + ulid) {
 		t.Errorf("req_%s is taken for a random draw", ulid)
+	}
+}
+
+// nameFields are paths of fields that hold an object's name, its own or one it refers to, which a restore needs as written
+var nameFields = []string{
+	"metadata.name", "metadata.generateName", "spec.template.spec.containers[web].envFrom[0].configMapRef.name", "spec.template.spec.containers[web].env[MODE].valueFrom.configMapKeyRef.name",
+	"spec.template.spec.volumes[config].configMap.name", "spec.template.spec.volumes[tls].secret.secretName", "spec.template.spec.volumes[data].persistentVolumeClaim.claimName",
+	"spec.template.spec.serviceAccountName", "spec.scaleTargetRef.name",
+}
+
+// check that names with a generated id are kept, a name in words, camel case or kebab case, joined to the id Kubernetes, kustomize, Helm or a cloud adds, in any name field and as a plain value
+// the grid is base x joiner x id, 7 x 2 x 7, the ids drawn seeded from the alphabets their makers use
+func TestDrawnNamesKept(t *testing.T) {
+	r := rand.New(rand.NewPCG(628, 1))
+	safe := func(n int) func(r *rand.Rand, _ int) string {
+		return func(r *rand.Rand, _ int) string {
+			// drawing until it holds a digit, as a hash suffix nearly always does
+			for {
+				if v := alphabetDraw("bcdfghjklmnpqrstvwxz2456789")(r, n); strings.ContainsAny(v, "2456789") {
+					return v
+				}
+			}
+		}
+	}
+	hex := func(n int) func(r *rand.Rand, _ int) string {
+		return func(r *rand.Rand, _ int) string { return alphabetDraw("0123456789abcdef")(r, n) }
+	}
+	ids := []func(r *rand.Rand, _ int) string{
+		safe(10), safe(5), safe(9), hex(8), hex(32), hex(17),
+		func(r *rand.Rand, _ int) string { return safe(10)(r, 0) + "-" + safe(5)(r, 0) },
+	}
+	for _, base := range []string{"myApp-envConfig", "grafanaDashboards", "OrderService", "k8s-azure-lb_allow_IPv4", "shopOrdersApi", "kube-prometheus-stack-grafanaDashboards", "westEuropeProdCluster"} {
+		for _, join := range []string{"-", "_"} {
+			for _, id := range ids {
+				v := base + join + id(r, 0)
+				if why := judge(v); why != "" {
+					t.Errorf("%s is judged %q", v, why)
+				}
+				for _, p := range append(nameFields, "data.value") {
+					if FieldValue(p, v) != any(v) {
+						t.Errorf("%s under %s is redacted", v, p)
+					}
+				}
+			}
+		}
+	}
+	// words in camel case with acronyms, as clouds and charts name node pools, policies and classes
+	for _, v := range []string{"prodEUVMSSFlexNodePoolXLarge", "AKSLinuxNodePoolStandardXLarge", "AWSLoadBalancerControllerIAMPolicy", "GKEWorkloadIdentityServiceAccount",
+		"StandardSSDLRSStorageClass", "kubeProxyIPv4Config", "shopOrdersApiIPv4", "AmazonEKSWorkerNodePolicy", "myAppEnvConfigProduction"} {
+		if drawnAtRandom(v) || judge(v) != "" {
+			t.Errorf("%s is taken for a random token", v)
+		}
+	}
+}
+
+// check that the drawn rule never hides a value in a name field, a random token in one case or without a digit is kept there, as main kept it, and hidden as a plain value
+// a token the mix of characters takes for one, as main did, is still hidden in a name field
+func TestDrawnNotInNameFields(t *testing.T) {
+	r := rand.New(rand.NewPCG(628, 2))
+	for _, s := range []struct {
+		alphabet string
+		n        int
+	}{{"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 32}, {"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 32}, {"abcdefghijklmnopqrstuvwxyz0123456789", 32}} {
+		for range 50 {
+			v := alphabetDraw(s.alphabet)(r, s.n)
+			if FieldValue("data.value", v) == any(v) {
+				t.Fatalf("a drawn token of %d is kept as a plain value", s.n)
+			}
+			for _, p := range nameFields {
+				if FieldValue(p, v) != any(v) {
+					t.Errorf("a drawn token of %d under %s is redacted", s.n, p)
+				}
+			}
+		}
+	}
+	mixed := alphabetDraw("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+	for range 50 {
+		v := mixed(r, 32)
+		if !mixedRandomLooking(v) {
+			continue
+		}
+		for _, p := range nameFields {
+			if FieldValue(p, v) == any(v) {
+				t.Errorf("a base62 token of 32 under %s is kept", p)
+			}
+		}
+	}
+	// the same in a manifest, the walk keeps a ConfigMap's reference and its own name
+	tok := alphabetDraw("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")(r, 32)
+	doc := map[string]any{"metadata": map[string]any{"name": tok}, "spec": map[string]any{"configMapRef": map[string]any{"name": tok}, "secretName": tok, "token": tok}}
+	out, _ := Values(doc)
+	o := out.(map[string]any)
+	spec := o["spec"].(map[string]any)
+	if o["metadata"].(map[string]any)["name"] != tok || spec["configMapRef"].(map[string]any)["name"] != tok || spec["secretName"] != tok {
+		t.Errorf("the walk redacts a drawn token in a name field: %v", spec)
+	}
+	if spec["token"] == tok {
+		t.Errorf("the walk keeps a drawn token under token")
 	}
 }
 
