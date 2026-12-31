@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 )
 
@@ -65,6 +66,7 @@ func pemWith(typ string, headers []string, b []byte) string {
 // check that a secret in what public material holds that its structure doesnt prove, or framed as public material, is redacted under a plain name, in every wrapper
 // probe is the part of the value that must not survive
 func TestCraftedPublicRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	secret := m.token()
 	raw := m.random(32)
@@ -211,6 +213,7 @@ func TestCraftedPublicRedacted(t *testing.T) {
 
 // check that the same material without the secret is kept, so the cases above fail for the secret, not for the wrapper
 func TestCraftedPublicControls(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	pgp := m.pgpKey("acme release <release@shop.acme.example.com>")
 	controls := map[string]string{
@@ -233,6 +236,7 @@ func TestCraftedPublicControls(t *testing.T) {
 // check that a private key with random parts, brainpool SEC1 and encrypted PKCS#8, is redacted under every public block name and bare in many draws,
 // since a key is a secret by its structure, never by how random its base64 looks, which a draw in a few hundred didnt
 func TestMislabeledKeyRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	for range 200 {
 		keys := map[string][]byte{

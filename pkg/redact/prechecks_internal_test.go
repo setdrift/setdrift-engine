@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
-	"time"
 )
 
 // pgFields are what the fields of the random .pgpass lines are, and pgNoise what is put in them
@@ -28,7 +27,7 @@ func pgLine(r *rand.Rand) string {
 
 // check that pgpassShape is true for every value .pgpass's pattern matches, in random lines of colons, spaces, # and the rest
 func TestPgpassShapeKeepsMatches(t *testing.T) {
-	seed := uint64(time.Now().UnixNano())
+	seed := uint64(1)
 	r := rand.New(rand.NewPCG(seed, 7))
 	var re = func() valuePattern {
 		for _, p := range valuePatterns {
@@ -75,7 +74,7 @@ func TestPgpassShapeKeepsMatches(t *testing.T) {
 
 // check that locateEach finds what it found before runStarts, the same span, in random text of URLs, words and spaces
 func TestRunStartsFindTheSame(t *testing.T) {
-	seed := uint64(time.Now().UnixNano())
+	seed := uint64(1)
 	r := rand.New(rand.NewPCG(seed, 11))
 	var p valuePattern
 	for _, q := range valuePatterns {

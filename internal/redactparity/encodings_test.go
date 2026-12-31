@@ -25,6 +25,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -251,7 +252,7 @@ func encodedCases(r *rand.Rand) map[string]struct {
 // check that each encoded credential stops the gatekeeper meeting it directly, and that the agent's pipeline replaces it first, in data and in an annotation
 // the snapshot passes the gatekeeper, holds none of it, and says why: a secret, or not checked for one encoded deeper than the gatekeeper reads
 func TestEncodedCredentialsCaught(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 41))
+	r := rand.New(rand.NewPCG(1, 41))
 	now := time.Now()
 	for name, c := range encodedCases(r) {
 		for _, where := range []string{"data", "annotation"} {
@@ -291,7 +292,7 @@ func TestEncodedCredentialsCaught(t *testing.T) {
 // check that a credential written as a key of a custom resource, plain or encoded, is renamed to a stand-in, so the snapshot passes and neither the key nor a redaction path holds it
 // and that a key the gatekeeper would stop on as it inflates, longer than a string outside a manifest may be, is renamed too, its path is then short and holds none of it
 func TestCredentialKeysRenamed(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 43))
+	r := rand.New(rand.NewPCG(1, 43))
 	now := time.Now()
 	cred := "aws_access_key_id = " + awsKey(r) + "\n"
 	var bomb strings.Builder
@@ -334,7 +335,7 @@ func TestCredentialKeysRenamed(t *testing.T) {
 // and that the agent's pipeline keeps what fits half that limit and replaces the rest as not checked, so its snapshot passes
 func TestSnapshotInflatePipelinePassesGatekeeper(t *testing.T) {
 	testguard.Heavy(t)
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 47))
+	r := rand.New(rand.NewPCG(1, 47))
 	now := time.Now()
 	var objs []map[string]any
 	for i := range 14 {
@@ -376,7 +377,7 @@ func TestSnapshotInflatePipelinePassesGatekeeper(t *testing.T) {
 
 // check that an object whose gzipped values inflate to between 2 and 3 MiB together, each under 1 MiB, under what one object may, passes the pipeline as it is
 func TestLargeInflateKept(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 53))
+	r := rand.New(rand.NewPCG(1, 53))
 	now := time.Now()
 	data := map[string]any{}
 	for j := range 3 {
@@ -396,8 +397,9 @@ func TestLargeInflateKept(t *testing.T) {
 
 // check that ordinary large ConfigMaps pass the pipeline and the gatekeeper with nothing redacted: a trust bundle of 300 certificates copied into 60 namespaces, dashboards of JSON, digests one per line and a large binaryData file
 func TestOrdinaryLargeConfigMapsKept(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	testguard.Heavy(t)
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 59))
+	r := rand.New(rand.NewPCG(1, 59))
 	now := time.Now()
 	var bundle strings.Builder
 	// real certificates, since a block kept as a certificate must parse as one, 300 of about 10 lines each
@@ -457,7 +459,7 @@ func TestOrdinaryLargeConfigMapsKept(t *testing.T) {
 // check that the collector keeps what one object inflates under its own limit, 4 MiB, half the gatekeeper's for a manifest, so five zlib values of 900 KiB keep four and the fifth is replaced as not checked
 // zlib rather than gzip, as the gzip the collector judges has its own limit of the same size
 func TestFieldInflateLimited(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 59))
+	r := rand.New(rand.NewPCG(1, 59))
 	now := time.Now()
 	data := map[string]any{}
 	for j := range 5 {

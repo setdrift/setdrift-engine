@@ -1,0 +1,274 @@
+// checks that every test's random input comes from a fixed seed, so two runs of a test read the same input and give the same result
+
+package testguard
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// unseededAllowed are the tests and helpers, by file and function, that may read input no seed fixes, each with why and until when
+// an entry with a pull request in its reason is that pull request's to take out, it fails here once its date has passed
+var unseededAllowed = map[string]struct{ why, until string }{
+	"internal/gatekeeper/contract/budget_test.go": {"#598 seeds this file's runs, it's in a fix round, so it isn't changed here", "2027-01-15"},
+	"pkg/redact/inflate_test.go":                  {"#598 seeds this file's runs, it's in a fix round, so it isn't changed here", "2027-01-15"},
+}
+
+// globalRand are math/rand's and math/rand/v2's functions that draw from the package's own source, which the runtime seeds at random
+var globalRand = map[string]bool{
+	"Int": true, "IntN": true, "Intn": true, "Int31": true, "Int31n": true, "Int32": true, "Int32N": true, "Int63": true, "Int63n": true, "Int64": true, "Int64N": true,
+	"Uint32": true, "Uint32N": true, "Uint64": true, "Uint64N": true, "UintN": true, "N": true, "Float32": true, "Float64": true, "ExpFloat64": true, "NormFloat64": true,
+	"Perm": true, "Shuffle": true, "Read": true, "Seed": true,
+}
+
+// check that no test seeds math/rand from the clock or draws from its global source, and that every test reaching crypto/rand or a key generator fixes it with cryptotest.SetGlobalRandom
+// a random input that changes every run makes a test that passes today and fails tomorrow on the same code, the v0.7.0 lesson of random bytes hitting the gzip header
+func TestRandomIsSeeded(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("no go.mod at %s: %v", root, err)
+	}
+	byDir := map[string][]string{}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name := d.Name(); path != root && (name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, "_test.go") {
+			byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	used := map[string]bool{}
+	for _, paths := range byDir {
+		for _, f := range unseeded(t, root, paths) {
+			if _, ok := unseededAllowed[f.file]; ok {
+				used[f.file] = true
+				continue
+			}
+			found = append(found, f.file+":"+f.line+" in "+f.fn+", "+f.what)
+		}
+	}
+	sort.Strings(found)
+	for _, f := range found {
+		t.Errorf("%s, seed it with a constant, rand.New(rand.NewPCG(1, n)), or call cryptotest.SetGlobalRandom(t, 1) first in the test", f)
+	}
+	today := todayUTC()
+	for file, a := range unseededAllowed {
+		if a.until < today {
+			t.Errorf("%s is allowed unseeded input until %s, past now: seed it or take the entry out (%s)", file, a.until, a.why)
+		}
+		if !used[file] && !strings.Contains(a.why, "#") {
+			t.Errorf("%s is in unseededAllowed but reads only seeded input, take it out", file)
+		}
+	}
+}
+
+// unseededRead is a read of input no seed fixes, by its file, line, function and what it is
+type unseededRead struct{ file, line, fn, what string }
+
+// unseeded parses one package's test files and gives back each clock seed, global math/rand draw, and test reaching crypto randomness without cryptotest.SetGlobalRandom
+func unseeded(t *testing.T, root string, paths []string) []unseededRead {
+	t.Helper()
+	fset := token.NewFileSet()
+	var reads []unseededRead
+	// the package's functions, by name, with what they call and whether they use crypto randomness themselves, for the tests that reach it through a helper
+	type fnInfo struct {
+		file, line string
+		calls      map[string]bool
+		crypto     string
+		fixes      bool
+	}
+	fns := map[string]*fnInfo{}
+	for _, path := range paths {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		names := importNames(file)
+		at := func(n ast.Node) string { return strconv.Itoa(fset.Position(n.Pos()).Line) }
+		for _, decl := range file.Decls {
+			name := "package var"
+			var body ast.Node = decl
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Body == nil {
+					continue
+				}
+				name, body = fn.Name.Name, fn.Body
+				if fn.Recv != nil && len(fn.Recv.List) == 1 {
+					name = recvName(fn.Recv.List[0].Type) + "." + name
+				}
+			}
+			info := &fnInfo{file: rel, line: at(decl), calls: map[string]bool{}}
+			ast.Inspect(body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.CallExpr:
+					if id, ok := n.Fun.(*ast.Ident); ok {
+						info.calls[id.Name] = true
+					}
+					if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
+						info.calls["."+sel.Sel.Name] = true
+						if pkg, ok := sel.X.(*ast.Ident); ok {
+							path := names[pkg.Name]
+							switch {
+							case isMathRand(path) && strings.HasPrefix(sel.Sel.Name, "New") && holdsClock(n.Args, names):
+								reads = append(reads, unseededRead{rel, at(n), name, "a random source seeded from the clock"})
+							case isMathRand(path) && globalRand[sel.Sel.Name]:
+								reads = append(reads, unseededRead{rel, at(n), name, "a draw from " + path + "'s global source"})
+							case path == "testing/cryptotest" && sel.Sel.Name == "SetGlobalRandom":
+								info.fixes = true
+							case strings.HasPrefix(path, "crypto/") && path != "crypto/rand" && strings.HasPrefix(sel.Sel.Name, "GenerateKey"):
+								info.crypto = path + "." + sel.Sel.Name
+							}
+						}
+					}
+				case *ast.SelectorExpr:
+					if pkg, ok := n.X.(*ast.Ident); ok && names[pkg.Name] == "crypto/rand" && info.crypto == "" {
+						info.crypto = "crypto/rand." + n.Sel.Name
+					}
+				case *ast.AssignStmt:
+					for i, l := range n.Lhs {
+						if id, ok := l.(*ast.Ident); ok && i < len(n.Rhs) && strings.Contains(strings.ToLower(id.Name), "seed") && holdsClock(n.Rhs[i:i+1], names) {
+							reads = append(reads, unseededRead{rel, at(n), name, "a seed taken from the clock"})
+						}
+					}
+				}
+				return true
+			})
+			if name == "package var" {
+				if info.crypto != "" {
+					reads = append(reads, unseededRead{rel, info.line, name, "crypto randomness, " + info.crypto + ", outside any test"})
+				}
+				continue
+			}
+			fns[name] = info
+		}
+	}
+	// reaches tells whether a function uses crypto randomness itself or through the package's functions it calls, by name
+	seen := map[string]string{}
+	var reaches func(name string) string
+	reaches = func(name string) string {
+		if r, ok := seen[name]; ok {
+			return r
+		}
+		seen[name] = ""
+		info := fns[name]
+		if info == nil {
+			return ""
+		}
+		if info.crypto != "" {
+			seen[name] = info.crypto
+			return info.crypto
+		}
+		for called := range info.calls {
+			for fn := range fns {
+				// a method is called as .name, matched to every method of that name, a helper as its plain name
+				if fn == called || strings.HasPrefix(called, ".") && strings.HasSuffix(fn, called) {
+					if r := reaches(fn); r != "" {
+						seen[name] = r
+						return r
+					}
+				}
+			}
+		}
+		return ""
+	}
+	for name, info := range fns {
+		if !isTestFunc(name) || info.fixes {
+			continue
+		}
+		if r := reaches(name); r != "" {
+			reads = append(reads, unseededRead{info.file, info.line, name, "crypto randomness, " + r + ", with no cryptotest.SetGlobalRandom"})
+		}
+	}
+	return reads
+}
+
+// importNames gives back each import's name in the file, by the name it's used as, its last path element when it isnt renamed and isnt a /vN path
+func importNames(file *ast.File) map[string]string {
+	names := map[string]string{}
+	for _, imp := range file.Imports {
+		path, _ := strconv.Unquote(imp.Path.Value)
+		name := path[strings.LastIndex(path, "/")+1:]
+		if strings.HasPrefix(name, "v") && len(name) > 1 && strings.Trim(name[1:], "0123456789") == "" {
+			trimmed := path[:strings.LastIndex(path, "/")]
+			name = trimmed[strings.LastIndex(trimmed, "/")+1:]
+		}
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		names[name] = path
+	}
+	return names
+}
+
+// isMathRand tells if an import path is math/rand or math/rand/v2
+func isMathRand(path string) bool { return path == "math/rand" || path == "math/rand/v2" }
+
+// holdsClock tells if any of the expressions calls time.Now, the clock as a seed
+func holdsClock(exprs []ast.Expr, names map[string]string) bool {
+	found := false
+	for _, e := range exprs {
+		ast.Inspect(e, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					if pkg, ok := sel.X.(*ast.Ident); ok && names[pkg.Name] == "time" && sel.Sel.Name == "Now" {
+						found = true
+					}
+				}
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// recvName gives back a method receiver's type name, past a pointer
+func recvName(e ast.Expr) string {
+	if s, ok := e.(*ast.StarExpr); ok {
+		e = s.X
+	}
+	if id, ok := e.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+// todayUTC gives back today's date in UTC as 2006-01-02, the date an allowed entry is checked against
+func todayUTC() string { return time.Now().UTC().Format("2006-01-02") }
+
+// isTestFunc tells if a name is a test's, fuzz test's or benchmark's, the entry points go test runs
+func isTestFunc(name string) bool {
+	for _, p := range []string{"Test", "Fuzz", "Benchmark"} {
+		if strings.HasPrefix(name, p) && name != "TestMain" {
+			return true
+		}
+	}
+	return false
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

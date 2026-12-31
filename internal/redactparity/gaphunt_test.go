@@ -224,7 +224,7 @@ func settingsText(r *rand.Rand, n int) string {
 // each one locks the gatekeeper down when it meets it directly, so the collector must have replaced it
 func TestInflatePipelinePassesGatekeeper(t *testing.T) {
 	testguard.Heavy(t)
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 29))
+	r := rand.New(rand.NewPCG(1, 29))
 	text := settingsText(r, 64<<10)
 	half := func(b []byte) string { return base64.StdEncoding.EncodeToString(b[:len(b)/2]) }
 	b64 := base64.StdEncoding.EncodeToString
