@@ -250,10 +250,6 @@ func TestGroundTruthRunProfiles(t *testing.T) {
 		t.Skip("the e2e scripts run on macOS and Linux")
 	}
 	m := load(t)
-	// bash reads run.sh, not this test, so stat it here, Go's test cache then reruns this package when run.sh changes
-	if _, err := os.Stat(gtDir + "/run.sh"); err != nil {
-		t.Fatal(err)
-	}
 	for _, target := range []string{"eks/standard", "eks/auto-mode", "gke/autopilot"} {
 		body := `eval "$(sed -n '/^gt_profile() {/,/^}/p' ` + gtDir + `/run.sh)"; gt_aws_region=us-east-2 gt_gcp_zone=us-central1-a; cat "$(gt_profile ` + target + ` ` + t.TempDir() + `)"`
 		b, err := exec.Command("bash", "-c", body).CombinedOutput()
