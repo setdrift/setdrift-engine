@@ -3,7 +3,7 @@
 #
 #   1. charts, popular charts rendered with their default values, no redaction outside a Secret (TestChartGate, pkg/redact/charts_test.go)
 #   2. upstream, gitleaks' rule fixtures generated from its source at a pinned release, the share missed under the floors (TestUpstreamFixtures)
-#   3. speed, a synthetic cluster of about 50 MB on one core within the budget (TestSpeedBudget)
+#   3. speed, a synthetic cluster of about 50 MB on one core within the budget, in times the CPU of fixed reference work on the same core (TestSpeedBudget)
 #   4. configmaps, about 16 MB of ConfigMaps of small config files, each different, on one core within the budget and near the synthetic cluster's rate (TestSpeedConfigMaps)
 #
 # nothing it fetches or renders is kept in the repository, and no test prints a value, only rules, objects, paths and counts
@@ -13,7 +13,7 @@
 #   redact-gate.sh [charts] [upstream] [speed] [configmaps]   the gates named, all four when none is
 #
 # REDACT_GATE_DIR is where it works, a new temporary directory when unset
-# SPEED_BUDGET is the speed gate's budget in seconds on one core, 5 by default, half of the agent's 10 seconds at 500m CPU
+# SPEED_BUDGET is the speed gate's budget in times the reference work's CPU, 7.7 by default, the measured p99 of 5.37 times 1.25 times 1.15
 # CONFIGMAP_BUDGET is the configmaps gate's budget in seconds on one core, 4 by default
 # helm comes from the PATH for the charts gate, go for the others
 
@@ -168,7 +168,7 @@ GO
 
 # runs the speed budget on one core
 gate_speed() {
-  (cd "$root" && GOMAXPROCS=1 SETDRIFT_SPEED_BUDGET=${SPEED_BUDGET:-6.5} go test ./pkg/redact -run '^TestSpeedBudget$' -count=1 -v)
+  (cd "$root" && GOMAXPROCS=1 SETDRIFT_SPEED_BUDGET=${SPEED_BUDGET:-7.7} go test ./pkg/redact -run '^TestSpeedBudget$' -count=1 -v)
 }
 
 # runs the ConfigMap budget on one core

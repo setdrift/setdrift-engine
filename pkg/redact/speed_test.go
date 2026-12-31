@@ -5,10 +5,15 @@
 package redact_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -195,30 +200,64 @@ func TestSpeedConfigMaps(t *testing.T) {
 	}
 }
 
-// check that the redactor gets through a synthetic cluster of about 50 MB within the budget SETDRIFT_SPEED_BUDGET gives, in seconds of CPU
-// it runs only when SETDRIFT_SPEED_BUDGET is set, the time depends on the machine
-// the budget is CPU time, as the agent's CPU limit counts it, so other work on a busy machine doesnt stretch it as it stretches the wall clock
+// speedReference is fixed work that uses no redact code, encoding each object to JSON and finding its long runs of letters and digits, the kind of reading the redactor does
+// timed beside the redactor on the same core, it tells how fast that core is, so the budget holds on a slow runner and a fast one alike
+var speedReference = regexp.MustCompile(`[A-Za-z0-9+/=_-]{16,}`)
+
+// referenceWork runs speedReference over objs and gives back how many runs it found, so the work cant be optimized away
+func referenceWork(t *testing.T, objs []*resource.Object) int {
+	t.Helper()
+	n := 0
+	for _, o := range objs {
+		b, err := json.Marshal(o.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += len(speedReference.FindAllIndex(b, -1)) + bytes.Count(b, []byte(`"`))
+	}
+	return n
+}
+
+// check that the redactor gets through a synthetic cluster of about 50 MB within SETDRIFT_SPEED_BUDGET times the CPU the reference work takes on the same core
+// it runs only when SETDRIFT_SPEED_BUDGET is set, scripts/redact-gate.sh runs it on one core
+// one run in seconds of CPU took 3.3 to 7.7 s on CI runners for the same code, so the budget is a ratio to the reference, and each is the fastest of three rounds taken in turns, so a busy stretch slows both alike
 func TestSpeedBudget(t *testing.T) {
 	budget := os.Getenv("SETDRIFT_SPEED_BUDGET")
 	// checking if a budget was given, if not the test is skipped
 	if budget == "" {
 		t.Skip("SETDRIFT_SPEED_BUDGET not set, run scripts/redact-gate.sh")
 	}
-	seconds, err := strconv.ParseFloat(budget, 64)
+	limit, err := strconv.ParseFloat(budget, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	objs, total := syntheticCluster(50 << 20)
-	start := cputime.Process()
-	// invoking Process on all of them at once, as the pipeline does, its defined in redact.go
-	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), objs); err != nil {
-		t.Fatal(err)
+	ref, _ := syntheticCluster(16 << 20)
+	var objs []*resource.Object
+	var total int
+	took, base := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for range 3 {
+		o, n := syntheticCluster(50 << 20)
+		runtime.GC()
+		start := cputime.Process()
+		// invoking Process on all of them at once, as the pipeline does, its defined in redact.go
+		if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), o); err != nil {
+			t.Fatal(err)
+		}
+		if d := cputime.Process() - start; d < took {
+			objs, took, total = o, d, n
+		}
+		runtime.GC()
+		start = cputime.Process()
+		if referenceWork(t, ref) == 0 {
+			t.Fatal("the reference work found nothing")
+		}
+		base = min(base, cputime.Process()-start)
 	}
-	took := cputime.Process() - start
-	t.Logf("speed: %d objects, %.1f MB of values in %.2fs of CPU (%.1f MB/s)", len(objs), float64(total)/(1<<20), took.Seconds(), float64(total)/(1<<20)/took.Seconds())
-	// checking if it took longer than the budget
-	if took.Seconds() > seconds {
-		t.Errorf("took %.2fs of CPU, budget %.2fs", took.Seconds(), seconds)
+	ratio := took.Seconds() / base.Seconds()
+	t.Logf("speed: %d objects, %.1f MB of values in %.2fs of CPU at best (%.1f MB/s), the reference work %.2fs, %.2f times it", len(objs), float64(total)/(1<<20), took.Seconds(), float64(total)/(1<<20)/took.Seconds(), base.Seconds(), ratio)
+	// checking if it took longer than the budget, in times the reference work
+	if ratio > limit {
+		t.Errorf("took %.2f times the reference work's CPU, budget %.2f", ratio, limit)
 	}
 	// checking if anything was redacted, the synthetic cluster holds no secret
 	for _, o := range objs {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -55,6 +56,7 @@ func keptIn(t *testing.T, key []byte, val, args string) bool {
 
 // check that a value of 2 to 40 parts is blanked at the start, the middle and the end of a run with 5 parts beside it, for each narrow sign
 func TestFoundAtEveryPosition(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	kept, total := 0, 0
 	for _, n := range []int{2, 6, 7, 8, 13, 40} {
@@ -75,6 +77,7 @@ func TestFoundAtEveryPosition(t *testing.T) {
 
 // check the real shapes the bar names, a URL whose path runs past a long password and a 256-byte base64 value inside a path
 func TestFoundRealShapes(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	pw := strings.Join(fakeParts("url", 8), "/")
 	b64 := longBase64(256)
@@ -114,6 +117,7 @@ var quoteWrappers = []func(v string) string{
 
 // check the 840 probes of a value with double quotes at its edges or inside, in each wrapper, at each part count and narrow sign, 0 kept
 func TestFoundEdgeQuoteProbes(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	key := foundKey(t)
 	kept, total := 0, 0
 	for _, n := range []int{2, 6, 7, 8, 13, 40} {

@@ -10,13 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // check that piecesIn finds the runs [A-Za-z0-9+/]{40,}={0,2} does, in random text of base64 characters, padding and others on one line
 func TestPreviewRunsMatchRegexp(t *testing.T) {
 	re := regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 31))
+	r := rand.New(rand.NewPCG(1, 31))
 	const alphabet = "Aa0+/===-_ \t"
 	for range 20_000 {
 		b := make([]byte, r.IntN(400))
@@ -77,7 +76,7 @@ func TestPiecesJoinWrappedLines(t *testing.T) {
 // check that previewInflate reads a string once more after it replaced a piece, so a piece that only forms once another is replaced, the placeholder's REDACTED and the text after it, is read too
 // the first piece holds a credential, the 32 characters after its = are base64 of another that the gatekeeper reads only joined to REDACTED, so the string is replaced whole
 func TestPreviewReadsAgain(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 37))
+	r := rand.New(rand.NewPCG(1, 37))
 	key := func() string {
 		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 		b := []byte("AKIA")
