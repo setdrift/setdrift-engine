@@ -15,7 +15,8 @@
 # allow <item>: <name> ... leaves objects out of that count by name, a * matching any part; a name with a / matches namespace/name
 #
 # the first numbers are the kind measurement of footprint-test.sh on 2026-12-29 (the Guarded install, collector and gatekeeper, v0.6.0 images)
-# with a modest margin; raise one only with the change that needs it, so growth is a choice someone made
+# with a modest margin, and the requests and limits again on 2026-12-31 (v0.7.0's agent, the chart's 10k sizing from #559), each at least 10% over
+# what was measured and the totals under the 80% warning; raise one only with the change that needs it, so growth is a choice someone made
 # units: CPU in millicores (m), memory and storage in MiB, images compressed as the registry stores them, time in seconds
 
 # workloads: kind ran 2 pods of one container each; pods counts only Pending and Running ones, a finished Job's pod is reported apart
@@ -41,10 +42,11 @@ jobs_retained_max: 5
 # any one, or a list that can't be read, fails the run whatever this says
 leftovers: 0
 
-# what the running pods ask the scheduler for, with each pod's overhead and native sidecars: kind 70m and 192 MiB requested, 1024 MiB of limits
-requests_cpu_m: 90
+# what the running pods ask the scheduler for, with each pod's overhead and native sidecars: kind 150m and 128 MiB requested, 450m and 1536 MiB of limits
+requests_cpu_m: 190
 requests_memory_mib: 256
-limits_memory_mib: 1400
+limits_cpu_m: 570
+limits_memory_mib: 1950
 # every container sets a memory limit and a CPU limit
 containers_without_memory_limit: 0
 containers_without_cpu_limit: 0
@@ -56,13 +58,16 @@ usage_memory_peak_mib: 320
 
 # each container: its request and limit as the chart sets them, and its own memory peak; footprint.py also checks each peak stays at or below 80% of
 # its limit and each request at or above its median use, a warning until load tests at the platforms' limits size the chart's requests and limits
-container.agent.requests_cpu_m: 50
+# kind 2026-12-31: the agent 100m and 96Mi, limits 300m and 960Mi; the gatekeeper 50m and 32Mi, limits 150m and 576Mi (docs/agent/install.md#sizing)
+container.agent.requests_cpu_m: 115
 container.agent.requests_memory_mib: 128
-container.agent.limits_memory_mib: 512
+container.agent.limits_cpu_m: 330
+container.agent.limits_memory_mib: 1060
 container.agent.usage_memory_peak_mib: 200
-container.gatekeeper.requests_cpu_m: 20
+container.gatekeeper.requests_cpu_m: 60
 container.gatekeeper.requests_memory_mib: 64
-container.gatekeeper.limits_memory_mib: 512
+container.gatekeeper.limits_cpu_m: 165
+container.gatekeeper.limits_memory_mib: 640
 container.gatekeeper.usage_memory_peak_mib: 160
 
 # images: kind 2, 14.7 MiB for the node's architecture
@@ -116,7 +121,8 @@ cloud_disks: 1
 
 # the role syncer of #524, by the names its chart gives them, so these count for nothing until it's on main and then for only these:
 # its <release>-roles ClusterRole, binding, ServiceAccount, NetworkPolicy and CronJob, the <release>-crds ClusterRole and binding it keeps,
-# its <release>-rbac admission policy and binding, and its hook Jobs <release>-roles-now and <release>-roles-remove
+# its <release>-rbac admission policy and binding, and its hook Jobs <release>-roles-now and <release>-roles-remove;
+# and the chart's tokens and exec admission policies (#595, on Kubernetes 1.30 or later) and their bindings, <release>-tokens and <release>-exec
 allow cluster_roles: *-roles *-crds
 allow bindings: *-roles *-crds
 allow rbac_rules: *-roles *-crds
@@ -124,10 +130,14 @@ allow service_accounts: *-roles
 allow network_policies: *-roles
 allow cronjobs: *-roles
 allow install_job_runs: *-roles-now *-roles-remove
-allow admission_policies: *-rbac
-allow admission_policy_bindings: *-rbac
+allow admission_policies: *-rbac *-tokens *-exec
+allow admission_policy_bindings: *-rbac *-tokens *-exec
 
 # each cloud's own numbers go in its block once a run there measures them; until then a cloud uses the numbers above, and its usage only warns
+# GKE Autopilot raises each pod's requests to its minimum, so its block can't reuse the chart's numbers: for the general-purpose class, 50m CPU and 52 MiB
+# with bursting (250m and 512 MiB without), a CPU to memory ratio between 1:1 and 1:6.5, the smaller one raised to fit, and limits set to requests without bursting
+# (https://docs.cloud.google.com/kubernetes-engine/docs/concepts/autopilot-resource-requests, read 2026-12-31); its block, and EKS Auto Mode's and
+# AKS Automatic's, wait on a measured run on each, the release e2e's Automatic clusters
 eks:
 aks:
 gke:

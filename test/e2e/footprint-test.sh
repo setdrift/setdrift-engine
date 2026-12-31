@@ -28,12 +28,15 @@ ns=setdrift
 ins=setdrift-ingest
 release=acme
 img=setdrift-footprint-e2e
-# the images the cloud split runs install, by digest: the agent from split-steps.sh, the gatekeeper the chart pins
-agent_image=ghcr.io/setdrift/agent@sha256:f0fa00fe8057c220b206423cf829e30d2ecbcc6d609977c51329a29e8c114e3a
+# the released images by digest: v0.7.0's agent, as docs/agent/install.md pins it, and the gatekeeper the chart pins
+agent_image=ghcr.io/setdrift/agent@sha256:83fa5c109d0aaa0726c9496dc1434084513005e5ef028a12957fe1904b719ba4
 metrics_version=v0.8.0
 metrics_sha256=ff64d1a13b9ac3b0635f0dd985815fb44c23eed4706c04e5db1daadf6bc0a83b
 export FOOTPRINT_INTERVAL=${FOOTPRINT_INTERVAL:-15}
 minutes=${FOOTPRINT_TEST_MINUTES:-4}
+# the kind node's cap, its reservation the same, so it can't starve a shared host's other jobs; FOOTPRINT_NODE_CPUS and FOOTPRINT_NODE_MEMORY change it
+node_cpus=${FOOTPRINT_NODE_CPUS:-3}
+node_memory=${FOOTPRINT_NODE_MEMORY:-4g}
 
 say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 checks_ok=0
@@ -101,6 +104,7 @@ say "creating kind cluster $name, its own CNI enforces NetworkPolicy"
 ! grep -qxF "$name" <<<"$(kind get clusters 2>/dev/null)" || { say "a kind cluster named $name is already there, this test makes its own"; exit 1; }
 kind create cluster --name "$name" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} >/dev/null 2>&1
 created=1
+docker update --cpus "$node_cpus" --memory "$node_memory" --memory-swap "$node_memory" --memory-reservation "$node_memory" "$name-control-plane" >/dev/null
 until_ok 120 k wait --for=condition=Ready nodes --all --timeout=5s
 kind load docker-image --name "$name" "$img/splittest:e2e" >/dev/null 2>&1
 pod_cidr=$(k get node "$name-control-plane" -o jsonpath='{.spec.podCIDR}')
@@ -108,12 +112,15 @@ k get --raw /openid/v1/jwks >"$work/keys.json"
 
 say "installing metrics-server $metrics_version, kind's kubelets serve self-signed certificates"
 awk '{print} /- --metric-resolution=/ {sub(/-.*/, "- --kubelet-insecure-tls"); print}' "$mf" | k apply -f - >/dev/null
+# every pod the test runs requests what it's limited to, so nothing of the test's own competes for the node
+k -n kube-system set resources deploy/metrics-server --requests=cpu=100m,memory=200Mi --limits=cpu=100m,memory=200Mi >/dev/null
 until_ok 180 k -n kube-system rollout status deploy/metrics-server --timeout=5s
 
 # the shop the agent reads, a few Deployments and ConfigMaps
 k create ns shop >/dev/null
 for app in web cart checkout; do
   k -n shop create deployment "$app" --image=registry.k8s.io/pause:3.10 --replicas=1 >/dev/null
+  k -n shop set resources deploy/"$app" --requests=cpu=5m,memory=8Mi --limits=cpu=5m,memory=8Mi >/dev/null
   k -n shop create configmap "$app" --from-literal=color=teal >/dev/null
 done
 
@@ -162,6 +169,9 @@ spec:
           image: $img/splittest:e2e
           imagePullPolicy: Never
           args: [ingest]
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: 100m, memory: 64Mi}
           env:
             - {name: INGEST_HOSTS, value: "ingest.$ins.svc"}
             - name: ENROLLMENT_TOKEN
