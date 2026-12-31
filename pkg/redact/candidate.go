@@ -395,11 +395,11 @@ func (j *payloadJudge) joinedWhy(joined string) string {
 	if len(joined) < 20 {
 		return ""
 	}
-	// invoking matchValue and randomLooking, theyre defined in patterns.go and entropy.go
+	// invoking matchValue and mixedRandomLooking, theyre defined in patterns.go and entropy.go
 	if why := matchValue(joined); why != "" {
 		return why + " cut into pieces"
 	}
-	if randomLooking(joined) {
+	if mixedRandomLooking(joined) {
 		return cutWhy
 	}
 	return ""

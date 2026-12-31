@@ -20,7 +20,7 @@ func slowRandomLookingIn(ps *patternSet, v string) bool {
 	if multiaddr.MatchString(v) || (hostPath.MatchString(v) && placeParts(strings.Split(v, "/")[1:])) {
 		return false
 	}
-	if _, _, ok := decodedText(v); ok {
+	if text, _, ok := decodedText(v); ok && mostlyASCII(text) {
 		return false
 	}
 	switch public, broken := publicBase64(v); {
@@ -49,7 +49,7 @@ func slowRandomLookingIn(ps *patternSet, v string) bool {
 		return true
 	}
 	seg := longestSegment(v, dottedSeparators)
-	return !strings.HasPrefix(v, "/") && mixedCase(seg) && random(seg)
+	return !strings.HasPrefix(v, "/") && mixedCase(seg) && random(seg) || drawnAtRandom(seg)
 }
 
 // tokenDecodes tells if a decoder reads s with the tokenShape gate encodedShape replaced
@@ -105,7 +105,7 @@ func FuzzFastPaths(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, v string) {
 		slow := slowRandomLookingIn(nil, v)
-		if !mayBeRandom(v) && slow {
+		if !mayBeRandom(v, true) && slow {
 			t.Fatalf("mayBeRandom skips a random-looking value of %d bytes", len(v))
 		}
 		if randomLookingIn(nil, v) != slow {

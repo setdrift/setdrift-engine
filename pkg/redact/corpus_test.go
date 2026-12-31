@@ -56,6 +56,9 @@ var alphabets = map[string]string{
 	"D": "0123456789",
 	"C": "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
 	"G": "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L",
+	"N": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/",
+	"E": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+	"Z": "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
 }
 
 var (

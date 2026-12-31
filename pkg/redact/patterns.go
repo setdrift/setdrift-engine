@@ -1896,8 +1896,10 @@ func pathTokenPiece(p string) bool {
 	if hookFileExt(p) >= 0 {
 		return false
 	}
+	// invoking drawnAtRandom to check if its longest run between dots, minPathToken or longer, reads as drawn at random, whichever characters it happens to hold, its defined in drawn.go
 	// invoking mixedCase, entropy and camelParts, theyre defined in entropy.go
-	if !strings.ContainsAny(p, "0123456789") || !mixedCase(p) || entropy(p) < minEntropy {
+	seg := longestSegment(p, dottedSeparators)
+	if !(len(seg) >= minPathToken && drawnAtRandom(seg)) && (!strings.ContainsAny(p, "0123456789") || !mixedCase(p) || entropy(p) < minEntropy) {
 		return false
 	}
 	_, name := camelParts(p)
@@ -2095,7 +2097,8 @@ func hookToken(prev, part string) bool {
 	// invoking camelParts, mixedCase and entropy, theyre defined in entropy.go
 	// its the token if it mixes characters like a random one and isnt a name, or its words in camel case with a digit that arent a name, like MaxRetriesExceededToken9
 	// camelParts is the slow check, so its skipped when neither could hold
-	random, digit := mixedCase(part) && entropy(part) >= minEntropy, strings.ContainsAny(part, "0123456789")
+	// or reads as drawn at random whichever characters it happens to hold, invoking drawnAtRandom, its defined in drawn.go
+	random, digit := mixedCase(part) && entropy(part) >= minEntropy || drawnAtRandom(part), strings.ContainsAny(part, "0123456789")
 	if !random && !digit {
 		return false
 	}
