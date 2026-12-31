@@ -2,7 +2,7 @@
 # runs the e2e on the standing fixture cluster of a cloud, enrolled in the SetDrift fixture org, in five steps however the run ends
 #   up        aws and gcp scale the fixture's node group or pool from 0 to FIXTURE_NODES (3) and wait for Ready, the Azure fixture always runs
 #   test      populate, export with --cloud, verify and diff, as cloud-run.sh does, only in the run's own namespaces sd-e2e-<run>-<name>,
-#             then the bad target profile values, see values-cloud.sh, and SetDrift's footprint over all of it, see footprint.sh
+#             then the bad target profile values, see values-cloud.sh, and SetDrift's footprint over all of it, see footprint-watch.sh
 #   clean up  delete what the run made in the cluster, then each cloud resource the cluster made for it, by the run's label, namespaces and Services
 #             on Azure only what is new since the list of the fixture's node resource group made before the run, and tied to the run
 #   verify    list both again and fail loudly when anything of the run is left, on Azure also when that group doesnt match its start list,
@@ -120,7 +120,7 @@ chmod 600 "$KUBECONFIG"
 [[ $cloud != aws ]] || phase inventory fx_aws_start "$rec"
 upped=1
 phase ready fx_gate
-# sampling SetDrift's pods from here until the cleanup, see footprint.sh
+# sampling SetDrift's pods from here until the cleanup, see footprint-watch.sh
 fp_started=1
 fp_start
 

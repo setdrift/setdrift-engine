@@ -27,7 +27,7 @@ e2e_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 e2e_fatal='QuotaExceeded|exceeds? (the )?quota|quota exceeded|RequestDisallowedByPolicy|disallowed by policy|ZONE_RESOURCE_POOL_EXHAUSTED|SkuNotAvailable|AllocationFailed|OverconstrainedAllocationRequest|AuthorizationFailed|InvalidAuthenticationToken|ExpiredToken|InvalidClientTokenId|AccessDenied|PERMISSION_DENIED|AADSTS|refresh token has expired|You must be logged in|Please run .az login|admission webhook .* denied the request'
 
 # the transient errors of each class, a call is retried only when its error matches its class
-e2e_transient_kube='TLS handshake timeout|connection refused|i/o timeout|no such host|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: (request timed out|leader changed)|Too Many Requests|failed calling webhook|no endpoints available for service|context deadline exceeded|Client\.Timeout exceeded|request canceled|the object has been modified|Internal error occurred|ServiceUnavailable|net/http: timeout|connection timed out|the server was unable to return a response|ensure CRDs are installed first|no matches for kind|the server could not find the requested resource|unable to recognize|error looking up service account [^ ]+: serviceaccount "default" not found'
+e2e_transient_kube='TLS handshake timeout|connection refused|i/o timeout|no such host|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: (request timed out|leader changed)|Too Many Requests|TooManyRequests|failed calling webhook|no endpoints available for service|context deadline exceeded|Client\.Timeout exceeded|request canceled|the object has been modified|Internal error occurred|ServiceUnavailable|net/http: timeout|connection timed out|the server was unable to return a response|ensure CRDs are installed first|no matches for kind|the server could not find the requested resource|unable to recognize|error looking up service account [^ ]+: serviceaccount "default" not found'
 e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could not download|another operation \(install/upgrade/rollback\) is in progress"
 e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
 e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
@@ -1039,12 +1039,31 @@ e2e_drained() {
   [[ -z $left ]]
 }
 
+# e2e_not_fixture takes a context and succeeds only when the kubeconfig has it and neither it nor the cluster entry it points at names a fixture,
+# like setdrift-fixture, sd-aws-fixture-eks or sd-gcp-fixture-gke; anything that deletes namespaces by pattern asks it first, and a context
+# it can't read is refused
+e2e_not_fixture() {
+  local entry
+  entry=$(kubectl config view -o jsonpath="{.contexts[?(@.name==\"$1\")].context.cluster}" 2>/dev/null) || return 1
+  [[ -n $entry ]] || return 1
+  case "$1 $entry" in *fixture*) return 1 ;; esac
+}
+
+# e2e_installs_setdrift takes a distribution and succeeds when the session means to install SetDrift there, the only session the footprint measures:
+# split steps (E2E_STEPS naming split-steps.sh), the agent step (E2E_AGENT, which only gke.sh runs), or E2E_FOOTPRINT=1 for an install by hand
+# it reads what the session asked for, never the cluster, so a read that fails can't skip the measurement
+e2e_installs_setdrift() {
+  [[ ${E2E_STEPS:-} == *split-steps.sh || ${E2E_FOOTPRINT:-} == 1 ]] && return 0
+  [[ -n ${E2E_AGENT:-} && $1 == gke ]]
+}
+
 # e2e_drain takes a context and deletes the fixtures' namespaces and every LoadBalancer Service, then waits up to 5 minutes for their disks and load balancers to go
 # the cluster's own controllers delete those cloud resources while it still runs, which a cluster delete doesnt always do (GKE keeps claim disks)
 # its best effort and never fails, but when the API server doesnt answer it warns and sets e2e_drain_skipped, so the caller's cloud sweep is required
 e2e_drain() {
   local ctx=$1 ns svc
   e2e_drain_skipped=""
+  e2e_not_fixture "$ctx" || { say "$ctx is a fixture or isn't in the kubeconfig, it isn't drained"; return 0; }
   # checking if the cluster answers, if not nothing is drained, which is said loudly, and the cloud sweep after the delete must find what it left
   if ! kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1; then
     # read by the caller, whose cloud sweep it makes required

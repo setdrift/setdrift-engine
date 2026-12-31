@@ -33,10 +33,13 @@ A gatekeeper's contract knows the snapshots of the agent versions up to a point.
 | The chart's own collector and its own default gatekeeper | Installs them. A release ships only a pair that fits |
 | `helm upgrade --reuse-values` from an older chart | Refuses, when the old gatekeeper it kept is retired, with `gatekeeper ... is retired. Its contract knows agents up to ...` |
 | A gatekeeper you pinned in `gatekeeper.image.digest` or `gatekeeper.image.tag` that is retired, beside the chart's own collector | Refuses the same way. Set the new chart's gatekeeper digest, or leave the value out |
+| A collector you pinned in `image.tag` newer than the gatekeeper's contract knows | Refuses the same way. Upgrade the agent and the gatekeeper together in one `helm upgrade` |
 | A collector you pinned in `image.tag` older than the gatekeeper needs | Refuses, with `gatekeeper ... needs agent ... or newer` |
 | A collector you pinned in `image.digest` | Installs. The pair is yours to match |
 
 A new gatekeeper can need a new collector too. Gatekeeper v0.2.1 refuses a copy of a Secret in an annotation, like the one Rancher and k3s keep in `objectset.rio.cattle.io/applied`, and agents before v0.7.0 leave some of those in. So the chart refuses gatekeeper v0.2.1 beside an agent you pin to v0.6.2 or older with `image.tag`. Upgrade the agent with it.
+
+Agent v0.7.1 adds snapshot fields that gatekeeper v0.2.1 doesn't know, so gatekeeper v0.2.1 or older would lock down on its first snapshot. The chart refuses that pair and names gatekeeper v0.2.2 as its default. Upgrade the agent and the gatekeeper together in one `helm upgrade`, as the command above does.
 
 An `extra-field` lockdown an older gatekeeper left clears by itself once the new gatekeeper starts, so you don't need to acknowledge it. Any other lockdown holds through an upgrade (see [Lockdowns](troubleshooting.md#gatekeeper-lockdowns)).
 

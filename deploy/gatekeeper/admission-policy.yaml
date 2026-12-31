@@ -38,7 +38,7 @@ spec:
       expression: >-
         [
           'ghcr.io/setdrift/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000',
-          'ghcr.io/setdrift/gatekeeper@sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196'
+          'ghcr.io/setdrift/gatekeeper@sha256:80e728e0c5f7c07a5d562038be75888524b52ba97852cf47c90b5139b562d43f'
         ]
     # the pod spec, of a pod or of the template a workload makes its pods from
     - name: spec

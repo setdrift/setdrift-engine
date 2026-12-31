@@ -428,34 +428,52 @@ rendered without a cluster, the private ranges stand in, so DNS works on every c
 {{- end }}
 {{- end -}}
 
-{{/* refuses a retired gatekeeper beside the chart's own collector, the pair two things leave
+{{/* refuses a retired gatekeeper beside a newer collector, the pair three things leave
 helm upgrade --reuse-values keeps the old chart's defaults, so the gatekeeper stays on its old digest while image.tag "" moves the collector to this appVersion,
-and a chart whose own default gatekeeper is retired, which a release must not ship; either way the old contract locks down on the new snapshot schema
-each retired gatekeeper, by digest or by tag when there's no digest, maps to the last agent version its contract knows
-a collector you pin by image.tag or image.digest is yours and passes */}}
+an agent you move with image.tag while the gatekeeper stays, and a chart whose own default gatekeeper is retired, which a release must not ship; any of them, the old contract locks down on the new snapshot schema
+each retired gatekeeper, by digest or by tag when there's no digest, maps to the last agent version its contract knows; a digest not listed is told by the version tag beside it,
+and every gatekeeper version before $before's first knows agents up to its second at most, so gatekeeper v0.2.1 or older locks down on agent v0.7.1
+the collector is image.tag, or the chart's appVersion when image.tag is empty; one pinned by image.digest, or by a tag that isn't a version, has no version to compare and passes */}}
 {{- define "setdrift-agent.gatekeeperRetired" -}}
 {{- $digests := dict
   "sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16" "v0.6.1"
+  "sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196" "v0.7.0"
 }}
 {{- $tags := dict
   "v0.1.1" "v0.6.1"
+  "v0.2.1" "v0.7.0"
 }}
+{{- $before := list "0.2.2" "v0.7.0" }}
+{{- $semver := "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" }}
 {{- $image := dig "image" dict (.Values.gatekeeper | default dict) }}
 {{- $digest := dig "digest" "" $image | toString }}
 {{- $tag := dig "tag" "" $image | toString }}
 {{- $name := $digest }}
 {{- $last := get $digests $digest }}
-{{- if not $digest }}
+{{- if and (not $last) (regexMatch $semver $tag) }}
+{{- if $digest }}
+{{- $name = printf "%s (%s)" $tag $digest }}
+{{- else }}
 {{- $name = $tag }}
-{{- $last = get $tags $tag }}
 {{- end }}
-{{- $agent := .Values.image | default dict }}
-{{- if and $last (not (dig "tag" "" $agent)) (not (dig "digest" "" $agent)) }}
-{{- if not (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" .Chart.AppVersion) }}
-{{- fail (printf "the chart's appVersion %q isn't a semantic version, so the chart can't tell whether gatekeeper %s fits its collector. Set image.tag, or set gatekeeper.image.digest to a newer gatekeeper release" .Chart.AppVersion $name) }}
+{{- $last = get $tags (printf "v%s" (trimPrefix "v" $tag)) }}
+{{- if and (not $last) (lt ((semver (regexReplaceAll "[-+].*$" (trimPrefix "v" $tag) "")).Compare (semver (index $before 0))) 0) }}
+{{- $last = index $before 1 }}
 {{- end }}
-{{- if gt ((semver .Chart.AppVersion).Compare (semver $last)) 0 }}
-{{- fail (printf "gatekeeper %s is retired. Its contract knows agents up to %s and locks down on agent %s snapshots. After helm upgrade --reuse-values, which keeps the old chart's defaults, upgrade with --reset-then-reuse-values or with your values file instead. If this chart's own default gatekeeper is retired, set gatekeeper.image.digest to a newer gatekeeper release" $name $last .Chart.AppVersion) }}
+{{- end }}
+{{- $agentImage := .Values.image | default dict }}
+{{- $agent := dig "tag" "" $agentImage | toString }}
+{{- $pinned := true }}
+{{- if not $agent }}
+{{- $agent = .Chart.AppVersion }}
+{{- $pinned = false }}
+{{- end }}
+{{- if and $last (not (dig "digest" "" $agentImage)) (or (not $pinned) (regexMatch $semver $agent)) }}
+{{- if not (regexMatch $semver $agent) }}
+{{- fail (printf "the chart's appVersion %q isn't a semantic version, so the chart can't tell whether gatekeeper %s fits its collector. Set image.tag, or set gatekeeper.image.digest to a newer gatekeeper release" $agent $name) }}
+{{- end }}
+{{- if gt ((semver (regexReplaceAll "[-+].*$" (trimPrefix "v" $agent) "")).Compare (semver (trimPrefix "v" $last))) 0 }}
+{{- fail (printf "gatekeeper %s is retired. Its contract knows agents up to %s and locks down on agent %s snapshots. Upgrade the agent and the gatekeeper together in one helm upgrade: after helm upgrade --reuse-values, which keeps the old chart's defaults, upgrade with --reset-then-reuse-values or with your values file instead, and don't pin gatekeeper.image.tag or gatekeeper.image.digest to an older gatekeeper than the chart's. If this chart's own default gatekeeper is retired, set gatekeeper.image.digest to a newer gatekeeper release" $name $last $agent) }}
 {{- end }}
 {{- end }}
 {{- end -}}
@@ -619,7 +637,7 @@ a gatekeeper pinned by digest is told by $digests, which maps each released dige
 a collector pinned by image.digest alone has no version to compare and passes */}}
 {{- define "setdrift-agent.gatekeeperNeeds" -}}
 {{- $needs := list (list "0.2.1" "0.7.0") }}
-{{- $digests := dict "sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16" "0.1.1" "sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196" "0.2.1" }}
+{{- $digests := dict "sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16" "0.1.1" "sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196" "0.2.1" "sha256:80e728e0c5f7c07a5d562038be75888524b52ba97852cf47c90b5139b562d43f" "0.2.2" }}
 {{- $semver := "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" }}
 {{- $image := dig "image" dict (.Values.gatekeeper | default dict) }}
 {{- $digest := dig "digest" "" $image | toString }}

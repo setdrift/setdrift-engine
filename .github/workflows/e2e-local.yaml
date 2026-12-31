@@ -26,6 +26,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # footprint.sh's budget logic against a stand-in kubectl, about 27 minutes on the runner, so it runs beside free-stage, not inside its 40
+  footprint-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Footprint unit tests
+        run: test/e2e/footprint-unit-test.sh
+  # the footprint of the Guarded install on kind, checked against test/e2e/footprint-budget.yaml, about 7 minutes, beside free-stage for the same reason
+  footprint-kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install kind
+        run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Footprint
+        run: test/e2e/footprint-test.sh
+      # footprint.json and report.md, never a Secret's value, which the footprint reads only as Table rows
+      - name: Keep the run folder of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: footprint-kind
+          path: ~/.cache/setdrift-e2e/kind-footprint-*
+          retention-days: 7
   free-stage:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -61,7 +90,7 @@ jobs:
       - name: Article guard test
         run: test/article2/guard-test.sh
       - name: Library and guard tests
-        run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh && test/e2e/fixture-test.sh && test/e2e/testclusters-test.sh && test/e2e/footprint-test.sh && test/e2e/values-cloud-test.sh && test/e2e/e2e-scripts-test.sh
+        run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh && test/e2e/fixture-test.sh && test/e2e/testclusters-test.sh && test/e2e/footprint-watch-test.sh && test/e2e/values-cloud-test.sh && test/e2e/e2e-scripts-test.sh
       # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny
       - name: Kill switch test
         run: pwsh -NoProfile -File test/e2e/guardrails/azure/kill-switch-test.ps1

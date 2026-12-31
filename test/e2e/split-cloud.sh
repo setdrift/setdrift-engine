@@ -43,6 +43,8 @@ case $1 in
       local rc=$?
       rc=$(e2e_rc "$rc")
       e2e_cleanup_begins
+      # checking if the footprint began, if so its measured before teardown, and a budget breach fails a run that passed
+      if [[ -n ${footprint_ready:-} ]]; then footprint_end || { ((rc != 0)) || rc=1; }; fi
       # checking if the cluster showed ready, if so it gets its minimum uptime and teardown snapshot
       if [[ -n ${e2e_ready_at:-} ]]; then
         e2e_min_uptime
@@ -62,6 +64,10 @@ case $1 in
     e2e_ctx=$context
     # the cluster showed ready once cluster.sh ensure gated it, its 15-minute minimum counts from here
     e2e_ready_at=$(date +%s)
+    # measuring SetDrift's footprint from here to the end of the run, see footprint.sh
+    # set first, so a begin stopped partway still gets its end, which passes with no footprint and stops any sampler it started
+    footprint_ready=1
+    footprint_begin
     # shellcheck source=split-steps.sh
     source "$E2E_STEPS"
     steps_run

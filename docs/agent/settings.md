@@ -224,22 +224,22 @@ The image the gatekeeper runs, released apart from the agent.
 
 ### `gatekeeper.image.tag`
 
-*text · default the gatekeeper release the chart was tested with, like `v0.2.1`*
+*text · default the gatekeeper release the chart was tested with, like `v0.2.2`*
 
-The gatekeeper's image tag, for people. The digest is what runs. With no digest set, the tag runs, and the chart refuses a tag on its retired list beside its own collector.
+The gatekeeper's image tag, for people. The digest is what runs. With no digest set, the tag runs, and the chart refuses a retired tag beside a newer collector, the chart's own or one you pin with `image.tag`.
 
 ```sh
---set gatekeeper.image.tag=v0.2.1
+--set gatekeeper.image.tag=v0.2.2
 ```
 
 ### `gatekeeper.image.digest`
 
 *`sha256:` and 64 hex digits · default that release's digest*
 
-The gatekeeper's image digest. The pod runs it, and the tag is ignored. The digest is the contract the gatekeeper checks snapshots against, so leave it at the chart's default unless you've verified another. The chart refuses a retired digest beside its own collector.
+The gatekeeper's image digest. The pod runs it, and the tag is ignored. The digest is the contract the gatekeeper checks snapshots against, so leave it at the chart's default unless you've verified another. The chart refuses a retired digest beside a newer collector.
 
 ```sh
---set gatekeeper.image.digest=sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196
+--set gatekeeper.image.digest=sha256:80e728e0c5f7c07a5d562038be75888524b52ba97852cf47c90b5139b562d43f
 ```
 
 ### `gatekeeper.image.pullPolicy`
@@ -266,7 +266,7 @@ A fixed address for the gatekeeper's Service, from the cluster's Service range, 
 
 *resources · default requests `50m` CPU and `32Mi`, limits `150m` CPU and `576Mi`*
 
-CPU and memory for the gatekeeper. It holds one snapshot about four times over while it checks it. Checking a typical 10 MB snapshot takes about 3.4 seconds of CPU, so at `50m` it's checked in about a minute even on a node with no CPU to spare. The largest real-looking snapshot we measured reads 174 MiB of text in about 30 seconds of CPU, which takes about 10 minutes at `50m`. The gatekeeper refuses a snapshot before its check when it guesses the check would read more than 256 MiB, and the collector waits up to 45 minutes for an answer. A slow check only delays the snapshot. Raise the request if the gatekeeper logs checks that don't finish, with the rule `check-timed-out`. Between snapshots it holds about 10 MiB. The `576Mi` limit is sized to take the largest snapshot its contract allows, 64 MiB decompressed.
+CPU and memory for the gatekeeper. Measured on gatekeeper v0.2.1, the one the chart pins, it holds one snapshot about four times over while it checks it. Checking a typical 10 MB snapshot takes about 3.4 seconds of CPU, so at `50m` it's checked in about a minute even on a node with no CPU to spare. The largest real-looking snapshot we measured reads 174 MiB of text in about 30 seconds of CPU, which takes about 10 minutes at `50m`. The gatekeeper refuses a snapshot before its check when it guesses the check would read more than 256 MiB, and the collector waits up to 45 minutes for an answer. A slow check only delays the snapshot. Raise the request if the gatekeeper logs checks that don't finish, with the rule `check-timed-out`. Between snapshots it holds about 10 MiB. The `576Mi` limit is sized to take the largest snapshot its contract allows, 64 MiB decompressed.
 
 ```sh
 --set gatekeeper.resources.limits.memory=1Gi
