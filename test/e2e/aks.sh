@@ -58,7 +58,7 @@ source "$here/azure-guard.sh"
 rg=$e2e_group
 e2e_ctx=$context
 # the tags of everything the run makes, the run id for the guard and the reaper, and the age the reaper reads
-tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours=3)
+tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours="$(e2e_ttl_hours 3)")
 
 # invoking preflight.sh, which checks tools, the build, the login, providers, the VM size policy, quota and leftovers for free, its defined in test/e2e/preflight.sh
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" aks
@@ -193,6 +193,7 @@ cleanup() {
   local rc=$? principal ids found unread="" a left="" id
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
+  e2e_unhold
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   # checking if the cluster was asked for, if so it gets its minimum uptime and teardown snapshot
@@ -367,9 +368,14 @@ if [[ -n ${E2E_STEPS:-} ]]; then
   source "$E2E_STEPS"
   steps_run
 else
-  cloud_run
+  # the checks' result is kept while the cluster is held, so a failed check still fails the run after the hold
+  run_rc=0
+  cloud_run || run_rc=$?
+  # only the Automatic cluster is held, its kubeconfig holds no credential, a Standard one's holds a client key
+  [[ $sku == base ]] || e2e_hold AZURE_AKS_AUTOMATIC || run_rc=1
 fi
 e2e_done=1
+exit "${run_rc:-0}"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

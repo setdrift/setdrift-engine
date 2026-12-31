@@ -153,6 +153,9 @@ const awsAutoTag = "eks:eks-cluster-name"
 
 // sweepAWS takes the run's prefix and a tagging listing and picks every resource with a run tag whose namespace starts with the prefix,
 // and on a per-run Auto Mode cluster every load balancer, listener and target group tagged with that cluster, never its security groups
+// PerRunAutoMode matches the name of an EKS Auto Mode cluster test/e2e/eks-auto.sh makes and deletes for one run, setdrift-e2e-auto-<run>
+var PerRunAutoMode = regexp.MustCompile(`^setdrift-e2e-auto-[0-9]{10}[0-9a-f]{4}$`)
+
 func sweepAWS(prefix string, in SweepInput) ([]Leftover, error) {
 	var tags awsTagging
 	if err := json.Unmarshal(in.Listing, &tags); err != nil {
@@ -161,8 +164,9 @@ func sweepAWS(prefix string, in SweepInput) ([]Leftover, error) {
 	if in.AutoCluster != "" && (in.AutoCluster == in.Fixture || in.Fixture == "") {
 		return nil, Faultf("the Auto Mode cluster %s is the fixture, or the fixture isnt named, so its tag would pick what the fixture made", NameOf(in.AutoCluster))
 	}
-	// only a cluster named for the run is all the run's, any other cluster's tag could pick what someone else made
-	if in.AutoCluster != "" && !strings.HasPrefix(in.AutoCluster, prefix) {
+	// only a cluster named for the run, or one test/e2e/eks-auto.sh made for a 6-way run and deletes after it, is all the run's,
+	// any other cluster's tag could pick what someone else made
+	if in.AutoCluster != "" && !strings.HasPrefix(in.AutoCluster, prefix) && !PerRunAutoMode.MatchString(in.AutoCluster) {
 		return nil, Faultf("the Auto Mode cluster %s isnt named %s..., so it isnt the run's own", NameOf(in.AutoCluster), prefix)
 	}
 	var out []Leftover

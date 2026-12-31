@@ -12,6 +12,11 @@
 # GKE_AUTOPILOT=1 creates a GKE Autopilot cluster instead, sd-gcp-auto-<run>-gke in REGION (us-central1), since Autopilot is regional only
 # it has no node count or machine type, Autopilot makes nodes for the pods and bills by their requests, so GKE_MACHINE_TYPE and GKE_NODE_COUNT dont apply
 # Dataplane V2 and workload identity are always on there, and its lock is gke-autopilot, so it can run beside a Standard run
+# GKE_NETWORK puts an Autopilot cluster in that network on a subnet of its own, sd-gcp-auto-<run>-gke-subnet, GKE_SUBNET_RANGE (10.92.0.0/20) with pods in
+# GKE_POD_RANGE (10.96.0.0/14) and Services in GKE_SERVICE_RANGE (10.100.0.0/20), clear of the fixture's, which GKE deletes with the cluster
+# GKE_SERVICE_ACCOUNT names the nodes' service account, so the GCP fixture's firewall rules for its nodes reach them too
+# the ground-truth suite reads one project, the GCP fixture's, so a 6-way run makes Autopilot there, sd-gcp-fixture-<id> with GKE_NETWORK=sd-gcp-fixture-vpc
+# E2E_HOLD holds an Autopilot cluster for a ground-truth run after the checks, see e2e_hold in cloud-run.sh
 # GKE_MACHINE_TYPE defaults to e2-standard-2, 2 vCPUs and 8 GiB, and GKE_NODE_COUNT to 2, the shape every cloud uses
 # GKE_DATAPLANE_V2=1 creates the cluster with Dataplane V2, which enforces NetworkPolicy
 # GKE_VERSION defaults to the minor 1.36, E2E_SKIP_PREFLIGHT=1 skips preflight.sh, for a run nested in matrix.sh
@@ -57,8 +62,17 @@ e2e_ctx=$context
 # a deadline on every cloud call, an hour at most, which a create fits in, before the first one, the gcloud info below
 e2e_bound_clis 3600
 
-# checking if the project id contains setdrift, if not the run stops before creating anything
-[[ $project == *setdrift* ]] || { say "the project is not the SetDrift test project"; exit 1; }
+# checking if the project is a SetDrift test project, its id holding setdrift or the GCP fixture's sd-gcp-fixture-, if not the run stops before creating anything
+[[ $project == *setdrift* || $project == sd-gcp-fixture-* ]] || { say "the project is not a SetDrift test project"; exit 1; }
+net=()
+subnet=""
+if [[ -n ${GKE_NETWORK:-} ]]; then
+  [[ -n $autopilot ]] || { say "GKE_NETWORK applies to Autopilot only, a Standard run uses the project's default network"; exit 1; }
+  subnet=$name-subnet
+  net=(--network "$GKE_NETWORK" --create-subnetwork "name=$subnet,range=${GKE_SUBNET_RANGE:-10.92.0.0/20}"
+    --cluster-ipv4-cidr "${GKE_POD_RANGE:-10.96.0.0/14}" --services-ipv4-cidr "${GKE_SERVICE_RANGE:-10.100.0.0/20}")
+fi
+[[ -z ${GKE_SERVICE_ACCOUNT:-} ]] || net+=(--service-account "$GKE_SERVICE_ACCOUNT")
 # kubectl and setdrift sign in to GKE through gke-gcloud-auth-plugin, found on PATH
 # checking if its missing from PATH, if so the bin folder of the SDK is added, where a Homebrew install keeps it
 if ! command -v gke-gcloud-auth-plugin >/dev/null; then
@@ -133,6 +147,7 @@ cleanup() {
   local rc=$? disks labeled left="" tries=0
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
+  e2e_unhold
   # checking if the agent step ran, if so its port-forward stops and its Artifact Registry repository is deleted
   if declare -F agent_cleanup >/dev/null; then
     agent_cleanup || left="$left"$'\n'"Artifact Registry repository $agent_repo"
@@ -159,6 +174,11 @@ cleanup() {
         { say "delete of $name failed (try $tries of 3), again in 60s"; sleep 60; }
     done
     cluster_gone || left="$left"$'\n'"cluster $name"
+    # the subnet GKE made for the cluster goes with it, checked by its own name, and deleted here only when its left after the cluster is gone
+    if [[ -n $subnet ]] && cluster_gone && gcloud compute networks subnets describe "$subnet" --project "$project" --region "$where" --format='value(name)' >/dev/null 2>&1; then
+      retry gcloud 300 -- gcloud compute networks subnets delete "$subnet" --project "$project" --region "$where" --quiet >/dev/null ||
+        left="$left"$'\n'"subnet $subnet in $where"
+    fi
     # deleting the claim disks the cluster named and any labeled with the run, never another run's
     labeled=$(run_disks) || labeled=""
     disks=$(printf '%s\n%s\n' "$disks" "$labeled" | sort -u | sed '/^$/d')
@@ -232,10 +252,10 @@ created=1
 if [[ -n $autopilot ]]; then
   say "creating GKE Autopilot cluster $name in $where, Kubernetes $version, labeled for the reaper as a backstop"
   # Autopilot makes its nodes for the pods, and has Dataplane V2 and the workload pool on by default
-  # its ttl is 2 hours, since its first nodes come with the first pods and the run takes longer than on Standard
-  phase create gcloud container clusters create-auto "$name" --project "$project" "${loc[@]}" \
+  # its ttl is 2 hours, since its first nodes come with the first pods and the run takes longer than on Standard, with a hold the hold and 2 hours
+  phase create gcloud container clusters create-auto "$name" --project "$project" "${loc[@]}" ${net[@]+"${net[@]}"} \
     --cluster-version "$version" --release-channel regular \
-    --labels "setdrift-e2e=true,ttl-hours=2,setdrift-e2e-run=$run,sd-platform=gcp,sd-purpose=auto" --quiet >/dev/null
+    --labels "setdrift-e2e=true,ttl-hours=$(e2e_ttl_hours 2),setdrift-e2e-run=$run,sd-platform=gcp,sd-purpose=auto" --quiet >/dev/null
 else
   say "creating GKE cluster $name: zonal Standard, Kubernetes $version, $nodes $machine nodes on pd-balanced, labeled for the reaper as a backstop"
   # creating the cluster with the same node shape as every other cloud, the labels the reaper and the disk sweep read, and the workload pool before_export uses
@@ -360,9 +380,13 @@ if [[ -n ${E2E_STEPS:-} ]]; then
   source "$E2E_STEPS"
   steps_run
 else
-  cloud_run
+  # the checks' result is kept while the cluster is held, so a failed check still fails the run after the hold
+  run_rc=0
+  cloud_run || run_rc=$?
+  [[ -z $autopilot ]] || e2e_hold GCP_AUTOPILOT || run_rc=1
 fi
 e2e_done=1
+exit "${run_rc:-0}"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

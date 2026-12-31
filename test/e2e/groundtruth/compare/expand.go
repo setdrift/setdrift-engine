@@ -28,6 +28,8 @@ type Run struct {
 	Needs []string `json:"needs,omitempty"`
 	// Namespace is the run's namespace on the target, so two runs of a case on one cluster never share one
 	Namespace string `json:"namespace"`
+	// Automatic says the run is one of Siblings, a case's run again on its target cloud's Automatic cluster
+	Automatic bool `json:"automatic,omitempty"`
 }
 
 // Key names the run in results.tsv and the run folder
@@ -131,8 +133,68 @@ func TargetCluster(t string) string {
 		return "auto-mode"
 	case "gke/autopilot":
 		return "autopilot"
+	case "aks/automatic":
+		return "aks-automatic"
 	}
 	return "fixture"
+}
+
+// automaticOf takes a target on a standing fixture and gives back the Automatic target of its cloud, the per-run cluster a 6-way run adds
+// eks alone is Auto Mode already, see TargetCluster, so only eks/standard has one
+var automaticOf = map[string]string{"eks/standard": "eks/auto-mode", "aks": "aks/automatic", "gke": "gke/autopilot"}
+
+// fixtureOnlyNeeds are needs only a standing fixture can have, which its Automatic sibling doesnt need
+// lbc is the AWS Load Balancer Controller the EKS fixture runs, Auto Mode builds its load balancers itself
+var fixtureOnlyNeeds = map[string][]string{"eks/auto-mode": {"lbc"}}
+
+// Siblings takes a case and the run's id and gives back its Automatic runs, each run whose target is a standing fixture translated
+// again for the Automatic cluster of the same cloud, with the same choice and answers, so a 6-way run judges every case on both kinds
+// a case that already targets that Automatic cluster gets no sibling for it, and the meaning and expectations are the case's own,
+// since what the cloud builds for the user's intent shouldnt depend on the kind of cluster
+func Siblings(c *Case, run string) []Run {
+	var out []Run
+	for _, r := range Expand(c, run) {
+		at, ok := automaticOf[r.Target]
+		if !ok || slices.ContainsFunc(c.Translate.Targets, func(t string) bool { return TargetCloud(t) == TargetCloud(at) && TargetCluster(t) == TargetCluster(at) }) {
+			continue
+		}
+		s := r
+		s.Target = at
+		s.Automatic = true
+		s.Needs = slices.DeleteFunc(slices.Clone(r.Needs), func(n string) bool { return slices.Contains(fixtureOnlyNeeds[at], n) })
+		if len(s.Needs) == 0 {
+			s.Needs = nil
+		}
+		suffix := strings.ReplaceAll(at, "/", "-")
+		if r.Choice != "" {
+			suffix += "-" + r.Choice
+		}
+		s.Namespace = Namespace(run, c.ID+"/"+suffix)
+		out = append(out, s)
+	}
+	return out
+}
+
+// ExpandAll gives back the case's runs and its Automatic runs, every run key a result can name
+func ExpandAll(c *Case, run string) []Run {
+	return append(Expand(c, run), Siblings(c, run)...)
+}
+
+// AutomaticSkip takes a case and one of its Automatic runs and says why the Automatic cluster cant host it, empty when it can
+// each reason is a fact of the kind of cluster, never a guess about what it would build
+func AutomaticSkip(c *Case, r Run) string {
+	if c.Translate != nil && c.Translate.AutomaticSkip != "" {
+		return c.Translate.AutomaticSkip
+	}
+	if Probes[c.TargetProbeName()].Provisions {
+		return "the " + c.TargetProbeName() + " probe builds a disk only on setdrift-fixture, through its own CSI driver in its own node resource group"
+	}
+	for _, n := range r.Needs {
+		if extraPools[n] > 0 {
+			return "it needs the node pool " + n + ", and " + TargetCluster(r.Target) + " takes no node pools, it makes its own nodes"
+		}
+	}
+	return ""
 }
 
 // SelectCases takes the cases, a cloud (all for every one), a phase (empty for every one) and a glob of case ids, and gives back those selected

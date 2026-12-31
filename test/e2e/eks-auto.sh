@@ -60,6 +60,9 @@ diag_cloud() {
     --query 'StackEvents[].[Timestamp,LogicalResourceId,ResourceStatus,ResourceStatusReason]' --output table
 }
 
+# e2e_hold_tick records a use of the cluster while e2e_hold holds it, so the reaper's idle teardown, E2E_IDLE_MINUTES, doesnt take it meanwhile
+e2e_hold_tick() { "$here/cluster.sh" touch; }
+
 started=$(date +%s)
 created=""
 # cleanup takes the exit status of the run, deletes the cluster's stack through the reaper, then exits with that status
@@ -69,6 +72,7 @@ cleanup() {
   local rc=$? left=""
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
+  e2e_unhold
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   # checking if the cluster was asked for, if so it gets its minimum uptime, snapshot and drain, then is deleted
@@ -116,9 +120,13 @@ if [[ -n ${E2E_STEPS:-} ]]; then
   source "$E2E_STEPS"
   steps_run
 else
-  cloud_run
+  # the checks' result is kept while the cluster is held, so a failed check still fails the run after the hold
+  run_rc=0
+  cloud_run || run_rc=$?
+  e2e_hold AWS_AUTO_MODE || run_rc=1
 fi
 e2e_done=1
+exit "${run_rc:-0}"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

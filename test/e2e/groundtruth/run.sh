@@ -15,7 +15,10 @@
 #   gcp    sd-gcp-fixture-gke in us-central1-a, its project from FIXTURE_GCP_PROJECT
 # testclusters.sh up fixture, from PR #507, brings a fixture's nodes up first, a fixture without Ready nodes counts as down and its cases are skipped
 # a per-run cluster, like EKS Auto Mode or GKE Autopilot, is used only when GT_KUBECONFIG_<CLOUD>_<CLUSTER> and GT_NAME_<CLOUD>_<CLUSTER> name it,
-# like GT_KUBECONFIG_AWS_AUTO_MODE, made and deleted by the caller, otherwise its cases are skipped, aks-automatic and aks-standard are refused until they have a sweep
+# like GT_KUBECONFIG_AWS_AUTO_MODE, made and deleted by the caller, otherwise its cases are skipped, aks-standard is refused until it has a sweep
+# the 6-way release run makes them with test/e2e/eks-auto.sh, aks.sh and gke.sh held by E2E_HOLD, whose env files set these, see test/e2e/README.md
+# a run with an Automatic cluster also runs each case's target run on its cloud's fixture again on it, see Siblings in compare/expand.go,
+# and skips one Automatic cant host with the reason, which never fails a release
 # a real run starts only on the Studio, E2E_NOT_STUDIO=1 starts one elsewhere with a warning
 #
 # everything a run makes sits in namespaces sd-gt-<run>-, labeled setdrift.io/e2e-run=<run>, each case's deleted when the case ends
@@ -68,12 +71,28 @@ case $cloud in all | aws | azure | gcp) ;; *) say "the cloud is all, aws, azure 
 workers=${GT_LANE_WORKERS:-3}
 [[ $workers =~ ^[1-9]$ ]] || { say "REFUSED: GT_LANE_WORKERS is $workers, it must be 1 to 9"; exit 2; }
 for c in aws azure gcp; do gt_slot_cap "$c" >/dev/null || exit 2; done
+[[ $gt_gcp_vcpu_cap =~ ^[1-9][0-9]?$ ]] && ((gt_gcp_vcpu_cap <= 32)) || { say "REFUSED: GT_GCP_VCPU_CAP is $gt_gcp_vcpu_cap, it must be 1 to 32"; exit 2; }
 # a real run takes the fixtures' locks, files on the host it runs on, so it starts only on the Studio, whose backstop reads them, E2E_NOT_STUDIO=1 overrides
 ((dry)) || e2e_studio_only "a ground-truth run" || exit 1
-# aks-automatic and aks-standard have no sweep yet, see unswept in compare/case.go, so a run never reads or applies on one
-for v in GT_KUBECONFIG_AZURE_AKS_AUTOMATIC GT_KUBECONFIG_AZURE_AKS_STANDARD GT_NAME_AZURE_AKS_AUTOMATIC GT_NAME_AZURE_AKS_STANDARD; do
-  [[ -z ${!v:-} ]] || { say "REFUSED: $v is set, but aks-automatic and aks-standard have no sweep yet, so what Azure builds for them would be left behind"; exit 2; }
+# aks-standard has no sweep yet, see unswept in compare/case.go, so a run never reads or applies on one
+for v in GT_KUBECONFIG_AZURE_AKS_STANDARD GT_NAME_AZURE_AKS_STANDARD; do
+  [[ -z ${!v:-} ]] || { say "REFUSED: $v is set, but aks-standard has no sweep yet, so what Azure builds for it would be left behind"; exit 2; }
 done
+# a per-run Automatic cluster is named and given together, its name is what the probes read and the sweep picks by
+for p in AWS_AUTO_MODE GCP_AUTOPILOT AZURE_AKS_AUTOMATIC; do
+  kv=GT_KUBECONFIG_$p nv=GT_NAME_$p
+  [[ -z ${!kv:-} && -z ${!nv:-} ]] || [[ -n ${!kv:-} && -n ${!nv:-} ]] || { say "REFUSED: set $kv and $nv together, or neither"; exit 2; }
+done
+# the AKS Automatic cluster is aks.sh's, in setdrift-e2e-testing-rg with a node resource group of its own, which AKS deletes with it,
+# so nothing Azure builds for a case outlives it, any other name is refused
+if [[ -n ${GT_NAME_AZURE_AKS_AUTOMATIC:-} && ! $GT_NAME_AZURE_AKS_AUTOMATIC =~ ^sd-azure-auto-[0-9]{14}[0-9a-f]{4}-aks$ ]]; then
+  say "REFUSED: GT_NAME_AZURE_AKS_AUTOMATIC is $GT_NAME_AZURE_AKS_AUTOMATIC, not a per-run cluster of aks.sh, sd-azure-auto-<run>-aks"
+  exit 2
+fi
+if [[ -n ${GT_NAME_GCP_AUTOPILOT:-} && ! $GT_NAME_GCP_AUTOPILOT =~ ^(sd-gt-[a-z0-9]+-.+|sd-gcp-auto-[0-9]{10}[0-9a-f]{4}-gke)$ ]]; then
+  say "REFUSED: GT_NAME_GCP_AUTOPILOT is $GT_NAME_GCP_AUTOPILOT, not a per-run cluster, sd-gt-<run>- or gke.sh's sd-gcp-auto-<run>-gke"
+  exit 2
+fi
 # every CLI runs without a prompt, a lane has no one to answer it
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1 AZURE_CORE_ONLY_SHOW_ERRORS=1 AZURE_CORE_NO_COLOR=1 AZURE_CORE_COLLECT_TELEMETRY=0 AWS_PAGER="" KUBECTL_INTERACTIVE_DELETE=false
 
@@ -117,10 +136,10 @@ fi
 # a lane keeps its fixture since testclusters.sh never downs a cluster while a test holds its lock testcluster-<cloud>-fixture,
 # it reads the lock again and takes it around down, testclusters-test.sh checks both and CI runs it
 
-# a per-run Auto Mode cluster is swept by its own tag, so its name must be the run's, never the fixture or another cluster
+# a per-run Auto Mode cluster is swept by its own tag, so its name must be the run's, or eks-auto.sh's per-run one, never the fixture or another cluster
 auto=${GT_NAME_AWS_AUTO_MODE:-}
-if [[ -n $auto && $auto != sd-gt-$gt_run-* ]]; then
-  say "REFUSED: GT_NAME_AWS_AUTO_MODE is $auto, a per-run cluster is named sd-gt-$gt_run-, so the sweep can tell it is the run's"
+if [[ -n $auto && $auto != sd-gt-$gt_run-* && ! $auto =~ ^setdrift-e2e-auto-[0-9]{10}[0-9a-f]{4}$ ]]; then
+  say "REFUSED: GT_NAME_AWS_AUTO_MODE is $auto, a per-run cluster is named sd-gt-$gt_run- or setdrift-e2e-auto-<run>, so the sweep can tell it is the run's"
   exit 1
 fi
 
@@ -162,7 +181,7 @@ gt_az_kubeconfig=${gt_az_kubeconfig:-$(gt_kubeconfig azure fixture)}
 # gt_target_cloud and gt_target_cluster take a translate target, like eks/auto-mode, and print its cloud and the cluster its run applies on
 # they follow compare.TargetCloud and compare.TargetCluster, EKS's default variant is Auto Mode
 gt_target_cloud() { case $1 in eks*) echo aws ;; aks*) echo azure ;; gke*) echo gcp ;; esac; }
-gt_target_cluster() { case $1 in eks | eks/auto-mode) echo auto-mode ;; gke/autopilot) echo autopilot ;; *) echo fixture ;; esac; }
+gt_target_cluster() { case $1 in eks | eks/auto-mode) echo auto-mode ;; gke/autopilot) echo autopilot ;; aks/automatic) echo aks-automatic ;; *) echo fixture ;; esac; }
 
 # gt_cluster_up takes a kubeconfig and returns 0 when the cluster has a Ready node, 1 when it has none or theres no kubeconfig,
 # and 2 when its nodes cant be read, which is never taken as down
@@ -176,17 +195,20 @@ gt_cluster_up() {
 
 # gt_read_caps reads which clusters are up and what each has into gt_caps and used, failing on a cluster or a capability it cant read
 gt_read_caps() {
-  local c cl kc up have
+  local c cl kc up have name nv
   for c in aws azure gcp; do
-    for cl in fixture auto-mode autopilot; do
+    for cl in fixture auto-mode autopilot aks-automatic; do
       kc=$(gt_kubeconfig "$c" "$cl")
       [[ -n $kc ]] || continue
       up=0
       gt_cluster_up "$kc" || up=$?
       ((up != 2)) || { say "FAILED: couldnt read whether $c $cl is up, fix or remove $kc"; return 1; }
       ((up == 0)) || continue
+      # a per-run cluster is read by its own name, the fixture by the fixture's
+      name="" nv=GT_NAME_$(gt_upper "$c")_$(gt_upper "$cl")
+      [[ $cl == fixture ]] || name=${!nv:-}
       case $c in
-        aws) have=$(gt_aws_caps "$kc") ;;
+        aws) have=$(gt_aws_caps "$kc" "$name") ;;
         azure) have=$(gt_azure_caps) ;;
         gcp) have=$(gt_gcp_caps) ;;
       esac || { say "FAILED: couldnt read what $c $cl has"; return 1; }
