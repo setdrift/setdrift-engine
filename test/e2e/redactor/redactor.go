@@ -48,11 +48,14 @@ const Placeholder = redact.Placeholder
 const Unjudged = Placeholder + ": this file couldnt be judged, so none of it is kept"
 
 // ErrUnjudged is the error Bytes gives for what it cant parse or judge, wrapped with the reason
-var ErrUnjudged = errors.New("couldnt be judged")
+var ErrUnjudged = errors.New(unjudgedWords)
+
+// unjudgedWords are ErrUnjudged's words, which Stand takes off the reason
+const unjudgedWords = "couldnt be judged"
 
 // Stand gives what stands in for a file Bytes failed on, Unjudged and the reason, naming no word of the file
 func Stand(err error) []byte {
-	return []byte(Unjudged + ", " + strings.TrimPrefix(err.Error(), ErrUnjudged.Error()+": ") + "\n")
+	return []byte(Unjudged + ", " + strings.TrimPrefix(redact.Scrub(err), unjudgedWords+": ") + "\n")
 }
 
 // Text takes any text and gives it back with each secret value in it replaced by Placeholder, judging every line and every word

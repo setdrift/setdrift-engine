@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // the redactor of a run is one process, Serve, that holds the run's Run in memory for the whole run, so every read of the run is judged with what
@@ -168,7 +170,7 @@ func (s *Server) handle(c net.Conn, release func()) {
 	case "write":
 		p, err := s.inside(req.Path)
 		if err != nil {
-			answer(1, err.Error())
+			answer(1, redact.Scrub(err))
 			return
 		}
 		rc := 0

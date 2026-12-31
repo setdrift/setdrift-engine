@@ -23,6 +23,8 @@ import (
 
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // Run is what one e2e run's redaction knows, held only in memory and only as HMACs under a key made for the run, never a value:
@@ -48,7 +50,7 @@ type Run struct {
 func NewRun() *Run {
 	var k [40]byte
 	if _, err := rand.Read(k[:]); err != nil {
-		panic("redactor: no random key: " + err.Error())
+		panic("redactor: no random key: " + redact.Scrub(err))
 	}
 	return &Run{key: k[:32], base: binary.LittleEndian.Uint64(k[32:])%(mersenne61-512) + 256,
 		known: map[[sha256.Size]byte]bool{}, fp: map[int]map[uint64]bool{}, seen: map[[sha256.Size]byte]bool{}}

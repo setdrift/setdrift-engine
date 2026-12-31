@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/test/e2e/redactor"
 )
 
@@ -78,7 +79,7 @@ func serve(a []string) int {
 			fail(1, "capture-redact: the known values' descriptor isnt open")
 		}
 		if _, err := run.LearnValues(f); err != nil {
-			fmt.Fprintln(os.Stderr, "capture-redact:", err)
+			fmt.Fprintln(os.Stderr, "capture-redact:", redact.Scrub(err))
 			return 1
 		}
 		f.Close()
@@ -88,7 +89,7 @@ func serve(a []string) int {
 		fail(2, usage)
 	}
 	if err := redactor.Serve(a[0], a[1], run, os.Stdin); err != nil {
-		fmt.Fprintln(os.Stderr, "capture-redact:", err)
+		fmt.Fprintln(os.Stderr, "capture-redact:", redact.Scrub(err))
 		return 1
 	}
 	return 0
@@ -98,7 +99,7 @@ func serve(a []string) int {
 func send(sock, op, path string, body io.Reader) int {
 	rc, why, err := redactor.Send(sock, op, path, body)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "capture-redact:", err)
+		fmt.Fprintln(os.Stderr, "capture-redact:", redact.Scrub(err))
 		return 1
 	}
 	if why != "" {
@@ -118,7 +119,7 @@ func inPlace(args []string) int {
 		r, err := redactor.File(p, dry)
 		switch {
 		case err != nil:
-			fmt.Printf("failed\t%s\tit couldnt be read or written, one not written is removed: %v\n", p, err)
+			fmt.Printf("failed\t%s\tit couldnt be read or written, one not written is removed: %s\n", p, redact.Scrub(err))
 			rc = 1
 		case r.Unjudged != "":
 			fmt.Printf("unjudged\t%s\t%s", p, r.Unjudged)
