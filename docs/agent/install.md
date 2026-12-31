@@ -599,14 +599,14 @@ Use cosign 3 or later. The signatures are in Sigstore's newer bundle format, and
 
 ## Sizing
 
-The defaults fit a cluster of up to about 6,000 objects your organization owns, leaving plenty of headroom. They come from a test on a heavy made-up cluster with large CRDs, large ConfigMaps and 4 Pods for every 10 objects. [test/e2e/sizing](https://github.com/setdrift/setdrift-engine/tree/main/test/e2e/sizing) has the method and every result.
+The defaults fit a cluster of up to about 6,000 objects your organization owns, leaving plenty of headroom. They come from a test of v0.7.0 on a heavy made-up cluster with large CRDs, large ConfigMaps and 4 Pods for every 10 objects. [test/e2e/sizing](https://github.com/setdrift/setdrift-engine/tree/main/test/e2e/sizing) has the method and every result.
 
 | Container | CPU request | CPU limit | Memory request | Memory limit |
 |---|---|---|---|---|
 | The agent, or the collector in the Guarded install from the SetDrift app | `100m` | `300m` | `96Mi` | `960Mi` |
 | The gatekeeper | `50m` | `150m` | `32Mi` | `576Mi` |
 
-A snapshot runs once an hour. At 10,000 objects, a snapshot in an install without a gatekeeper took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install from the SetDrift app, which runs a gatekeeper, it took about 100 seconds with the gatekeeper at its default CPU limit of 150m and the collector at its default of 300m. A CPU limit only makes a snapshot slower. It never makes one fail.
+A snapshot runs once an hour. In the v0.7.0 test at 10,000 objects, a snapshot in an install without a gatekeeper took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install from the SetDrift app, which runs a gatekeeper, it took about 100 seconds with the gatekeeper at its default CPU limit of 150m and the collector at its default of 300m. A CPU limit only makes a snapshot slower. It never makes one fail.
 
 ### Count your objects
 
@@ -640,7 +640,7 @@ Give the agent 160Mi of memory limit for every 1,000 objects, rounded up to a mu
 
 Where 160Mi comes from. In the test, the agent's working set grew by about 0.11 MiB for each object (259 MiB at 2,801 objects, 583 MiB at 5,221, 1,075 MiB at 10,061). The limit adds 25% for headroom and 15% for clusters that differ from the test, so 0.11 × 1.44 rounds to 0.16 MiB per object.
 
-CPU only changes how long a snapshot takes, so raise it only if that's too slow for you. At 10,000 objects in an install without a gatekeeper, a snapshot took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install from the SetDrift app it took about 100 seconds with the gatekeeper at its default CPU limit of 150m, and the gatekeeper spent most of that time checking every object. So in the Guarded install from the SetDrift app, raising the collector's CPU limit alone won't speed a snapshot up much. Raise the gatekeeper's CPU limit too. With the gatekeeper's CPU limit at 750m and the collector's at 1 CPU, the snapshot took about 25 seconds.
+CPU only changes how long a snapshot takes, so raise it only if that's too slow for you. In the v0.7.0 test at 10,000 objects in an install without a gatekeeper, a snapshot took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install from the SetDrift app it took about 100 seconds with the gatekeeper at its default CPU limit of 150m, and the gatekeeper spent most of that time checking every object. So in the Guarded install from the SetDrift app, raising the collector's CPU limit alone won't speed a snapshot up much. Raise the gatekeeper's CPU limit too. With the gatekeeper's CPU limit at 750m and the collector's at 1 CPU, the snapshot took about 25 seconds.
 
 ### Check a cluster with large objects
 

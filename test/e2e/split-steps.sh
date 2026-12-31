@@ -30,6 +30,19 @@ source "$(dirname "${BASH_SOURCE[0]}")/split-images.sh"
 steps_cleanup() { split_images_cleanup; }
 
 sk() { kubectl --context "$context" --request-timeout=60s "$@"; }
+# split_own_cluster succeeds only when the context is this run's own e2e cluster: the cluster is named setdrift-e2e-<run>, never a fixture
+# (setdrift-fixture, sd-aws-fixture-eks, sd-gcp-fixture-gke), and both the context and the kubeconfig cluster it points at name it
+split_own_cluster() {
+  local c entry
+  if [ "$distribution" = eks ]; then c=${E2E_CLUSTER:-}; else c=${name:-}; fi
+  entry=$(kubectl config view -o jsonpath="{.contexts[?(@.name==\"$context\")].context.cluster}" 2>/dev/null || true)
+  [[ $c =~ ^setdrift-e2e-[a-z0-9-]+$ ]] || return 1
+  case $c in *fixture*) return 1 ;; esac
+  e2e_not_fixture "$context" || return 1
+  case $context in "$c" | "$c-admin" | gke_*_"$c") ;; *) return 1 ;; esac
+  case $entry in "$c" | *[/_]"$c") ;; *) return 1 ;; esac
+}
+
 split_until() {
   local left=$1
   shift
@@ -41,13 +54,23 @@ split_until() {
 }
 # split_volumes prints the PersistentVolumes bound to a claim in the install's namespace
 split_volumes() { sk get pv -o jsonpath="{range .items[?(@.spec.claimRef.namespace==\"$split_ns\")]}{.metadata.name}{\"\\n\"}{end}"; }
-# split_remove uninstalls the install and deletes its claim, and fails when a volume of its claim is still there after 5 minutes,
-# or the volumes cant be read, a failed read is never read as none left
+# split_remove uninstalls the install, deletes the test's own objects, its claim and both namespaces, with the footprint's leftovers checks
+# between, and fails when a volume of its claim is still there after 5 minutes, or the volumes cant be read, a failed read is never read
+# as none left; the namespaces are deleted and the cluster's leftovers checked whether or not the volumes went
 split_remove() {
+  local rc=0
   say "split: removing the install and its claim, so no disk outlives the cluster"
   helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
+  # the test's own objects in the release namespace go first, its policy for the stand-in and the crafted pods, so what's left is the uninstall's
+  sk -n $split_ns delete networkpolicy gatekeeper-stand-in-ingest --ignore-not-found >/dev/null 2>&1 || true
+  sk -n $split_ns delete pod -l e2e=crafted --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers namespace "$split_ns"
   sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
-  split_until 300 e2e_none_left '' split_volumes || { say "split: a volume of the install's claim is still there, or the volumes couldn't be read"; return 1; }
+  split_until 300 e2e_none_left '' split_volumes || { say "split: a volume of the install's claim is still there, or the volumes couldn't be read"; rc=1; }
+  # the namespaces go too, the enrollment Secret and the stand-in with them, then the leftovers check looks at the whole cluster
+  sk delete namespace $split_ns $split_ins --ignore-not-found --timeout 180s >/dev/null 2>&1 || say "split: a namespace is still there"
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers cluster "$split_ns"
+  return "$rc"
 }
 split_state() { sk get --raw "/api/v1/namespaces/$split_ins/services/http:ingest:8081/proxy/state" | jq -r "$1"; }
 split_snapshots() { split_state '.snapshots | length'; }
@@ -194,8 +217,13 @@ split_upgrade() {
 }
 
 # steps_run takes the cluster of the script that sourced it, runs the split checks and returns 1 when one failed
+# it refuses any cluster but the run's own before its first call, since its steps create namespaces, delete pods, uninstall and delete namespaces
 steps_run() {
   local started probes public before api_svc api_eps api_port dns_ip id out pre
+  if ! split_own_cluster; then
+    check "split: $context is this run's own e2e cluster, so the split steps may change it" false
+    return 1
+  fi
   started=$(date +%s)
   split_work=$(mktemp -d)
   say "split: building splittest for linux/$split_arch"
@@ -232,10 +260,12 @@ steps_run() {
   [ "$fails" = "$pre" ] && check "split: the nodes pull both images" split_images_probe $split_ns
   [ "$fails" = "$pre" ] || { say "split: stopping, the run can't install without both images"; rm -rf "$split_work"; return 1; }
   split_until 60 sk -n $split_ins get sa default
-  # the token goes from the generator straight into both Secrets, never to a file, a log or the screen
-  head -c 24 /dev/urandom | base64 | sk -n $split_ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
-  sk -n $split_ns get secret setdrift-agent-enrollment -o json | jq 'del(.metadata.namespace,.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp)' |
-    sk -n $split_ins create -f - >/dev/null
+  # the token goes from the generator into both Secrets, held only in this shell, never read back from the cluster, written to a file, a log or the screen
+  local token
+  token=$(head -c 24 /dev/urandom | base64)
+  printf '%s' "$token" | sk -n $split_ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+  printf '%s' "$token" | sk -n $split_ins create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+  token=""
   sk -n $split_ins apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Pod
@@ -311,6 +341,8 @@ YAML
   check "split: the collector runs" split_until 400 split_running
   check "split: the collector's log says its NetworkPolicy is enforced" sh -c "kubectl --context '$context' --request-timeout=60s -n $split_ns logs deploy/$split_release | grep -q 'NetworkPolicy is enforced'"
   check "split: the gatekeeper is ready" split_until 300 split_gk_ready
+  # the footprint's inventory with the collector and gatekeeper running, see footprint.sh
+  footprint_mark after-install
   check "split: ingest has a snapshot, so the gatekeeper took the collector's token by the published keys" split_until 300 split_more 0
   sk create ns shop >/dev/null
   sk -n shop create configmap web --from-literal=color=teal >/dev/null

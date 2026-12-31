@@ -143,6 +143,8 @@ diag_cloud() {
 # recording when the run started
 started=$(date +%s)
 created=""
+# set once the footprint begins, so cleanup ends it only then
+footprint_ready=""
 # cleanup takes the exit status of the run, deletes the cluster, the disks of its claims and the test identity, then exits with that status
 # it writes diagnostics when a phase failed, keeps a cluster that showed ready up 15 minutes, snapshots it and drains its claims and load balancers before deleting
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster running, and every delete error shows
@@ -159,6 +161,8 @@ cleanup() {
   if declare -F steps_cleanup >/dev/null; then steps_cleanup || left="$left"$'\n'"what the steps of $E2E_STEPS made, see the warnings above"; fi
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
+  # checking if the footprint began, if so its measured before the minimum uptime and teardown, and a budget breach fails a run that passed
+  if [[ -n $footprint_ready ]]; then footprint_end || { ((rc != 0)) || rc=1; }; fi
   # checking if the cluster was asked for, if so it gets its minimum uptime, snapshot and drain, then is deleted
   if [[ -n $created ]]; then
     e2e_min_uptime
@@ -306,6 +310,10 @@ fi
 # writing the credentials into the kubeconfig of the run
 retry gcloud 300 -- gcloud container clusters get-credentials "$name" --project "$project" "${loc[@]}" >/dev/null
 phase ready gate_cluster_ready "$context" "$nodes"
+# measuring SetDrift's footprint from here to the end of the run, see footprint.sh
+# set first, so a begin stopped partway still gets its end, which passes with no footprint and stops any sampler it started
+footprint_ready=1
+footprint_begin
 
 # running export with --cloud, which reads with the application default credentials of Google and finds the cluster from the context, so it needs no other flags
 export_flags=(--cloud)

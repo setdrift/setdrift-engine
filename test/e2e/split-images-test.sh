@@ -32,9 +32,15 @@ trap cleanup EXIT
 # shellcheck source=split-images.sh
 source "$here/split-images.sh"
 
-# the class: an e2e script that installs this checkout's chart beside a released agent pinned by digest, which predates the chart's role syncer
-pins=$(grep -nE 'ghcr\.io/setdrift/agent@sha256:[0-9a-f]{64}' "$here"/*.sh | grep -v '^[^:]*split-images-test\.sh:' || true)
-expect "no e2e script pins a released agent by digest${pins:+ (build it from this checkout, as split-images.sh and footprint-kind.sh do), found: $pins}" test -z "$pins"
+# the class: an e2e script that installs this checkout's chart, whose role syncer is on by default, beside a released agent pinned by digest,
+# which predates the syncer; a script that pins one turns the syncer off, as footprint-test.sh does to measure the released images
+pins=""
+for f in "$here"/*.sh; do
+  [[ $f != */split-images-test.sh ]] || continue
+  grep -qE 'ghcr\.io/setdrift/agent@sha256:[0-9a-f]{64}' "$f" || continue
+  grep -q -- 'rbac.syncRoles=false' "$f" || pins="$pins ${f##*/}"
+done
+expect "no e2e script pins a released agent by digest with the role syncer on${pins:+ (build it from this checkout, as split-images.sh does), found:$pins}" test -z "$pins"
 
 # the tag reads as a build of the chart's appVersion, so the chart can tell the gatekeeper's version
 tag=$(split_images_tag)

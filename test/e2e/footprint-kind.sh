@@ -3,7 +3,7 @@
 # measures its footprint once it has taken a snapshot, uninstalls it and checks nothing of its Jobs or Pods is left
 # sourced by kind.sh after its export, so the agent never shows in the export the run checks or restores
 #
-# the caller sources cloud-run.sh and footprint.sh first, and sets name, context, work, e2e_keep and e2e_root
+# the caller sources cloud-run.sh and footprint-watch.sh first, and sets name, context, work, e2e_keep and e2e_root
 
 fpk_ns=setdrift-footprint
 
