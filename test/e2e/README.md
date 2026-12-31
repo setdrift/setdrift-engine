@@ -284,11 +284,13 @@ test/e2e/preflight.sh aks        # or gke, eks, all
 
 Every kind cluster a test makes goes through `e2e_kind_create` in
 [e2e-lib.sh](e2e-lib.sh). It caps each node container's CPU and memory and
-takes a slot first. The host has 3 slots (`E2E_KIND_SLOTS`) of 1.75 CPUs and
-5.75 GiB each. On the Studio that's 2 for v0.7.1 gate lanes and 1 for
+takes a slot first. The host has 3 slots (`E2E_KIND_SLOTS`) of 1.2 CPUs and
+4.5 GiB each, which fit the Studio's Colima bound beside its standing
+clusters. On the Studio that's 2 for v0.7.1 gate lanes and 1 for
 foundation work. A two-node cluster splits its slot into a control plane at
-1 CPU and 3 GiB and a worker at 0.75 CPU and 2.75 GiB. A one-node cluster
-gets the whole slot. A restore run takes both of its slots at once
+0.7 CPU and 2 GiB and a worker at 0.5 CPU and 2.5 GiB. A one-node cluster
+gets the whole slot. Each node's kubelet reserves memory so its pods end
+512 MiB (`E2E_KIND_NODE_RESERVE`) under the node's cap. A restore run takes both of its slots at once
 (`E2E_KIND_RUN_SLOTS`). A run with no free slot waits up to
 `E2E_KIND_ROOM_SECONDS` (1800). A slot frees once its run has ended and its
 cluster is gone. `E2E_KIND_CP_CPUS`, `E2E_KIND_CP_MEMORY`,

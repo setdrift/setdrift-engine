@@ -414,28 +414,30 @@ e2e_unlock() {
 }
 
 # every test kind cluster is made by e2e_kind_create, which caps each node container's CPU and memory, so a test never races another for the host
-# the host holds E2E_KIND_SLOTS (3) slots, each E2E_KIND_SLOT_CPUS (1.75) CPUs and E2E_KIND_SLOT_MEMORY (5.75g): on the Studio, 2 for v0.7.1 gate lanes
-# and 1 for foundation work; three fit its 6-CPU, 24 GiB Colima VM beside its standing clusters (about 5 GiB) and dockerd
+# the host holds E2E_KIND_SLOTS (3) slots, each E2E_KIND_SLOT_CPUS (1.2) CPUs and E2E_KIND_SLOT_MEMORY (4.5g): on the Studio, 2 for v0.7.1 gate lanes
+# and 1 for foundation work; the Colima VM's containers are bound at 5.5 CPUs and 22400Mi, its standing clusters capped at 1.8 CPUs and 7.6 GiB,
+# so three slots take 3.6 CPUs and 13.5 GiB of the 3.7 and 14.3 GiB left
 # a cluster takes the slots its caps need, most one; a slot is held while the run that took it lives, or while its cluster is still up
 # the caps per node come from kind.sh runs on the Studio (12-31, docker stats every few seconds): a worker peaked at 1.9 GiB under its cap,
-# a control plane at 1.6 GiB, both near 0.2 CPUs on average with peaks near 2; memory is the peak x 1.25 x 1.15, rounded up,
-# CPU only slows a node, so it is sized for the average with room; a one-node cluster gets the whole slot, Istio's peaked at 1.1 GiB
+# a control plane at 1.6 GiB, both near 0.2 CPUs on average with peaks near 2; the caps are the peak x 1.25 at least, the x 1.15 more
+# the rule adds doesnt fit three slots in the bound; CPU only slows a node, so it is sized for the average with room;
+# a one-node cluster gets the whole slot, Istio's peaked at 1.1 GiB and sd-access's at 790 MiB
 # a call sets the caps for itself with the variables named
 e2e_kind_defaults() {
   local one=${1:-}
-  e2e_kind_slot_cpus=${E2E_KIND_SLOT_CPUS:-1.75}
-  e2e_kind_slot_memory=${E2E_KIND_SLOT_MEMORY:-5.75g}
+  e2e_kind_slot_cpus=${E2E_KIND_SLOT_CPUS:-1.2}
+  e2e_kind_slot_memory=${E2E_KIND_SLOT_MEMORY:-4.5g}
   e2e_kind_slots=${E2E_KIND_SLOTS:-3}
   e2e_kind_slots_dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/kind-slots
   if [[ -n $one ]]; then
     e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-$e2e_kind_slot_cpus}
     e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-$e2e_kind_slot_memory}
   else
-    e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-1}
-    e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-3g}
+    e2e_kind_cp_cpus=${E2E_KIND_CP_CPUS:-0.7}
+    e2e_kind_cp_memory=${E2E_KIND_CP_MEMORY:-2g}
   fi
-  e2e_kind_worker_cpus=${E2E_KIND_WORKER_CPUS:-0.75}
-  e2e_kind_worker_memory=${E2E_KIND_WORKER_MEMORY:-2.75g}
+  e2e_kind_worker_cpus=${E2E_KIND_WORKER_CPUS:-0.5}
+  e2e_kind_worker_memory=${E2E_KIND_WORKER_MEMORY:-2.5g}
 }
 
 # e2e_bytes takes a size like 512m, 2g, 2560m, 1.5GiB or a byte count and prints it in bytes
@@ -548,6 +550,27 @@ e2e_kind_cap() {
   done
 }
 
+# e2e_kind_reserve takes a cluster name and sets each node's kubelet system-reserved memory, so the pods' allocatable, and the cgroup kubelet
+# holds them in, ends E2E_KIND_NODE_RESERVE (512m) under the node's cap; kubelet reads the VM's memory as the node's, so without it the scheduler
+# packs pods past the cap and the kernel kills in the node, kubelet or etcd as likely as a pod; with it the pods run out first
+e2e_kind_reserve() {
+  local n total cap role reserve mi
+  total=$(docker info --format '{{.MemTotal}}' 2>/dev/null) || return 1
+  [[ $total =~ ^[0-9]+$ ]] || return 1
+  reserve=$(e2e_bytes "${E2E_KIND_NODE_RESERVE:-512m}") || return 1
+  for n in $(docker ps -q --filter "label=io.x-k8s.kind.cluster=$1"); do
+    read -r _ cap role < <(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{index .Config.Labels "io.x-k8s.kind.role"}}' "$n")
+    ((cap > reserve && total > cap)) || return 1
+    mi=$(((total - cap + reserve) / 1048576))
+    # kubelet restarts with it and is healthy again in a few seconds; the pods keep running through it
+    docker exec "$n" sh -c 'f=/var/lib/kubelet/config.yaml
+      grep -q "^systemReserved:" "$f" || printf "systemReserved:\n  memory: %sMi\n" "$1" >>"$f"
+      systemctl restart kubelet
+      i=0
+      until curl -sf http://127.0.0.1:10248/healthz >/dev/null; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' sh "$mi" || return 1
+  done
+}
+
 # e2e_kind_capped takes a cluster name and succeeds when it has nodes and every one has a CPU and a memory cap, with no swap past it
 e2e_kind_capped() {
   local n c m s any=""
@@ -646,6 +669,14 @@ e2e_kind_create() {
         rc=1
       else
         say "WARNING, not yet a failure: kind cluster $kname: a node couldnt be capped" >&2
+      fi
+    fi
+    if ((rc == 0)) && ! e2e_kind_reserve "$kname"; then
+      if [[ -n $e2e_caps_strict ]]; then
+        say "REFUSED: kind cluster $kname: a node's kubelet reserve couldnt be set" >&2
+        rc=1
+      else
+        say "WARNING, not yet a failure: kind cluster $kname: a node's kubelet reserve couldnt be set" >&2
       fi
     fi
   fi

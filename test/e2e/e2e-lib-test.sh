@@ -1018,6 +1018,8 @@ slots() {
         ps) for c in \$(cat '$scratch/up' 2>/dev/null); do [[ \$* == *cluster=\$c ]] && echo \"\$c-node\"; done ;;
         inspect) if [[ \$* == *Labels* ]]; then echo '1000000000 3221225472 control-plane'; else echo '1000000000 3221225472 3221225472'; fi ;;
         update) echo \"\$*\" >>'$scratch/updates' ;;
+        info) echo 25147981824 ;;
+        exec) echo \"\$2 \${*: -1}\" >>'$scratch/execs' ;;
       esac
     }
     kind() { echo \"\$*\" >>'$scratch/kind'; echo \"\$4\" >>'$scratch/up'; }
@@ -1091,8 +1093,14 @@ expect "a takeover folder a dead taker left doesnt block the lock" stale_takeove
 
 # a one-node cluster gets the whole slot, a two-node one splits it
 printf 'kind: Cluster\nnodes:\n- role: control-plane\n- role: worker\n' >"$scratch/two.yaml"
-expect "two nodes, one slot" slots "e2e_kind_defaults; test \$e2e_kind_cp_cpus = 1 -a \$e2e_kind_worker_memory = 2.75g"
-expect "one node gets the slot" slots "e2e_kind_defaults one; test \$e2e_kind_cp_cpus = 1.75 -a \$e2e_kind_cp_memory = 5.75g"
+expect "two nodes, one slot" slots "e2e_kind_defaults; test \$e2e_kind_cp_cpus = 0.7 -a \$e2e_kind_worker_memory = 2.5g"
+expect "one node gets the slot" slots "e2e_kind_defaults one; test \$e2e_kind_cp_cpus = 1.2 -a \$e2e_kind_cp_memory = 4.5g"
+# the reserve is the VM's memory less the node's cap, plus 512Mi: (25147981824 - 3221225472 + 536870912) / 1Mi, rounded down
+rm -f "$scratch/execs"
+echo shop >"$scratch/up"
+expect "a made cluster's kubelet reserves all but its cap less 512Mi" slots "e2e_kind_reserve shop"
+expect "the reserve is 21422Mi, rounded down" grep -qx "shop-node 21422" "$scratch/execs"
+expect "a reserve as big as the cap is refused" sh_not slots "E2E_KIND_NODE_RESERVE=3g e2e_kind_reserve shop"
 # e2e_kind_capped, every node capped with no swap past the cap
 capped_with() (
   docker() {
