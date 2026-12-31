@@ -99,6 +99,7 @@ func TestDetectURLAfterUserAt(t *testing.T) {
 // check that strings dense with quotes, colons and @ after one URL start are judged in linear time, by the work counted, invoking testguard.Linear, which no load on the machine changes
 // 8 times the units does 8 times the work in linear time and 64 times in quadratic time, so a ratio over 12 fails
 func TestDetectQuotedURLLinear(t *testing.T) {
+	heavy(t)
 	const small, large, maxRatio = 1_250, 10_000, 12.0
 	// detecting gives back detecting on a string of n units
 	detecting := func(unit string, n int) func() {
