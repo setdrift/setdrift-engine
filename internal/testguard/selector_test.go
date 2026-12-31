@@ -44,6 +44,7 @@ func selector(t *testing.T, readers string, change func(dir string)) string {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
 		cmd.Dir = dir
+		cmd.Env = env()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
@@ -56,9 +57,21 @@ func selector(t *testing.T, readers string, change func(dir string)) string {
 	git("commit", "-qm", "change")
 	cmd := exec.Command("bash", script, "-run=^$", "./...")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TEST_MODE=pr", "TEST_TRACE=off", "TEST_BASE=HEAD~1", "GITHUB_STEP_SUMMARY=", "GOFLAGS=", "GOWORK=off")
+	cmd.Env = append(env(), "TEST_MODE=pr", "TEST_TRACE=off", "TEST_BASE=HEAD~1", "GITHUB_STEP_SUMMARY=", "GOFLAGS=", "GOWORK=off")
 	out, _ := cmd.CombinedOutput()
 	return string(out)
+}
+
+// env is this process's environment without git's GIT_ variables, which a git hook running these tests sets
+// with GIT_DIR set, git in the throwaway module would commit to the repo the hook runs in
+func env() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // write writes body to name, making its folder
@@ -157,7 +170,7 @@ func guard(t *testing.T, readers, own string, opened ...string) (string, error) 
 	write(t, filepath.Join(traces, "7.dir"), filepath.Join(dir, own)+"\n")
 	cmd := exec.Command("bash", script, traces, readersList)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off")
+	cmd.Env = append(env(), "GOFLAGS=", "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
