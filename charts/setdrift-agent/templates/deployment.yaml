@@ -37,9 +37,12 @@ spec:
     metadata:
       labels:
         {{- include "setdrift-agent.selector" . | nindent 8 }}
-      {{- with .Values.podAnnotations }}
+      {{- /* a cluster autoscaler that skips nodes with local storage, upstream's default, won't drain a node running a pod with an emptyDir, so a node pool couldn't scale to zero */}}
+      {{- /* safe to evict when a new pod picks up where this one left off: its key on the claim, or no key to keep (s3, dir, the split collector) */}}
+      {{- /* not with ingest on an emptyDir: a new pod makes a new key and the enrollment token works once, so snapshots would stop until a new token; podAnnotations can opt in */}}
+      {{- with include "setdrift-agent.podAnnotations" (dict "root" . "evict" (not (and $ingest (not $persist)))) }}
       annotations:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
     spec:
       serviceAccountName: {{ include "setdrift-agent.name" . }}
