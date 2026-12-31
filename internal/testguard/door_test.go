@@ -441,6 +441,16 @@ func TestSkipSubtest(t *testing.T) { t.Run("a", func(t *testing.T) { t.Skip("lat
 
 func TestHelperSleeps(t *testing.T) { nap(); t.Fatal("x") }
 
+func TestRetries(t *testing.T) {
+	for range 50 {
+		if sink > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("x")
+}
+
 func TestRangeSleeps(t *testing.T) {
 	for range []int{1} {
 		time.Sleep(time.Second)
@@ -1070,7 +1080,7 @@ func doorTells(fn *ast.FuncDecl, names map[string]string, vars map[string]bool, 
 	}
 	// a relative path after t.Chdir(t.TempDir()) is in the temp folder, an absolute one or os.TempDir isnt
 	for _, w := range writes {
-		if !(chdir && w.relative) {
+		if !chdir || !w.relative {
 			hit("write", w.n)
 			break
 		}
@@ -1149,10 +1159,12 @@ func pollOrWork(stack []ast.Node) bool {
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch n := stack[i].(type) {
 		// a loop that checks again, one with a condition or one it breaks or returns from, a range over a table is no poll
+		// a range over a count it breaks or returns from, for range 50, is a retry, a poll too
 		case *ast.ForStmt:
 			return n.Cond != nil || leaves(n.Body)
 		case *ast.RangeStmt:
-			return false
+			lit, ok := n.X.(*ast.BasicLit)
+			return ok && lit.Kind == token.INT && leaves(n.Body)
 		case *ast.FuncLit:
 			return !funcLitTakesT(n)
 		}
