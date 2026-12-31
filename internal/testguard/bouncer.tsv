@@ -45,7 +45,7 @@ internal/gatekeeper/request_test.go	TestSnapshotRequestWhileLockedDown	unseeded	
 pkg/redact/prechecks_internal_test.go	TestRunStartsFindTheSame	global	yes	eb4e055beabd
 scripts/secret-scan-test.sh	secret-scan-test.sh	shell	yes	55f7b1ce9120
 test/e2e/redactor/run_test.go	TestServer	sleep	yes	bbe249d5884a
-internal/rolesync/kind_test.go	TestRoleSyncKind	sleep	no	71890ba4773d
+internal/rolesync/kind_test.go	TestRoleSyncKind	sleep	yes	71890ba4773d
 internal/testguard/testguard_test.go	TestMainCeiling	sleep	no	e2705b90d800
 scripts/cache-prune-test.sh	cache-prune-test.sh	shell	no	66d0c777457e
 test/article2/guard-test.sh	guard-test.sh	shell	no	d5b9a3deceae

@@ -16,7 +16,7 @@ GOVULNCHECK_VERSION   := v1.10.0
 MAX_SIZE_MIB          := 30
 
 # marks the targets as command names, not files
-.PHONY: build plugin helm-plugin test redact-gate secret-bar golden scan hooks door docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down groundtruth-gate e2e-groundtruth e2e-groundtruth-catalog
+.PHONY: build plugin helm-plugin test quarantine redact-gate secret-bar golden scan hooks door docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down groundtruth-gate e2e-groundtruth e2e-groundtruth-catalog
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -30,6 +30,9 @@ helm-plugin: ## Package the Helm post-renderer plugin as bin/setdrift-chart-repo
 
 test: ## Run all tests
 	go test ./...
+
+quarantine: ## Run the tests internal/testguard/bouncer.tsv quarantines, three times each, as quarantine.yaml does nightly; ci leaves them out, security rows excepted
+	go run ./internal/testguard/quarantine run -count 3 -race
 
 redact-gate: ## Run the redactor gates that need the network: popular charts, gitleaks fixtures and the 50 MB speed budget (scripts/redact-gate.sh)
 	scripts/redact-gate.sh

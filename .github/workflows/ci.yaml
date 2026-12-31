@@ -255,6 +255,14 @@ jobs:
           fi
           filter=()
           if [ -n "$RUN" ]; then filter+=(-run "$RUN"); fi
+          # the tests bouncer.tsv quarantines, all but its security rows, are left out here and run nightly in quarantine.yaml
+          # -skip takes one pattern, so a shard with a skip of its own cant hold a quarantined test
+          quarantined=$(go run ./internal/testguard/quarantine skip "${packages[@]}")
+          if [ -n "$quarantined" ] && [ -n "$SKIP" ]; then
+            echo "this shard skips $SKIP and holds quarantined tests $quarantined, move them to a shard without a skip" >&2
+            exit 1
+          fi
+          SKIP=${SKIP:-$quarantined}
           if [ -n "$SKIP" ]; then filter+=(-skip "$SKIP"); fi
           go test -race -shuffle=on -timeout "$TIMEOUT" "${filter[@]}" "${packages[@]}"
 

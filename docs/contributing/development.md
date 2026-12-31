@@ -11,6 +11,7 @@ make e2e-populate      # an EKS test cluster, created on demand (test/e2e/README
 test/e2e/fixture.sh azure|aws|gcp   # the cloud e2e on the cloud's standing fixture cluster (test/e2e/README.md)
 make scan              # the secret scan, over the whole history
 make door              # the test door, the checks every new or changed test must pass (test-door.md)
+make quarantine        # the tests bouncer.tsv quarantines, three runs each, as the nightly quarantine workflow runs them
 make hooks             # turn on the secret scan before every commit and push, and the test door before every push
 ```
 

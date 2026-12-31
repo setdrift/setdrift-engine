@@ -97,6 +97,8 @@ Every test a pull request adds or changes must pass the test door, also called t
 
 A test that was already on main when the door started and fails a check is listed in [internal/testguard/bouncer.tsv](https://github.com/setdrift/setdrift-engine/blob/main/internal/testguard/bouncer.tsv). It keeps its place until a pull request changes its code. From then on it has to pass like a new test. A row comes out once its test passes, and the list only shrinks.
 
+A listed test is quarantined. CI's merge gate leaves it out, and the nightly quarantine workflow runs it three times and posts how it did in the run's summary, without failing anything. ` + "`make quarantine`" + ` runs them the same way. A row marked security stays in the gate, since a test guarding secrets or access gets fixed, never set aside.
+
 | Check | What it looks for | How to pass |
 |---|---|---|
 `)

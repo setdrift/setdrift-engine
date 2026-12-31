@@ -58,10 +58,11 @@ jobs:
         run: |
           docker run --rm -v "$PWD/test:/test:ro" bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643 \
             bash -c 'bash --version | head -1; rc=0; for f in $(find /test -name "*.sh"); do bash -n "$f" || rc=1; done; exit $rc'
+      # quarantine gate runs each in order and passes over the ones bouncer.tsv quarantines, which run nightly in quarantine.yaml
       - name: Article guard test
-        run: test/article2/guard-test.sh
+        run: go run ./internal/testguard/quarantine gate test/article2/guard-test.sh
       - name: Library and guard tests
-        run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh && test/e2e/fixture-test.sh && test/e2e/testclusters-test.sh && test/e2e/footprint-test.sh && test/e2e/values-cloud-test.sh && test/e2e/e2e-scripts-test.sh
+        run: go run ./internal/testguard/quarantine gate test/e2e/e2e-lib-test.sh test/e2e/azure-guard-test.sh test/e2e/fixture-test.sh test/e2e/testclusters-test.sh test/e2e/footprint-test.sh test/e2e/values-cloud-test.sh test/e2e/e2e-scripts-test.sh
       # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny
       - name: Kill switch test
         run: pwsh -NoProfile -File test/e2e/guardrails/azure/kill-switch-test.ps1
