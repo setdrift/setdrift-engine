@@ -421,7 +421,7 @@ func TestLinkAnnotationDropped(t *testing.T) {
 // the setting sits after the first MiB, past where inflating stops, so only replacing the value whole keeps it out
 // and that one cut short is judged by what came out before the cut, as nothing past it can be read: a credential there is replaced, settings are kept
 func TestGzipPastLimitReplaced(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 17))
+	r := rand.New(rand.NewPCG(1, 17))
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, 20)
 	for i := range b {

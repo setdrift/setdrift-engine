@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 )
 
@@ -218,6 +219,7 @@ func bareOf(v string) string {
 
 // check that a token in any primitive of public material is redacted, as a block and bare
 func TestPrimitiveTokenRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	for name, c := range m.primitiveCases() {
 		forms := map[string]string{"as written": c.value}
@@ -234,6 +236,7 @@ func TestPrimitiveTokenRedacted(t *testing.T) {
 
 // check that the same structures without a token are kept, so the cases above fail for the token, not for the structure
 func TestPrimitiveControlsKept(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	exts := func(e ...[]byte) []byte { return tlv(0xa3, tlv(0x30, e...)) }
 	cert := func(tbs []byte) string { return pemOf("CERTIFICATE", m.signed(tbs)) }

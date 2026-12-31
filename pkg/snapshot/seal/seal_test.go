@@ -11,12 +11,14 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // check that a sealed snapshot carries its chain and object hashes, its signature verifies, and it survives compression
 func TestSealSignCompress(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	s := &snapshotv1alpha1.Snapshot{Id: "0193b6f0-0000-7000-8000-000000000001",
 		Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", Namespace: "shop", Name: "settings", ManifestJson: `{"kind":"ConfigMap"}`}}}
 	body, err := Seal(s, Chain{Fingerprint: "kube-system-uid", Sequence: 3, Previous: "abc", ClusterID: "cl-acme", OrgID: "org-acme"})

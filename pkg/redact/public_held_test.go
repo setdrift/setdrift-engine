@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 	"unicode/utf16"
 )
@@ -62,6 +63,7 @@ func utf16LE(s string) []byte {
 
 // check that each credential shape, in each place a certificate holds text, is redacted in a block and as bare base64
 func TestCredentialInPublicRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	ext := asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 9}
 	places := map[string]func(cred string) *x509.Certificate{
@@ -117,6 +119,7 @@ func TestCredentialInPublicRedacted(t *testing.T) {
 // check that a credential in the text the proof of other public material holds, a PGP key's armor header and user id or an SSH2 key's header, is redacted,
 // and that the same material with plain text there is kept
 func TestCredentialInArmorRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	pgp := m.pgpKey("acme release <release@shop.acme.example.com>")
 	blob := base64.StdEncoding.EncodeToString(m.sshKeyBlob())
@@ -144,6 +147,7 @@ func TestCredentialInArmorRedacted(t *testing.T) {
 // check that a random token in the path of a URL a certificate holds is redacted as bare base64, as main redacts it,
 // though the URL names a certificate or CRL file, as an issuer's locator, a URI SAN and a CRL's locator do
 func TestTokenInLocatorRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	tok := heldCredentials(m)["random token"]
 	host := "https://pki.acme.example.com/"

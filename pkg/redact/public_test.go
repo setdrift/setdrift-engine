@@ -21,6 +21,7 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 )
 
@@ -369,6 +370,7 @@ var publicFalsePositives = map[string]bool{
 
 // check that every kind of public material is kept under a plain name in every wrapper, the forms the secret corpus's pr524-keep cases take among them
 func TestPublicMaterialKept(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	if len(publicFalsePositives) > 4 {
 		t.Errorf("%d public false positives are listed, the bar is 4", len(publicFalsePositives))
@@ -446,6 +448,7 @@ var publicLabels = []string{"CERTIFICATE", "X509 CERTIFICATE", "TRUSTED CERTIFIC
 // check that a private key of each kind is redacted under a plain name in every wrapper public material is kept in:
 // under its own label or a public one's, in every line ending, indented, on one line, between certificates of a chain, base64, after a flag, and as bare DER
 func TestPrivateKeyRedactedInEveryWrapper(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	chain := pemOf("CERTIFICATE", m.certificate()) + pemOf("CERTIFICATE", m.negativeSerial())
 	for kind, key := range m.privateKeys() {
@@ -471,6 +474,7 @@ func TestPrivateKeyRedactedInEveryWrapper(t *testing.T) {
 // check that a private key built into a part of public material a check allows, at any depth or past the parts it reads, is redacted in every wrapper
 // in a certificate's extension, after one, in a trust setting, an X9.42 parameter, a PKCS7 bundle, an SSH key's field, an SSH signature's key and a PGP packet
 func TestNestedPrivateKeyRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	rk, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -529,6 +533,7 @@ func TestNestedPrivateKeyRedacted(t *testing.T) {
 
 // check that a secret written in the shape of public material, between its lines, beside it or encoded with it, is redacted under a plain name
 func TestSecretShapedLikePublicRedacted(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 1)
 	m := material{t}
 	secret := base64.RawStdEncoding.EncodeToString(m.random(30))
 	cert := pemOf("CERTIFICATE", m.negativeSerial())
