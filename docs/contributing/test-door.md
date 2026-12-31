@@ -15,7 +15,7 @@ A test that was already on main when the door started and fails a check is liste
 | write | a write, create or mkdir on a literal path or `os.TempDir`, outside a golden `-update` branch | write under `t.TempDir()` |
 | noassert | a test that never calls `t.Error`, `t.Fatal` or `t.Fail` and never hands `t` to a helper | check the result and fail on a wrong one |
 | skip | a `t.Skip` straight in the test's body, under no condition | skip only under a condition, like a missing tool, or delete the test |
-| global | `os.Setenv`, `os.Chdir` or an assignment to a package variable, in a test with no `defer` or `t.Cleanup` | use `t.Setenv` or `t.Chdir`, or put the old value back in `t.Cleanup` |
+| global | `os.Setenv`, `os.Chdir` or a change to a package variable that no `defer`, `t.Cleanup`, `t.Setenv`, `t.Chdir` or restore function puts back | use `t.Setenv` or `t.Chdir`, or put the old value back in `t.Cleanup` |
 | shell | a shell test, a `-test.sh` or `_test.sh` file, that never mentions a timeout | run it, or its slow steps, under `timeout` |
 
 A check that misreads a test can be answered in `doorAllowed` in internal/testguard/door_test.go, with the reason, in the pull request.

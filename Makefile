@@ -67,6 +67,7 @@ lint: tools ## Lint Go and proto, and check license footers
 	go vet ./...
 	$(BIN)/buf lint
 	bash scripts/check-license-footers.sh
+	BOUNCER_BASE_REQUIRED=1 go test ./internal/testguard -run '^TestBouncerOnlyShrinks$$' -count=1
 
 vulncheck: $(BIN)/govulncheck ## Scan the built CLI for known vulnerabilities in Go and its dependencies
 	go build -o $(BIN)/setdrift-vulncheck ./cmd/setdrift
