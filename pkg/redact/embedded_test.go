@@ -184,6 +184,26 @@ func TestSafeKindsNotScanned(t *testing.T) {
 	}
 }
 
+// check that an annotation on an object of a group left alone, a CRD, a SealedSecret or a SecretProviderClass, is judged as on any kind, while its spec stays as it was
+// a CRD's schema property named password describes a field, so it stays
+func TestSafeKindsAnnotationsJudged(t *testing.T) {
+	value := "password=Ns6Tw1Qk8Xr4" + "Vm9Lb2Pz7Hj3Fd5Gy0Ca"
+	for _, gv := range [][2]string{
+		{"apiextensions.k8s.io/v1", "CustomResourceDefinition"},
+		{"bitnami.com/v1alpha1", "SealedSecret"},
+		{"secrets-store.csi.x-k8s.io/v1", "SecretProviderClass"},
+	} {
+		o := process(t, `{"apiVersion": "`+gv[0]+`", "kind": "`+gv[1]+`", "metadata": {"name": "widgets", "annotations": {"acme.io/cfg": "`+value+`"}},
+		  "spec": {"versions": [{"schema": {"openAPIV3Schema": {"properties": {"password": {"type": "string", "description": "the database password"}}}}}]}}`)
+		if got := o.GetAnnotations()["acme.io/cfg"]; got != redact.Placeholder {
+			t.Errorf("%s: annotation %q, want it redacted", gv[1], got)
+		}
+		if p := paths(o); len(p) != 1 || p[0] != "metadata.annotations.acme.io/cfg" {
+			t.Errorf("%s: redactions %v, want only the annotation", gv[1], p)
+		}
+	}
+}
+
 // check that Values uses the manifest detection on a document that isnt an object and gives back the paths it replaced, without a leading dot
 func TestValues(t *testing.T) {
 	v := map[string]any{

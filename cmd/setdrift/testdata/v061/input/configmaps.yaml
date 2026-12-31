@@ -1,0 +1,82 @@
+# the manifests the v0.6.1 export in files/ read, with --from-dir; every value is fake
+# each planted value is kept here as its PLANTED marker, as in the exports, v061Planted in oldfiles_test.go holds the values
+# each class of value the v0.7.0 security advisory lists, one ConfigMap each, and a CRD with a credential in an annotation
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neutral
+  namespace: shop
+data:
+  settings.ini: |
+    [app]
+    greeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA
+    port = 8080
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neutral-escaped
+  namespace: shop
+data:
+  app.json: '{"greeting": "\u0058PLANTEDBPLANTEDBPLANTEDBPLANTED"}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neutral-json
+  namespace: shop
+data:
+  config.json: '{"settings": "{\"greeting\": \"PLANTEDCPLANTEDCPLANTEDCPLANTEDC\"}"}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neutral-base64
+  namespace: shop
+data:
+  app.cfg: PLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLAN
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: neutral-cert
+  namespace: shop
+data:
+  app.conf: |
+    -----BEGIN CERTIFICATE-----
+    MIIBszCCAVmgAwIBAgIUQ
+    -----END CERTIFICATE-----
+    greeting = PLANTEDEPLANTEDEPLANTEDEPLANTEDE
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: escaped
+  namespace: shop
+data:
+  app.json: '{"cfg": "\u0070assword=PLANTEDFPLANTEDFPLANTEDFPLANTEDF"}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: json-in-string
+  namespace: shop
+data:
+  config.json: '{"settings": "{\"password\": \"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\"}"}'
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.acme.io
+  annotations:
+    acme.io/cfg: "password=PLANTEDHPLANTEDHPLANTEDHPLANTEDH"
+spec:
+  group: acme.io
+  names: {kind: Widget, plural: widgets, singular: widget, listKind: WidgetList}
+  scope: Namespaced
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}

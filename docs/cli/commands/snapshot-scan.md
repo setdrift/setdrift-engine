@@ -20,6 +20,8 @@ Each `<path>` is a file or a directory, and a directory is read with everything 
 
 Extensions match in any case, so `cm.YAML` is a manifest. A file in UTF-16 with a byte order mark is read as text too. Comments, YAML anchor names and tags are read as well, since a credential can be left in one. So is a key that looks like a credential itself, listed under `a key that looks like a credential`.
 
+An export's `.setdrift-export` is read as text too. The fields SetDrift fills in itself are left out when each has the shape SetDrift writes: `snapshotId`, `snapshot`, `kubeSystemUID`, `exportedAt` and `setdriftVersion`. A snapshot's ID is random hex, so it would otherwise look like a credential. Any other line, or one of those with a value of another shape, is read.
+
 The command skips these, and names each one on stderr with the reason, so none is skipped without saying so.
 
 | Skipped | Reason given |
