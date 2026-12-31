@@ -86,7 +86,10 @@ command -v gke-gcloud-auth-plugin >/dev/null || { say "install the GKE auth plug
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" gke
 # what the run and its cleanup call, checked even when the preflight is skipped
 e2e_tools_ready gcloud jq kubectl helm || exit 1
+e2e_hold_ready
 e2e_lock "$kind"
+# claiming the cluster for the backstop with a heartbeat, so a held one isnt reported while the run lives, and a crashed run's is
+e2e_run_claim gcp
 e2e_stay_awake
 e2e_keep_dir "$kind"
 say "run $run, its folder is $e2e_keep"
@@ -144,7 +147,7 @@ created=""
 # it writes diagnostics when a phase failed, keeps a cluster that showed ready up 15 minutes, snapshots it and drains its claims and load balancers before deleting
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster running, and every delete error shows
 cleanup() {
-  local rc=$? disks labeled left="" tries=0
+  local rc=$? disks labeled left="" tries=0 lb_ips
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   e2e_unhold
@@ -160,6 +163,14 @@ cleanup() {
     e2e_snapshot
     # the disks the claims made, named while the cluster can still say which, for the sweep after the delete
     disks=$(kubectl --context "$context" --request-timeout=20s get pv -o jsonpath='{range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null | sed -n 's#^projects/[^/]*/zones/\([^/]*\)/disks/#\1/#p' || true)
+    # the addresses of the run's LoadBalancer Services, read before the drain deletes them, so a shared project's check names only the run's rules
+    # a cluster that never showed ready made no Service, one that did and cant be read leaves the run's external rules unknown, so the run fails
+    lb_ips=""
+    if [[ -n $subnet && -n ${e2e_ready_at:-} ]]; then
+      lb_ips=$(kubectl --context "$context" --request-timeout=20s get services -A -o json 2>/dev/null |
+        jq -r '.items[] | select(.spec.type == "LoadBalancer") | .status.loadBalancer.ingress[]?.ip // empty') ||
+        left="$left"$'\n'"the external forwarding rules of $name, its Services couldn't be read before the drain"
+    fi
     e2e_drain_skipped=""
     [[ -n ${e2e_ready_at:-} ]] && e2e_drain "$context"
     # checking if the drain couldnt reach the cluster and the disks' label isnt known, if so the sweep below cant find the claims' disks, so the run fails
@@ -196,12 +207,19 @@ cleanup() {
     elif [[ -n $labeled ]]; then
       left="$left"$'\n'"disks $(tr '\n' ' ' <<<"$labeled")"
     fi
-    # the internal load balancer parts the drain should have removed, made during the run, named here if any are left
-    local lb
-    if ! lb=$(e2e_read '' gcloud compute forwarding-rules list --project "$project" --filter="creationTimestamp>=$(date -u -d "@$started" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$started" +%Y-%m-%dT%H:%M:%SZ)" --format='value(name)'); then
+    # the load balancer parts the drain should have removed, made during the run, named here if any are left
+    # in the e2e project every rule made since the run started is the run's, in a shared project like the GCP fixture's only the run's own count,
+    # those on its own subnet and those holding an address one of its Services had, read before the drain, since ground truth's are there too
+    local lb rules
+    if ! rules=$(e2e_read '' gcloud compute forwarding-rules list --project "$project" --filter="creationTimestamp>=$(date -u -d "@$started" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$started" +%Y-%m-%dT%H:%M:%SZ)" --format='value(name,IPAddress,subnetwork.basename())'); then
       left="$left"$'\n'"forwarding rules made during the run, they couldn't be listed"
-    elif [[ -n $lb ]]; then
-      left="$left"$'\n'"forwarding rules $lb"
+    else
+      if [[ -z $subnet ]]; then
+        lb=$(awk 'NF {print $1}' <<<"$rules")
+      else
+        lb=$(awk -v subnet="$subnet" -v ips=" $(tr '\n' ' ' <<<"$lb_ips") " 'NF && ($3 == subnet || index(ips, " " $2 " ")) {print $1}' <<<"$rules")
+      fi
+      [[ -z $lb ]] || left="$left"$'\n'"forwarding rules $(tr '\n' ' ' <<<"$lb")"
     fi
   fi
   # the project bindings and Google service account of the test identity outlive the cluster, so theyre removed here
@@ -227,6 +245,7 @@ cleanup() {
     say "deleted; nothing of run $run is left"
   fi
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  e2e_run_unclaim
   e2e_unlock
   rm -rf "$work"
   exit "$rc"
@@ -380,13 +399,11 @@ if [[ -n ${E2E_STEPS:-} ]]; then
   source "$E2E_STEPS"
   steps_run
 else
-  # the checks' result is kept while the cluster is held, so a failed check still fails the run after the hold
-  run_rc=0
-  cloud_run || run_rc=$?
-  [[ -z $autopilot ]] || e2e_hold GCP_AUTOPILOT || run_rc=1
+  # cloud_run runs as a plain command, so set -e stays on inside it and a failed phase ends the run, and a failed run is never held
+  cloud_run
+  [[ -z $autopilot ]] || e2e_hold GCP_AUTOPILOT
 fi
 e2e_done=1
-exit "${run_rc:-0}"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

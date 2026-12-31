@@ -67,7 +67,10 @@ e2e_tools_ready az jq kubectl helm || exit 1
 # Automatic has no local accounts, so kubectl signs in through kubelogin with the az login
 [[ $sku == base ]] || e2e_tools_ready kubelogin || exit 1
 e2e_bound_clis 3600
+e2e_hold_ready
 e2e_lock "$kind"
+# claiming the cluster for the backstop with a heartbeat, so a held one isnt reported while the run lives, and a crashed run's is
+e2e_run_claim azure
 e2e_stay_awake
 e2e_keep_dir "$kind"
 say "run $run, its folder is $e2e_keep"
@@ -246,6 +249,7 @@ cleanup() {
     say "deleted; nothing of run $run is left, and $rg stays"
   fi
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  e2e_run_unclaim
   e2e_unlock
   rm -rf "$work"
   exit "$rc"
@@ -368,14 +372,12 @@ if [[ -n ${E2E_STEPS:-} ]]; then
   source "$E2E_STEPS"
   steps_run
 else
-  # the checks' result is kept while the cluster is held, so a failed check still fails the run after the hold
-  run_rc=0
-  cloud_run || run_rc=$?
+  # cloud_run runs as a plain command, so set -e stays on inside it and a failed phase ends the run, and a failed run is never held
+  cloud_run
   # only the Automatic cluster is held, its kubeconfig holds no credential, a Standard one's holds a client key
-  [[ $sku == base ]] || e2e_hold AZURE_AKS_AUTOMATIC || run_rc=1
+  [[ $sku == base ]] || e2e_hold AZURE_AKS_AUTOMATIC
 fi
 e2e_done=1
-exit "${run_rc:-0}"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

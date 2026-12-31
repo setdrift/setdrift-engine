@@ -36,7 +36,10 @@ e2e_ctx=$context
 # what the run and its cleanup call, checked even when the preflight is skipped, then a deadline on every cloud call, an hour at most
 e2e_tools_ready aws jq kubectl helm || exit 1
 e2e_bound_clis 3600
+e2e_hold_ready
 e2e_lock eks-auto-mode
+# claiming the cluster for the backstop with a heartbeat, so a held one isnt reported while the run lives, and a crashed run's is
+e2e_run_claim aws
 e2e_stay_awake
 e2e_keep_dir eks-auto-mode
 say "run $run, its folder is $e2e_keep"
@@ -93,6 +96,7 @@ cleanup() {
     say "deleted; nothing of run $run is left"
   fi
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  e2e_run_unclaim
   e2e_unlock
   rm -rf "$work"
   exit "$rc"
@@ -120,13 +124,11 @@ if [[ -n ${E2E_STEPS:-} ]]; then
   source "$E2E_STEPS"
   steps_run
 else
-  # the checks' result is kept while the cluster is held, so a failed check still fails the run after the hold
-  run_rc=0
-  cloud_run || run_rc=$?
-  e2e_hold AWS_AUTO_MODE || run_rc=1
+  # cloud_run runs as a plain command, so set -e stays on inside it and a failed phase ends the run, and a failed run is never held
+  cloud_run
+  e2e_hold AWS_AUTO_MODE
 fi
 e2e_done=1
-exit "${run_rc:-0}"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
