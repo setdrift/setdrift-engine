@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/cryptotest"
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/agent"
@@ -38,6 +39,8 @@ func asked(t *testing.T, c *agent.Gate) bool {
 
 // check a request from ingest reaches the collector once, and the gatekeeper says it takes requests
 func TestPassesSnapshotRequest(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, b := shot(t, nil)
@@ -71,6 +74,8 @@ func TestPassesSnapshotRequest(t *testing.T) {
 
 // check a request the collector doesn't collect in time is dropped
 func TestSnapshotRequestExpires(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, b := shot(t, nil)
@@ -89,6 +94,8 @@ func TestSnapshotRequestExpires(t *testing.T) {
 
 // check only the collector can ask, and a stranger learns nothing
 func TestSnapshotRequestNeedsTheCollector(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, b := shot(t, nil)
@@ -104,7 +111,7 @@ func TestSnapshotRequestNeedsTheCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer not-the-collector")
-	res, err := http.DefaultClient.Do(req)
+	res, err := r.server.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +127,8 @@ func TestSnapshotRequestNeedsTheCollector(t *testing.T) {
 
 // check nothing is passed on while locked down, no snapshot would leave the cluster
 func TestSnapshotRequestWhileLockedDown(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, seed(t))
+	settled(t)
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
 	_, clean := shot(t, nil)
