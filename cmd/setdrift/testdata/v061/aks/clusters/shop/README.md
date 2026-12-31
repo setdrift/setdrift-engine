@@ -6,13 +6,13 @@ redacted/ and external-secrets/ are not included; see their READMEs.
 
 ## What SetDrift found
 
-**Applied by hand: 4 resources.** No GitOps tool, Helm or operator manages
+**Applied by hand: 5 resources.** No GitOps tool, Helm or operator manages
 these, so this export is the only record of them. Adopt them into Git (export
 with `--unmanaged-only` to write just these):
 
 | Namespace | Resources |
 |---|---|
-| (cluster-scoped) | Namespace shop |
+| (cluster-scoped) | Namespace shop; StorageClass fast |
 | shop | ConfigMap app; Deployment orders; ServiceAccount orders |
 
 ## Applying to a new cluster

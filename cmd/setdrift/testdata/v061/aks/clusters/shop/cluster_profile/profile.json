@@ -7,6 +7,17 @@
   },
   "network": {},
   "dns": {},
+  "storage_classes": [
+    {
+      "name": "fast",
+      "provisioner": "disk.csi.azure.com",
+      "parameters": {
+        "acme.io/settings": "{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"
+      },
+      "reclaim_policy": "Delete",
+      "volume_binding_mode": "WaitForFirstConsumer"
+    }
+  ],
   "evidence": [
     {
       "value": "Azure resource group mc_acme_shop_eastus",

@@ -1,5 +1,6 @@
 // tests what this version does with files v0.6.1 wrote, as the security advisory asks users to scan them
-// testdata/v061 holds exports a v0.6.1 binary wrote: files/ from the manifests in input/, cluster/ and aks/ from the fake API server in fakeapi.py
+// testdata/v061 holds files a v0.6.1 binary wrote: files/ from the manifests in input/, kind/ from a kind cluster those manifests were applied to,
+// cluster/, aks/, eks/ and gke/ from the fake API server in fakeapi.py, and in profiles/ the target profile it wrote of each cloud's export
 // every value in them is fake
 
 package main
@@ -16,11 +17,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -110,11 +114,18 @@ var v061Values = []v061Value{
 	{"", "", []string{v061Quoted}},
 }
 
-// v061AKS are the values the AKS export in aks/ kept, in Azure Workload Identity's token expiration annotations, escaped and as JSON in a string
-var v061AKS = []v061Value{
+// v061Cloud are the values each cloud's export, aks/, eks/ and gke/, kept: in its workload identity annotations, escaped and as JSON in a string, and in a StorageClass parameter
+var v061Cloud = []v061Value{
 	{"orders", "Deployment shop/orders", []string{v061Planted[5]}},
 	{"orders", "ServiceAccount shop/orders", []string{v061Planted[6]}},
+	{"fast", "StorageClass fast", []string{v061Planted[6]}},
 }
+
+// v061Clouds are the exports of a cloud's cluster, each named for its platform
+var v061Clouds = []string{"aks", "eks", "gke"}
+
+// v061Kind are the values the kind/ export kept, every class but the error text, which only the fake API server gives
+var v061Kind = v061Values[:len(v061Values)-1]
 
 // v061Check takes the test and fails for each value this version's redactor doesn't recognize, judging each input object as scan does and the error text as untrusted.Snapshot does
 // every class must be recognized, a class the redactor misses would be shown by every command, so the tests below check every class whatever this gives
@@ -170,11 +181,14 @@ func orElse(s, otherwise string) string {
 	return s
 }
 
-// v061Snapshots gives back the snapshot files the v0.6.1 exports wrote, the .pb and the .json of each
-func v061Snapshots(t *testing.T, root string) []string {
+// v061Snapshots gives back the snapshot files the v0.6.1 exports wrote, the .pb and the .json of each, of files/ and cluster/ when no export is named
+func v061Snapshots(t *testing.T, root string, exports ...string) []string {
 	t.Helper()
+	if len(exports) == 0 {
+		exports = []string{"files", "cluster"}
+	}
 	var out []string
-	for _, export := range []string{"files", "cluster"} {
+	for _, export := range exports {
 		m, err := filepath.Glob(filepath.Join(root, export, "snapshots", "*"))
 		if err != nil || len(m) != 2 {
 			t.Fatalf("%s: snapshots %v, %v; want a .pb and a .json", export, m, err)
@@ -204,13 +218,41 @@ func TestV061Scan(t *testing.T) {
 		}
 	}
 	noV061Value(t, "scan", stdout+stderr, v061Values)
+	// checking the same of what v0.6.1 wrote from a real cluster, kind/, and of each cloud's export, every value listed in its manifest and both snapshots
+	for _, c := range append([]v061Export{{"kind", v061Kind}}, v061CloudExports()...) {
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", filepath.Join(root, c.export))
+		if !errors.As(err, &ee) || ee.code != 1 {
+			t.Fatalf("%s: err = %v, want exit status 1; stderr %s", c.export, err, stderr)
+		}
+		for _, v := range c.values {
+			if n := strings.Count(stdout, "  "+v.object+"  "); n < 3 {
+				t.Errorf("%s: %s listed %d times, want 3 (the manifest and both snapshots):\n%s", c.export, v.object, n, stdout)
+			}
+		}
+		noV061Value(t, "scan "+c.export, stdout+stderr, c.values)
+	}
+}
+
+// v061Export is an export in testdata/v061, by its directory, and the values it kept
+type v061Export struct {
+	export string
+	values []v061Value
+}
+
+// v061CloudExports gives back each cloud's export with the values it kept
+func v061CloudExports() []v061Export {
+	var out []v061Export
+	for _, c := range v061Clouds {
+		out = append(out, v061Export{c, v061Cloud})
+	}
+	return out
 }
 
 // check that snapshot json shows none of the values v0.6.1 kept in its snapshots, and still prints a snapshot
 func TestV061SnapshotJSON(t *testing.T) {
 	root := v061Root(t)
 	v061Check(t, root)
-	for _, f := range v061Snapshots(t, root) {
+	for _, f := range v061Snapshots(t, root, append([]string{"files", "cluster", "kind"}, v061Clouds...)...) {
 		stdout, stderr, err := runCmd(t, "snapshot", "json", f)
 		if err != nil {
 			t.Fatalf("%s: %v, stderr %s", f, err, stderr)
@@ -219,7 +261,7 @@ func TestV061SnapshotJSON(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc["resources"] == nil {
 			t.Errorf("%s: output isn't a snapshot: %v", f, err)
 		}
-		noV061Value(t, "snapshot json "+filepath.Base(f), stdout+stderr, v061Values)
+		noV061Value(t, "snapshot json "+filepath.Base(f), stdout+stderr, append(slices.Clone(v061Values), v061Cloud...))
 	}
 }
 
@@ -377,26 +419,43 @@ func TestV061Verify(t *testing.T) {
 }
 
 // check that translate shows none of the values v0.6.1 kept, in what it prints and in every file it writes, its notes, decisions and README
-// the AKS export's token expiration annotations aren't numbers, so translating off AKS quotes them in a note, the export of files/ comes from no known cloud
+// each cloud's export is translated to the other two: its workload identity annotations and StorageClass parameter aren't what the target takes, so translating quotes or moves them
+// the exports of files/ and kind/ come from no cloud
 func TestV061Translate(t *testing.T) {
 	root := v061Root(t)
 	v061Check(t, root)
-	for _, c := range []struct {
+	cases := []struct {
 		export, to string
 		values     []v061Value
 	}{
-		{"aks", "eks", v061AKS},
-		{"aks", "gke", v061AKS},
 		{"files", "aks", v061Values},
 		{"files", "eks", v061Values},
-	} {
+		{"kind", "gke", v061Kind},
+	}
+	for _, from := range v061Clouds {
+		for _, to := range v061Clouds {
+			if to != from {
+				cases = append(cases, struct {
+					export, to string
+					values     []v061Value
+				}{from, to, v061Cloud})
+			}
+		}
+	}
+	for _, c := range cases {
 		// a fresh copy for each, as translate writes into the export
 		export := filepath.Join(v061Root(t), c.export)
-		stdout, stderr, err := runCmd(t, "translate", filepath.Join(export, "clusters", "shop"), "--to", c.to)
-		if err != nil {
-			t.Fatalf("%s to %s: %v, stderr %s", c.export, c.to, err, stderr)
-		}
 		what := "translate " + c.export + " --to " + c.to
+		stdout, stderr, err := runCmd(t, "translate", filepath.Join(export, "clusters", "shop"), "--to", c.to)
+		// checking if it stopped for decisions, if so choosing each one's first option, as a user would, and translating again
+		if err != nil && strings.Contains(err.Error(), "decisions needed") {
+			noV061Value(t, what+", stopped for decisions", stdout+stderr, c.values)
+			chooseFirst(t, filepath.Join(export, "clusters", "shop"))
+			stdout, stderr, err = runCmd(t, "translate", filepath.Join(export, "clusters", "shop"), "--to", c.to)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v, stderr %s", what, err, stderr)
+		}
 		noV061Value(t, what, stdout+stderr, c.values)
 		// checking each file the translation wrote
 		written, err := filepath.Glob(filepath.Join(export, "clusters", "shop", "translations", "*"))
@@ -453,6 +512,162 @@ func TestV061Translate(t *testing.T) {
 			}
 			noV061Value(t, what+", diff --translation-dir --format "+format, stdout+stderr, c.values)
 		}
+	}
+}
+
+// check that target-profile shows none of the values v0.6.1 kept, for every export, for its own platform and each other, and that translate --target-profile shows none of those in a profile v0.6.1 wrote
+// a cloud's profile for its own platform reads the StorageClass parameter, so its refused, naming the parameter, a profile for another platform reads none of the export's objects
+func TestV061TargetProfile(t *testing.T) {
+	root := v061Root(t)
+	v061Check(t, root)
+	all := append(slices.Clone(v061Values), v061Cloud...)
+	for _, export := range append([]string{"files", "cluster", "kind"}, v061Clouds...) {
+		for _, to := range append([]string{""}, v061Clouds...) {
+			what := "target-profile " + export + " --platform " + orElse(to, "(its own)")
+			out := filepath.Join(t.TempDir(), "profile.yaml")
+			args := []string{"target-profile", filepath.Join(root, export, "clusters", "shop"), "-o", out}
+			if to != "" {
+				args = append(args, "--platform", to)
+			}
+			stdout, stderr, err := runCmd(t, args...)
+			written, _ := os.ReadFile(out)
+			noV061Value(t, what, stdout+stderr+fmt.Sprint(err)+redact.Scrub(err)+string(written), all)
+			// checking if its a cloud's export for its own platform, if so it read the parameter and refused it
+			if slices.Contains(v061Clouds, export) && (to == "" || to == export) {
+				if err == nil || !strings.Contains(err.Error(), "StorageClass/fast.set.parameters.acme.io/settings") || len(written) != 0 {
+					t.Errorf("%s: err = %v, %d bytes written; want the parameter refused and nothing written", what, err, len(written))
+				}
+			}
+		}
+	}
+	// translating each other cloud's export with the profile v0.6.1 wrote of a cloud, the value in it is refused before anything is written
+	for _, profile := range v061Clouds {
+		for _, export := range v061Clouds {
+			if export == profile {
+				continue
+			}
+			what := "translate " + export + " --target-profile profiles/" + profile + ".yaml"
+			cluster := filepath.Join(v061Root(t), export, "clusters", "shop")
+			stdout, stderr, err := runCmd(t, "translate", cluster, "--target-profile", filepath.Join(root, "profiles", profile+".yaml"))
+			if err == nil || !strings.Contains(err.Error(), "looks like a secret value") {
+				t.Errorf("%s: err = %v, want the profile refused", what, err)
+			}
+			noV061Value(t, what, stdout+stderr+fmt.Sprint(err)+redact.Scrub(err), all)
+			if m, _ := filepath.Glob(filepath.Join(cluster, "translations", "*")); len(m) != 0 {
+				t.Errorf("%s: wrote %v, want nothing", what, m)
+			}
+		}
+	}
+}
+
+// v061Readers names, for each command and each flag that takes a path, the test above that runs it on files v0.6.1 wrote, or why it reads none
+// a flag is listed as the command and the flag, like setdrift diff --translation-dir
+var v061Readers = map[string]string{
+	"setdrift diff":                       "TestV061Diff",
+	"setdrift diff --translation-dir":     "TestV061Translate",
+	"setdrift snapshot json":              "TestV061SnapshotJSON",
+	"setdrift snapshot scan":              "TestV061Scan",
+	"setdrift target-profile":             "TestV061TargetProfile",
+	"setdrift translate":                  "TestV061Translate",
+	"setdrift translate --target-profile": "TestV061TargetProfile",
+	"setdrift verify":                     "TestV061Verify",
+	"setdrift export":                     "exempt: reads a cluster",
+	"setdrift export --from-dir":          "exempt: reads manifests, not files SetDrift wrote, and writes a new export through this version's redactor",
+	"setdrift export --helm-repos":        "exempt: a file the user writes, naming chart repositories",
+	"setdrift helm-postrender":            "exempt: reads what helm renders, on standard input",
+	"setdrift help":                       "exempt: takes a command's name",
+	"setdrift version":                    "exempt: takes no path",
+	"setdrift diff --kubeconfig":          "exempt: a kubeconfig",
+	"setdrift export --kubeconfig":        "exempt: a kubeconfig",
+	"setdrift verify --kubeconfig":        "exempt: a kubeconfig",
+	"setdrift export --output":            "exempt: written, not read",
+	"setdrift export --snapshot":          "exempt: written, not read",
+	"setdrift export --snapshot-json":     "exempt: written, not read",
+	"setdrift target-profile --output":    "exempt: written, not read",
+	"setdrift verify --output":            "exempt: written, not read",
+	"setdrift verify --set":               "exempt: names one of the export's sets, its directory read with the export",
+	"setdrift target-profile --name":      "exempt: names the profile",
+}
+
+// pathWords matches a flag's usage that names a file, directory or path
+var pathWords = regexp.MustCompile(`(?i)\b(file|directory|dir|path)\b`)
+
+// check that every command, and every flag that takes a path, has a row in v061Readers, a test here that reads files v0.6.1 wrote with it or a reason it reads none, so a new reader of old files can't be missed
+// a row whose command or test is gone fails too
+func TestV061EveryReader(t *testing.T) {
+	// reading the names of this package's tests, from its test files
+	tests := map[string]bool{}
+	files, _ := filepath.Glob("*_test.go")
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if name, ok := strings.CutPrefix(line, "func Test"); ok {
+				tests["Test"+name[:strings.IndexByte(name, '(')]] = true
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.Runnable() {
+			seen[c.CommandPath()] = true
+		}
+		c.LocalFlags().VisitAll(func(f *pflag.Flag) {
+			// checking if the flag takes a path, a string whose usage names a file, directory or path
+			if f.Value.Type() == "string" && pathWords.MatchString(f.Usage) {
+				seen[c.CommandPath()+" --"+f.Name] = true
+			}
+		})
+		for _, s := range c.Commands() {
+			walk(s)
+		}
+	}
+	walk(newRootCmd())
+	for k := range seen {
+		row, ok := v061Readers[k]
+		switch {
+		case !ok:
+			t.Errorf("%s has no row in v061Readers: name the test that runs it on files v0.6.1 wrote, or why it reads none", k)
+		case !strings.HasPrefix(row, "exempt: ") && !tests[row]:
+			t.Errorf("%s: its row names %s, which isn't a test here", k, row)
+		}
+	}
+	for k := range v061Readers {
+		if !seen[k] {
+			t.Errorf("v061Readers has a row for %s, which isn't a command or a flag that takes a path", k)
+		}
+	}
+}
+
+// chooseFirst takes the test and an export's cluster directory, and sets each undecided feature in its translation's decisions file to the feature's first option
+func chooseFirst(t *testing.T, cluster string) {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(cluster, "translations", "*", "translate-decisions.yaml"))
+	if len(files) != 1 {
+		t.Fatalf("decisions files %v, want one", files)
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decisions []map[string]any
+	if err := yaml.Unmarshal(b, &decisions); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range decisions {
+		options, _ := d["options"].([]any)
+		if d["choose"] == "" && d["default"] == nil && len(options) > 0 {
+			d["choose"] = options[0]
+		}
+	}
+	if b, err = yaml.Marshal(decisions); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], b, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

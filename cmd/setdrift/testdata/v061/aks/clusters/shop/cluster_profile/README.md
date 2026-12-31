@@ -58,7 +58,9 @@ the cluster uses now: the network it is in is that size or larger.
 
 ## Storage
 
-No StorageClasses found.
+| Class | Provisioner | Default | Claims | Settings |
+|---|---|---|---|---|
+| fast | disk.csi.azure.com |  | 0 | acme.io/settings={"settings": "{\"password\": \"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\"}"}, reclaim Delete, binding WaitForFirstConsumer |
 
 ## Components
 
