@@ -8,12 +8,6 @@ internal/gatekeeper/auth_test.go	TestForgedSubmit	unseeded	yes	72d094ee10cc
 internal/gatekeeper/auth_test.go	TestVerify	unseeded	yes	8b1c8ca7a309
 internal/gatekeeper/auth_test.go	TestVerifyFollowsNewKeys	unseeded	yes	53fa655c700d
 internal/gatekeeper/auth_test.go	TestVerifyKeyKinds	unseeded	yes	1bc8c4945da2
-internal/gatekeeper/contract/budget_test.go	TestCutStreamRead	unseeded	yes	9fee82b22bc4
-internal/gatekeeper/contract/budget_test.go	TestEveryRunRead	unseeded	yes	93f08e8693f6
-internal/gatekeeper/contract/budget_test.go	TestLayersRead	unseeded	yes	408c19be2240
-internal/gatekeeper/contract/budget_test.go	TestManyRunsRead	unseeded	yes	65d91b139825
-internal/gatekeeper/contract/budget_test.go	TestRawDeflateRead	unseeded	yes	651109f9efcc
-internal/gatekeeper/contract/budget_test.go	TestZstdPastBudget	unseeded	yes	ee05c02b8737
 internal/gatekeeper/contract/schema_test.go	TestDefaultGatekeeperKnowsSchema	skip	yes	ca44fbc991d9
 internal/gatekeeper/gate_test.go	TestAcknowledgeWithoutRecord	unseeded	yes	68843ee9fe88
 internal/gatekeeper/gate_test.go	TestBackoffWithoutRetryAfter	unseeded	yes	6030eec0b4fe

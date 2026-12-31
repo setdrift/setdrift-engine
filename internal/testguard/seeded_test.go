@@ -19,8 +19,6 @@ import (
 // unseededAllowed are the test files that may read input no seed fixes, each with who owns it, why, and until when, it fails here once its date has passed
 // an entry naming a pull request is that pull request's to take out, so it isnt failed for reading only seeded input once that pull request lands
 var unseededAllowed = map[string]struct{ owner, why, until string }{
-	"internal/gatekeeper/contract/budget_test.go": {"#598", "#598 seeds this file's runs, it's in a fix round, so it isnt changed here", "2027-01-15"},
-	"pkg/redact/inflate_test.go":                  {"#598", "#598 seeds this file's runs, it's in a fix round, so it isnt changed here", "2027-01-15"},
 	// the gatekeeper's tests leave TLS connections writing after they end, so a later test's cryptotest.SetGlobalRandom races them under -race
 	// their keys only sign and carry the test's traffic, no judged input is random, the cluster key is fixed in auth_test.go
 	"cmd/gatekeeper/stop_test.go":         {"dhselman", "a transport key only, and its TLS connections run past the test, which SetGlobalRandom races", "2027-03-31"},
