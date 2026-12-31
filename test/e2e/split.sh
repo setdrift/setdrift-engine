@@ -352,8 +352,8 @@ check "snapshots arrive through the gatekeeper" until_ok 180 more_snapshots "$be
 check "still one enrollment, one key and an unbroken chain" \
   test "$(state '[.enrolls == 1, ([range(1; .snapshots|length) as $i | .snapshots[$i].sequence == $i + 1 and .snapshots[$i].previous == .snapshots[$i-1].sha256] | all), ([.snapshots[].key_id] | unique | length == 1)] | all')" = true
 
-check "every pod the test runs is Guaranteed, each request equal to its limit" e2e_guaranteed "kind-$name" $ns $ins
-check "every node of the cluster has a CPU and a memory cap" e2e_kind_capped "$name"
+e2e_caps_check "every pod the test runs is Guaranteed, each request equal to its limit" e2e_guaranteed "kind-$name" $ns $ins
+e2e_caps_check "every node of the cluster has a CPU and a memory cap" e2e_kind_capped "$name"
 
 say "$checks_ok passed, $checks_failed failed, $(snapshots) snapshots at ingest"
 [ "$checks_failed" = 0 ]

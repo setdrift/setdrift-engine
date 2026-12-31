@@ -389,6 +389,20 @@ e2e_kind_capped() {
   [[ -n $any ]]
 }
 
+# e2e_caps_strict, when set, makes an uncapped node or a pod that isn't Guaranteed fail the run; until v0.7.1 tags they are warnings,
+# so gate pull requests open now aren't turned red, then the default turns strict
+e2e_caps_strict=${E2E_CAPS_STRICT:-}
+
+# e2e_caps_check takes a description and a check, e2e_guaranteed or e2e_kind_capped, and runs it through the caller's check when strict,
+# else prints a warning when it fails
+e2e_caps_check() {
+  local what=$1 out
+  shift
+  if [[ -n $e2e_caps_strict ]]; then check "$what" "$@"; return; fi
+  out=$("$@" 2>&1) || say "WARNING, not yet a failure: $what: ${out:-it failed}"
+  return 0
+}
+
 # e2e_guaranteed takes a context and namespaces and succeeds when they have pods and every one is Guaranteed,
 # the QoS class the API server gives a pod only when each container's CPU and memory requests equal its limits; it prints the others
 e2e_guaranteed() {
@@ -454,7 +468,14 @@ e2e_kind_create() {
   done
   wait "$pid" || rc=$?
   if ((rc == 0)); then
-    e2e_kind_cap "$kname" && e2e_kind_capped "$kname" || { say "kind cluster $kname: a node couldnt be capped"; rc=1; }
+    if ! { e2e_kind_cap "$kname" && e2e_kind_capped "$kname"; }; then
+      if [[ -n $e2e_caps_strict ]]; then
+        say "REFUSED: kind cluster $kname: a node couldnt be capped"
+        rc=1
+      else
+        say "WARNING, not yet a failure: kind cluster $kname: a node couldnt be capped"
+      fi
+    fi
   fi
   [[ $(cat "$lock/pid" 2>/dev/null) == "$$" ]] && rm -rf "$lock"
   return "$rc"

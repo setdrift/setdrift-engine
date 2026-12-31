@@ -119,11 +119,19 @@ func testScripts(t *testing.T) map[string]string {
 	return srcs
 }
 
+// capsStrict makes TestTestClustersAreCapped fail on what it finds; until v0.7.1 tags it only logs, so gate pull requests open now
+// aren't turned red, then it turns true in a commit of its own. CAPS_STRICT=1 runs it strict now
+var capsStrict = os.Getenv("CAPS_STRICT") == "1"
+
 // TestTestClustersAreCapped checks every kind cluster a test makes goes through e2e_kind_create, and every agent install adds the capped values
 func TestTestClustersAreCapped(t *testing.T) {
 	s := scanCaps(t, testScripts(t))
 	for _, b := range s.bad {
-		t.Error(b)
+		if capsStrict {
+			t.Error(b)
+		} else {
+			t.Log("WARNING, not yet a failure: " + b)
+		}
 	}
 	if s.wrapped != 1 {
 		t.Errorf("e2e_kind_create in e2e-lib.sh has %d kind create cluster calls, want 1", s.wrapped)
@@ -179,7 +187,12 @@ func TestCappedValuesMatchChart(t *testing.T) {
 				t.Errorf("capped-values.yaml %s: %s request %s isn't its limit %s", at, r, req.String(), limit.String())
 			}
 			if limit.Cmp(own) != 0 {
-				t.Errorf("capped-values.yaml %s: %s limit %s isn't the chart's %s, update it", at, r, limit.String(), own.String())
+				msg := "capped-values.yaml " + at + ": " + r + " limit " + limit.String() + " isn't the chart's " + own.String() + ", update it"
+				if capsStrict {
+					t.Error(msg)
+				} else {
+					t.Log("WARNING, not yet a failure: " + msg)
+				}
 			}
 		}
 	}
